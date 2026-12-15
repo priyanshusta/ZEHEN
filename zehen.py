@@ -1531,6 +1531,14 @@ def agent_where(now):
     return a["x"] + (home[0] - a["x"]) * e, a["y"] + (home[1] - a["y"]) * e
 
 
+def rest_spot(pin, dock, W, H, R):
+    """Where the buddy rests: the spot you dragged it to (kept on screen), or docked beside the pill when there is
+    none or you dropped it close to the pill again."""
+    if not pin or math.hypot(pin[0] - dock[0], pin[1] - dock[1]) < 6 * R:
+        return dock
+    return min(max(0, pin[0]), W - 3 * R), min(max(0, pin[1]), H - 3 * R)
+
+
 def agent_point(x, y, label="", icon="click", click=True, glide=True):
     """Show ZEHEN's cursor gliding to (x, y) with what it is about to do, and a ripple if it clicks. It waits for the
     glide, so the real action happens the moment the cursor arrives. A new target mid-glide starts from wherever the
@@ -3306,7 +3314,7 @@ def click_through(win, clicks=False):
     win.update_idletasks()
     hwnd = u.GetParent(win.winfo_id())
     style = u.GetWindowLongW(hwnd, -20) | 0x80000 | 0x80 | 0x08000000  # LAYERED | TOOLWINDOW | NOACTIVATE
-    u.SetWindowLongW(hwnd, -20, style if clicks else style | 0x20)     # | TRANSPARENT (click-through)
+    u.SetWindowLongW(hwnd, -20, style & ~0x20 if clicks else style | 0x20)  # TRANSPARENT = click-through
 
 
 def glass(win, tint):
@@ -3342,6 +3350,7 @@ class HUD:
         self.bars, self.pill_bottom = [3.0] * 5, 0  # the wave's bar heights; where the pill ends (captions go below)
         self.spoken, self.praise = None, False  # which tutorial step she last spoke
         self.next_frame = time.perf_counter()
+        self.held, self.grabbable, self.mouse = None, False, (0, 0)  # you can pick the buddy up and put it anywhere
         if sys.platform == "win32":  # Windows timers tick every 15.6 ms unless asked: 33 ms became 47 ms (21 fps)
             ctypes.windll.winmm.timeBeginPeriod(1)
 
@@ -3353,6 +3362,8 @@ class HUD:
         self.c = tk.Canvas(root, bg=KEY, highlightthickness=0)
         self.c.pack(fill="both", expand=True)
         click_through(root)
+        self.c.bind("<ButtonPress-1>", self.grab)
+        self.c.bind("<ButtonRelease-1>", self.drop)
 
         self.panel = tk.Toplevel(root)
         self.panel.overrideredirect(True)
@@ -3382,6 +3393,21 @@ class HUD:
         return ("Segoe UI", self.px(size) * -1, "bold" if bold else "normal")  # negative = pixels
 
     # --- controls ---
+    def grab(self, e):
+        """You pressed on the resting buddy: it is in your hand until you let go."""
+        hx, hy = AGENT["home"]
+        self.held = (e.x_root - hx, e.y_root - hy)  # where you hold it, so it doesn't jump to your pointer
+
+    def drop(self, e):
+        """Let go: it stays right there, also after a restart. Dropped next to the pill, it docks there again."""
+        if self.held is None:
+            return
+        self.held = None
+        hx, hy = AGENT["home"]
+        docked = rest_spot([hx, hy], self.dock, self.W, self.H, 15 * self.s) == self.dock
+        self.cfg["buddy_at"] = None if docked else [int(hx), int(hy)]
+        save_config(self.cfg)
+
     def toggle_pause(self):
         self.t.paused = not self.t.paused
 
@@ -3512,7 +3538,7 @@ class HUD:
         """True while something on screen is moving: the buddy flying or coming home, a ripple, the voice wave or
         mouth, a download bar. Then the HUD draws at 60 fps; otherwise 30 is plenty and saves battery."""
         a = AGENT
-        return ((a["x"] is not None and now - a["seen"] < ACTIVE_S + HOME_S)
+        return (self.held is not None or (a["x"] is not None and now - a["seen"] < ACTIVE_S + HOME_S)
                 or self.voice_mode(now) in ("listening", "speaking", "working")
                 or self.cw is None or abs(self.cw - self.px(300 if (self.tut is not None or self.open) else 236)) > 1)
 
@@ -3684,7 +3710,7 @@ class HUD:
             want = (gx / g * R * 0.11 * near, gy / g * R * 0.11 * near)
             self.gaze = tuple(o + (w_ - o) * 0.35 for o, w_ in zip(getattr(self, "gaze", want), want))  # eased
             lx, ly = self.gaze
-            happy = busy and a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.45
+            happy = (busy and a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.45) or self.held is not None
             wide = 1.18 if mode == "listening" else 1.0
             for ex in (-0.34, 0.30):
                 ex, ey = cx + ex * R, cy + 0.04 * R
@@ -3847,8 +3873,22 @@ class HUD:
         x0, y0 = self.W - w - px(16), px(16)
         self.panel.geometry(f"{w}x{h}+{x0}+{y0}")
         self.pill_bottom = y0 + h
-        AGENT["home"] = (x0 - px(64), y0 + px(2))  # the buddy rests just left of the pill
+        self.mouse = mx, my = pyautogui.position()
+        R = 15 * self.s
+        self.dock = (x0 - px(64), y0 + px(2))  # its own place, just left of the pill
+        if self.held is not None:  # in your hand: the tip follows your pointer, kept on screen
+            AGENT["home"] = rest_spot((mx - self.held[0], my - self.held[1]), (-1e9, -1e9), self.W, self.H, R)
+        else:
+            AGENT["home"] = rest_spot(self.cfg.get("buddy_at"), self.dock, self.W, self.H, R)
         hx, hy = AGENT["home"]
+        a = AGENT
+        resting = a["x"] is None or now - a["seen"] > ACTIVE_S + HOME_S
+        on_it = resting and math.hypot(mx - hx - R * 1.25, my - hy - R * 1.25) <= R * 1.35
+        want = on_it or self.held is not None
+        if want != self.grabbable:  # only the buddy's own pixels catch the click; the rest stays click-through
+            click_through(self.root, clicks=want)
+            self.grabbable = want
+        self.c.config(cursor="fleur" if self.held is not None else "hand2" if want else "")
         _hud_boxes[:] = [(x0, y0, x0 + w, y0 + h), (self.W - px(340), y0 + h, self.W, y0 + h + px(90)),
                          (hx - px(6), hy - px(6), hx + px(56), hy + px(56))]  # pill, captions, the resting buddy
         self.dwell(now, w, h, x0, y0)
@@ -3856,8 +3896,7 @@ class HUD:
     def dwell(self, now, w, h, x0, y0):
         """Hands-free open and close: point at the pill for a moment and it opens; leave the open panel
         alone for a few seconds and it folds back. (Glass pixels aren't clickable, so a real click can't open it.)"""
-        cx, cy = pyautogui.position()
-        self.mouse = (cx, cy)  # the buddy's eyes follow it
+        cx, cy = self.mouse  # the buddy's eyes follow it too
         over = x0 <= cx <= x0 + w and y0 <= cy <= y0 + h
         if self.tut is not None or self.t.state.mode:
             self.over_since = self.left_at = None
@@ -4470,6 +4509,10 @@ def selftest():
     assert pick_match("banana", accounts) is None and pick_match("aarav", accounts, 3) is None
     assert qc("hello click on first arav 1")[1] == [{"click": "first arav 1"}]
     assert qc("move the mouse to the download button")[1] == [{"move": "download button"}]
+    assert rest_spot(None, (900, 40), 1920, 1080, 15) == (900, 40)  # never moved: beside the pill
+    assert rest_spot([300, 500], (900, 40), 1920, 1080, 15) == (300, 500)  # where you put it
+    assert rest_spot([920, 60], (900, 40), 1920, 1080, 15) == (900, 40)  # dropped near the pill: docks again
+    assert rest_spot([5000, -20], (900, 40), 1920, 1080, 15) == (1875, 0)  # never off screen
     AGENT["home"] = (900, 40)
     agent_point(120, 80, "Clicking test", glide=False)
     assert agent_where(AGENT["seen"] + 0.5) == (120, 80)  # stays on the spot it acted on for a moment

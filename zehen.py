@@ -88,7 +88,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.3.0"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.3.1"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -1305,26 +1305,46 @@ def _chat_local(messages, note):
     return out["choices"][0]["message"]["content"]
 
 
+_NO_EFFORT = set()  # services that turned down "reasoning_effort": asked once, then never again this run
+
+
 def chat(cfg, messages, note=lambda s, frac=None: None):
     """One model call: the free cloud key if there is one, else the offline model. A key that is missing, rejected,
-    out of free requests or offline never leaves her speechless: she falls back to the offline brain."""
+    out of free requests or offline never leaves her speechless: she falls back to the offline brain.
+    Works with any OpenAI-compatible service: thinking models are asked to think briefly (Groq's gpt-oss answers in
+    0.6 s instead of 1.4 s); a service that refuses that, or refuses a screenshot, gets one plain retry instead."""
     ep = llm_endpoint(cfg)
     if not ep:
         return _chat_local(messages, note)
     url, model, key = ep
-    req = urllib.request.Request(url.rstrip("/") + "/chat/completions", json.dumps(
-        {"model": model, "temperature": 0.1, "max_tokens": 600, "messages": messages}).encode(), {
-        "Content-Type": "application/json", "Authorization": "Bearer " + key,
-        "User-Agent": "ZEHEN"})  # Cloudflare in front of some providers rejects Python's default agent
+    body = {"model": model, "temperature": 0.1, "max_tokens": 1200, "messages": messages}
+    if url not in _NO_EFFORT:
+        body["reasoning_effort"] = "low"
     try:
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return json.load(r)["choices"][0]["message"]["content"]
-        except urllib.error.HTTPError as e:
-            raise RuntimeError({401: "key rejected: paste a new one", 403: "key rejected: paste a new one",
-                                404: "that model is gone: set another in .zehen.json",
-                                429: "free limit reached"}.get(e.code, f"AI error {e.code}"))
-        except (urllib.error.URLError, TimeoutError, KeyError, ValueError):
+            for _ in range(3):
+                req = urllib.request.Request(url.rstrip("/") + "/chat/completions", json.dumps(body).encode(), {
+                    "Content-Type": "application/json", "Authorization": "Bearer " + key,
+                    "User-Agent": "ZEHEN"})  # Cloudflare in front of some providers rejects Python's default agent
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        text = json.load(r)["choices"][0]["message"].get("content") or ""
+                    if not text.strip():
+                        raise RuntimeError("the AI sent back an empty answer")
+                    return text
+                except urllib.error.HTTPError as e:
+                    if e.code == 400 and "reasoning_effort" in body:  # it doesn't know the setting: plain request
+                        _NO_EFFORT.add(url)
+                        del body["reasoning_effort"]
+                    elif e.code == 400 and body["messages"] != _text_only(body["messages"]):  # it can't take pictures
+                        body["messages"] = _text_only(body["messages"])
+                    else:
+                        raise RuntimeError({401: "key rejected: paste a new one", 403: "key rejected: paste a new one",
+                                            404: "that model is gone: set another in .zehen.json",
+                                            410: "that model was retired: set another in .zehen.json",
+                                            429: "free limit reached"}.get(e.code, f"AI error {e.code}"))
+            raise RuntimeError("the AI turned the request down")
+        except (urllib.error.URLError, TimeoutError, KeyError, ValueError, IndexError, TypeError):
             raise RuntimeError("couldn't reach the AI")
     except RuntimeError as cloud_error:
         note(f"{cloud_error}. Using my offline brain.")
@@ -4412,6 +4432,30 @@ def selftest():
         assert not unk["ok"] and "Pick one" in unk["message"]  # can't guess: asks, doesn't send the key anywhere
         cust = verify_key("anything", "Custom", "https://api.together.xyz/v1", "meta-llama/Llama-3-8b")
         assert cust["ok"] and seen_urls[-1].startswith("https://api.together.xyz/v1/chat/completions")
+        sent = []
+
+        def strict(req, timeout=0):  # like OpenAI's gpt-4o-mini: no reasoning_effort, and here no pictures either
+            b = json.loads(req.data)
+            sent.append(b)
+            if "reasoning_effort" in b or any(isinstance(m["content"], list) for m in b["messages"]):
+                raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, None)
+            return Resp(b'{"choices": [{"message": {"content": "{\\"say\\": \\"hi\\"}"}}]}')
+        urllib.request.urlopen = strict
+        pic = [{"role": "user", "content": [{"type": "text", "text": "what's this"},
+                                            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA"}}]}]
+        key = {"llm": {"api_key": "sk-" + "x" * 30}}
+        assert chat(key, pic) and len(sent) == 3 and "reasoning_effort" not in sent[-1]
+        assert isinstance(sent[-1]["messages"][0]["content"], str)  # answered in words when it can't see
+        sent.clear()
+        assert chat(key, [{"role": "user", "content": "hi"}]) and len(sent) == 1  # remembered: no wasted request
+        urllib.request.urlopen = lambda req, timeout=0: Resp(b'{"choices": [{"message": {"content": null}}]}')
+        notes = []
+        try:
+            chat({"llm": {"api_key": "gsk_" + "x" * 30}}, [{"role": "user", "content": "hi"}], lambda m, f=None: notes.append(m))
+        except RuntimeError:
+            pass
+        assert notes and "empty answer" in notes[0]  # an empty reply falls back instead of failing silently
+        _NO_EFFORT.clear()
     finally:
         urllib.request.urlopen = real_open
     dt = Tracker(None, {}, start=False)
@@ -4604,7 +4648,7 @@ def selftest():
     assert pick_match("banana", accounts) is None and pick_match("aarav", accounts, 3) is None
     assert qc("hello click on first arav 1")[1] == [{"click": "first arav 1"}]
     assert qc("move the mouse to the download button")[1] == [{"move": "download button"}]
-    assert version_tuple("v0.3.1") > version_tuple(VERSION) > version_tuple("0.2.9") and version_tuple("x") == (0,)
+    assert version_tuple("v99.0.0") > version_tuple(VERSION) > version_tuple("0.2.9") and version_tuple("v0.3.10") > version_tuple("v0.3.9") and version_tuple("x") == (0,)
     setup_src = Path(__file__).parent / "installer" / "zehen_setup.py"
     if setup_src.exists():  # the installer and the updater must agree on what an install holds
         line = next(ln for ln in setup_src.read_text(encoding="utf-8").splitlines() if ln.startswith("APP_FILES ="))

@@ -4,6 +4,14 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.3.1] · 2026-12-15
+
+### Changed
+- Every AI brain gets the same request that works everywhere: thinking models are asked to think briefly (Groq's
+  gpt-oss now answers in about 0.6 s instead of 1.4 s), a service that refuses that setting or a screenshot gets one
+  plain retry and is remembered, an empty answer falls back to the offline brain, and a retired model says so
+- Website: a "Set up your free AI" guide with every provider's free-key link and its catch, and a Free AI menu link
+
 ## [0.3.0] · 2026-12-15 · "Her own cursor"
 
 ### Added

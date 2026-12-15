@@ -358,6 +358,17 @@
   .stage .note { position: absolute; right: 12px; bottom: 10px; font: 11px var(--mono); color: var(--cyan-deep); letter-spacing: .08em; }
   .stage .ripple { position: absolute; z-index: 2; }
   #worker { left: 0; top: 0; }
+  /* free brains: where to get each key */
+  .keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin-top: 30px; background: var(--cyan-deep); border: 1px solid var(--cyan-deep); }
+  .key { background: var(--bg); padding: 24px 24px 22px; display: flex; flex-direction: column; gap: 8px; transition: background .25s; }
+  .key:hover { background: var(--panel); }
+  .key h3 { font: 600 20px var(--display); display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .key h3 small { font: 500 11px var(--mono); letter-spacing: .12em; color: var(--green); }
+  .key p { color: var(--muted); font-size: 14.5px; flex: 1; }
+  .key a { font: 500 13px var(--mono); letter-spacing: .06em; }
+  .steps { margin-top: 26px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; counter-reset: k; }
+  .steps div { padding: 16px 18px; border-left: 2px solid var(--cyan-dim); color: var(--muted); font-size: 15px; }
+  .steps div::before { counter-increment: k; content: counter(k); display: block; font: 800 24px var(--display); color: var(--cyan); }
   .dl-note { margin-top: 12px; font: 13px var(--mono); color: var(--muted); }
 
   /* her name, huge and shining, its feet sunk below the page's edge; a light sweeps across it and follows your mouse */
@@ -388,6 +399,7 @@
     .in, .reveal { opacity: 1; transform: none; }
   }
   @media (max-width: 960px) {
+    .keys { grid-template-columns: 1fr; } .steps { grid-template-columns: 1fr 1fr; }
     .stage .vids { grid-template-columns: 1fr 1fr; } .stage .vid:nth-child(3) { display: none; }
     .stage .search { width: 60%; }
     .hero, .duo { grid-template-columns: 1fr; }
@@ -412,6 +424,7 @@
       <a href="#voice">Voice</a>
       <a href="#how">Pipeline</a>
       <a href="#faq">FAQ</a>
+      <a href="#brains">Free AI</a>
       <a href="#roadmap">Roadmap</a>
       <a class="nav-gh" href="https://github.com/priyanshusta/ZEHEN">★ GitHub</a>
     </div>
@@ -605,8 +618,23 @@
 <section id="brains">
   <div class="wrap reveal">
     <div class="eyebrow">// Brain</div>
-    <h2>Free either way.</h2>
+    <h2>Free either way. Set it up in a minute.</h2>
     <p class="sub">Pick a free cloud brain in the app (each has its free-key link), run Ollama on your own PC with no key, or let ZEHEN download Qwen3 1.7B once and run 100% locally.</p>
+    <div class="steps">
+      <div>Open ZEHEN's panel: point at the pill for a moment.</div>
+      <div>Click <b style="color:var(--text);font-weight:500">Add key</b> and pick a service below.</div>
+      <div>Click <b style="color:var(--text);font-weight:500">Get a free key</b>, sign in, copy it.</div>
+      <div><b style="color:var(--text);font-weight:500">Paste</b>, then <b style="color:var(--text);font-weight:500">Verify and save</b>. She checks it really works.</div>
+    </div>
+    <div class="keys">
+      <div class="key"><h3>Groq <small>FREE · NO CARD</small></h3><p>Very fast. Also gives ZEHEN her sharpest hearing (Whisper). The best first pick.</p><a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys ↗</a></div>
+      <div class="key"><h3>Gemini <small>FREE · NO CARD</small></h3><p>Can see your screen. Google may use free-tier chats to improve its products.</p><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey ↗</a></div>
+      <div class="key"><h3>Ollama <small>FREE FOREVER</small></h3><p>Open source, runs on your own PC, private, no key. Install it, run <code>ollama pull qwen3:4b</code>, pick Ollama.</p><a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download ↗</a></div>
+      <div class="key"><h3>OpenRouter <small>FREE MODELS</small></h3><p>Many free models behind one key, with a limited number of requests a day.</p><a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener">openrouter.ai/settings/keys ↗</a></div>
+      <div class="key"><h3>NVIDIA <small>FREE TO TRY</small></h3><p>About 40 requests a minute. Needs a phone number; meant for trying, not business use.</p><a href="https://build.nvidia.com/settings/api-keys" target="_blank" rel="noopener">build.nvidia.com ↗</a></div>
+      <div class="key"><h3>No key at all <small>BUILT IN</small></h3><p>ZEHEN downloads Qwen3 1.7B once and thinks fully offline. Slower, but nothing leaves your PC.</p><a href="#faq">How offline works ↓</a></div>
+    </div>
+    <p class="sub" style="margin-top:18px;font-size:14px">Free tiers belong to each service and can change; if one does, pick another in the same list. Checked December 2026.</p>
     <div class="card" style="margin-top:34px">
       <table class="compare">
         <tr><th></th><th>Cloud or Custom Endpoint</th><th>Built-In Offline Brain</th></tr>

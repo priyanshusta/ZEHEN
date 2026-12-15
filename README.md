@@ -67,7 +67,7 @@ Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robot
 | Capability | ZEHEN | Typical Python "Jarvis" Scripts | Basic OpenCV Virtual Mouse |
 |---|---|---|---|
 | **Hand tracking &amp; cursor feel** | 21-point MediaPipe × 2 hands, One Euro filter, pinch click-lock, gesture debounce, yields to real mouse | None | Raw landmarks, cursor jitter, frequent false clicks |
-| **Screen awareness** | Reads the front window, your selection and all visible text on-device (Windows OCR, ~0.25 s); sends a screenshot to vision-capable keys; clicks any words it can see | None | None |
+| **Screen awareness (Skydive-style)** | Reads the front window, your selection and all visible text on-device (Windows OCR, ~0.25 s); sends a screenshot to vision-capable keys; clicks any words it can see | None | None |
 | **Desktop automation (Computer Use)** | Multi-step AI agent via Windows UI Automation (`ui_list`, `click` by control name) + PowerShell | Hardcoded `if/elif` commands or basic `webbrowser` calls | Cursor movement only |
 | **Wake word &amp; hearing** | On-device MFCC + DTW voice enrollment (3 samples) + local `faster-whisper` (~0.4 s) + Vosk backup | Cloud-only STT or noisy keyword triggers | None |
 | **Spoken replies** | Offline Kokoro 82M (`int8`) neural TTS | Robotic `pyttsx3` system voice | None |
@@ -138,7 +138,7 @@ After ZEHEN greets you, say **"Zehen"** at the start of a phrase followed by a p
 5. **Look.** PowerShell stdout and accessible UI control lists are fed back to the model so it can verify progress and continue (up to 6 steps per request).
 6. **Answer.** It speaks the outcome aloud via Kokoro 82M, retains recent conversation context, and listens briefly for a follow-up reply without repeating the wake word.
 
-### Screen Awareness (a free, open-source Sky-style assistant for Windows)
+### Screen Awareness (a free, open-source Skydive-style assistant for Windows)
 
 Ask about what you are looking at, and ZEHEN looks first:
 
@@ -155,10 +155,12 @@ Ask about what you are looking at, and ZEHEN looks first:
 - **What it reads:** the front window's title, the text you have selected (UI Automation, no clipboard), and every visible line of text in that window via **Windows' built-in OCR** (offline, free, about 0.25 s). ZEHEN's own HUD is painted out so it never reads itself.
 - **When it can see pictures:** with a **Gemini** or **OpenAI** key, a downscaled screenshot is attached too, so the model understands layout, charts and images. Groq's free model is text-only and gets the OCR text instead; the offline brain does the same.
 - **Clicking what it sees:** `"click on <words>"` tries the accessible name first and falls back to finding those words on screen, so it works on canvas apps, images with text, and buttons with no accessibility label.
+- **Its own cursor:** before ZEHEN clicks, plays or types, a little glass orb with a face glides to the spot (its point is exactly where it acts), looks where it is going, squints happily as it clicks, and shows a small label of what it is doing. You always see the action before it happens. Turning off Windows' *Animation effects* stops the gliding.
+- **"Click on the first Priyanshu":** order words (first, second, last) pick which match, and a stray number from speech is ignored. "Move the mouse to <words>" moves without clicking.
 - **Rewriting in place:** for "rewrite", "fix" or "translate" with text selected, the new text is typed over the selection.
 - **Only when you ask:** screen text is gathered only for requests about the screen (`this`, `screen`, `summarise`, `explain`, `reply`, `read`...). Everything else gets the window title alone. Set `"screen": false` to turn it off, or `"vision": false` to never send a picture.
 
-> Sky was a Mac assistant that understands your screen and acts in your apps, made by Software Applications Inc. (the team behind Workflow and Shortcuts) and [acquired by OpenAI in October 2025](https://openai.com/index/openai-acquires-software-applications-incorporated/). ZEHEN is an independent, unaffiliated project that brings the same idea to Windows, free and open source, with a hand-gesture mouse on top.
+> **ChatGPT Skydive** is OpenAI's new interface that turns words into actions on your computer: it sees your screen and clicks and types for you. It [launched on December 14, 2026](https://openai.com/index/meet-skydive/) in the ChatGPT desktop app for macOS, for Pro and Business Premium plans; Windows is announced as coming soon. ZEHEN is an independent, unaffiliated project that brings the same idea to Windows today: free, open source, no subscription, able to run fully offline, with a hand-gesture mouse on top.
 
 ### Built-In Capabilities
 
@@ -281,9 +283,9 @@ Yes, when you ask about it. For requests like "what's on my screen", "summarise 
 </details>
 
 <details>
-<summary><b>Is there a free, open-source alternative to Sky, the screen-aware AI assistant OpenAI acquired?</b></summary>
+<summary><b>Is there a free, open-source alternative to ChatGPT Skydive for Windows?</b></summary>
 <br>
-ZEHEN is built around the same idea for Windows, free and open source: an assistant that understands what is on your screen and acts in your apps. Sky was a Mac app from Software Applications Inc., the team behind Workflow and Shortcuts; OpenAI acquired it in October 2025 to bring it into ChatGPT. ZEHEN is a separate, unaffiliated project: it reads the window in front with Windows UI Automation and on-device OCR, can send a screenshot to a vision-capable key such as Gemini, and adds a webcam hand-gesture mouse.
+ZEHEN is a free, open-source assistant for Windows built on the same idea: you speak, it sees your screen and clicks and types in your apps. ChatGPT Skydive, launched by OpenAI on December 14, 2026, runs in the ChatGPT desktop app for macOS for Pro and Business Premium plans, with Windows announced as coming soon. ZEHEN is an independent project, not affiliated with OpenAI: it runs on Windows today, needs no subscription, reads the screen on demand with on-device OCR rather than streaming video, can run fully offline, and adds a webcam hand-gesture mouse.
 </details>
 
 <details>

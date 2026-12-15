@@ -9,6 +9,13 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   "reply to this"), ZEHEN reads the front window's title, the selected text and all visible text with Windows' built-in
   OCR (offline, about 0.25 s), and attaches a screenshot for vision-capable keys (Gemini, OpenAI). `"screen": false`
   and `"vision": false` turn it off
+- ZEHEN's own cursor: before it clicks, plays or types, a bevelled arrow glides to the spot (strong ease-in-out,
+  at most 0.3 s, retargets mid-glide), opens a ripple where it clicks and carries a chip with a drawn icon saying what
+  it is doing. Windows' "Animation effects" off means no gliding
+- "Click on the first Priyanshu", "the second Download", "the last Reply": order words pick which match, and a stray
+  number from speech no longer spoils the match. "Move the mouse to <words>" moves without clicking
+- Groq Whisper is told the language (English by default, `"language"` in the config), so "Zehen" is no longer heard
+  as Urdu or Arabic and written in Arabic script; a wrong-script transcript falls back to the PC's own ear
 - "Click on <words>" falls back to finding the words on screen, so it works in pictures, canvas apps and controls with
   no accessible name; new `click_text` and `read_screen` actions for the planner; "read this" reads the selection or
   the window aloud with no AI

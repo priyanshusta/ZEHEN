@@ -715,6 +715,27 @@ LLAMA_WHEELS = "https://abetlen.github.io/llama-cpp-python/whl/cpu"  # prebuilt,
 KOKORO_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
 KOKORO_FILES = ("kokoro-v1.0.int8.onnx", "voices-v1.0.bin")
 VOICE_NAME = "af_heart"  # other female voices in the pack: af_bella, af_nicole, af_sarah, af_sky, bf_emma, bf_isabella
+VOICE_PRESETS = [("Heart", "af_heart"), ("Heart+Bella", "af_heart:0.7+af_bella:0.3"),
+                 ("Bella", "af_bella"), ("Sky", "af_sky"), ("Emma", "bf_emma")]
+SPEED_PRESETS = [0.95, 1.02, 1.10]
+
+
+def list_input_devices():
+    """Return [(None, 'System Default'), (idx, name), ...] for available Windows audio input devices."""
+    devs, seen = [(None, "System Default")], set()
+    try:
+        import sounddevice as sd
+        for i, d in enumerate(sd.query_devices()):
+            if d.get("max_input_channels", 0) > 0:
+                name = str(d.get("name", f"Mic {i}")).strip()
+                if name not in seen and "Sound Mapper" not in name:
+                    seen.add(name)
+                    devs.append((i, name[:26]))
+                if len(devs) >= 7:
+                    break
+    except Exception:
+        pass
+    return devs
 # Vosk's small model has no word "zehen" (it hears "the him"), but it hears "Zehen" as "zane" every time and almost
 # nothing else as "zane", so that is the wake grammar. Say it differently? Set "wake": ["your", "spellings"] in the config
 WAKE_WORDS = ["zane", "zain", "zayn", "zen", "hey zane", "hey zain", "hey zayn", "hey zen",
@@ -4462,7 +4483,7 @@ def make_aura_grid(W, H):
     d_edge = np.minimum(dx * aspect, dy)
     d_corner = np.sqrt((dx * aspect) ** 2 + dy ** 2)
     angle = np.arctan2(ys - 0.5, (xs - 0.5) * aspect)
-    mask = (d_edge < 0.044) | (d_corner < 0.26)
+    mask = (d_edge < 0.055) | (d_corner < 0.30)
     return sw, sh, mask, d_edge[mask], d_corner[mask], angle[mask]
 
 
@@ -4474,11 +4495,11 @@ def compute_aura_frame(small, mask, de_m, dc_m, ang_m, t, mode="working", intens
         return small
     energy = float(max(0.0, min(1.0, energy)))
     wave = 0.5 if static else (0.5 + 0.30 * np.sin(ang_m * 3.0 - t * 2.2) + 0.20 * np.cos(ang_m * 5.0 + t * 1.5))
-    bw = 0.008 + (0.010 + 0.006 * energy) * wave
-    cw = 0.14 + (0.055 + 0.045 * energy) * wave
-    a_b = np.clip(1.0 - de_m / bw, 0.0, 1.0) ** 2.2 * 0.28
-    a_c = np.clip(1.0 - dc_m / cw, 0.0, 1.0) ** 2.5 * 0.56
-    alpha = np.clip(np.maximum(a_b, a_c) * (0.72 + 0.28 * wave) * intensity, 0.0, 0.60)
+    bw = 0.012 + (0.014 + 0.008 * energy) * wave
+    cw = 0.16 + (0.070 + 0.050 * energy) * wave
+    a_b = np.clip(1.0 - de_m / bw, 0.0, 1.0) ** 2.05 * 0.48
+    a_c = np.clip(1.0 - dc_m / cw, 0.0, 1.0) ** 2.15 * 0.78
+    alpha = np.clip(np.maximum(a_b, a_c) * (0.76 + 0.24 * wave) * intensity, 0.0, 0.80)
     phase = 0.0 if static else t
     g1 = 0.5 + 0.5 * np.sin(ang_m * 2.0 - phase * 1.7)
     g2 = 0.5 + 0.5 * np.cos(ang_m * 3.0 + phase * 1.2)
@@ -4508,21 +4529,21 @@ def compute_aura_frame(small, mask, de_m, dc_m, ang_m, t, mode="working", intens
 
 
 class EdgeAura:
-    """Click-through Win32 layered window rendering a full-screen low-light wavy gradient border & corner aura."""
+    """Native Win32 click-through layered window rendering a full-screen low-light wavy gradient border & corner aura."""
 
     def __init__(self, root, W, H):
         self.W, self.H = int(W), int(H)
-        self.enabled, self.visible = False, False
+        self.enabled, self.visible, self.last_ok = False, False, False
         self.intensity, self._last_t = 0.0, 0.0
-        self.win = self.hwnd = self._hdc_scr = self._hdc_mem = self._hbmp = self._old_obj = self._dib = None
+        self.hwnd = self._hdc_scr = self._hdc_mem = self._hbmp = self._old_obj = self._dib = None
         if sys.platform != "win32":
             return
         try:
-            self._init_win32(root)
+            self._init_win32()
         except Exception:
             self.close()
 
-    def _init_win32(self, root):
+    def _init_win32(self):
         gdi32 = ctypes.WinDLL("gdi32")
         self._gdi32 = gdi32
 
@@ -4542,9 +4563,14 @@ class EdgeAura:
                         ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long),
                         ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
 
+        u32.CreateWindowExW.argtypes = [
+            wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+        u32.CreateWindowExW.restype = wintypes.HWND
+        u32.DestroyWindow.argtypes, u32.DestroyWindow.restype = [wintypes.HWND], wintypes.BOOL
         u32.GetDC.argtypes, u32.GetDC.restype = [wintypes.HWND], wintypes.HDC
         u32.ReleaseDC.argtypes, u32.ReleaseDC.restype = [wintypes.HWND, wintypes.HDC], ctypes.c_int
-        u32.SetWindowDisplayAffinity.argtypes, u32.SetWindowDisplayAffinity.restype = [wintypes.HWND, wintypes.DWORD], wintypes.BOOL
         u32.UpdateLayeredWindow.argtypes = [
             wintypes.HWND, wintypes.HDC, ctypes.POINTER(_POINT), ctypes.POINTER(_SIZE),
             wintypes.HDC, ctypes.POINTER(_POINT), wintypes.COLORREF, ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD]
@@ -4562,19 +4588,10 @@ class EdgeAura:
         self._sz = _SIZE(self.W, self.H)
         self._blend = _BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER, AC_SRC_ALPHA
 
-        self.win = tk.Toplevel(root)
-        self.win.overrideredirect(True)
-        self.win.geometry(f"{self.W}x{self.H}+0+0")
-        self.win.attributes("-topmost", True)
-        self.win.update_idletasks()
-        self.hwnd = u32.GetParent(self.win.winfo_id())
-        style = u32.GetWindowLongW(self.hwnd, -20) | 0x80000 | 0x20 | 0x80 | 0x08000000
-        u32.SetWindowLongW(self.hwnd, -20, style)
-        try:
-            u32.SetWindowDisplayAffinity(self.hwnd, 0x11)  # WDA_EXCLUDEFROMCAPTURE: invisible to OCR/screenshots
-        except Exception:
-            pass
-        u32.ShowWindow(self.hwnd, 0)  # hidden until active
+        ex = 0x00080000 | 0x00000020 | 0x00000080 | 0x08000000 | 0x00000008  # LAYERED|TRANSPARENT|TOOLWINDOW|NOACTIVATE|TOPMOST
+        self.hwnd = u32.CreateWindowExW(ex, "STATIC", "", 0x80000000, 0, 0, self.W, self.H, None, None, None, None)
+        if not self.hwnd:
+            raise RuntimeError("CreateWindowExW failed")
 
         bmi = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), self.W, -self.H, 1, 32, 0, 0, 0, 0, 0, 0)
         bits = ctypes.c_void_p()
@@ -4610,8 +4627,9 @@ class EdgeAura:
         if not self.visible:
             u32.ShowWindow(self.hwnd, 8)  # SW_SHOWNA: show without stealing focus
             self.visible = True
-        u32.UpdateLayeredWindow(self.hwnd, self._hdc_scr, ctypes.byref(self._pt_dst), ctypes.byref(self._sz),
-                                self._hdc_mem, ctypes.byref(self._pt_src), 0, ctypes.byref(self._blend), 2)
+        self.last_ok = bool(u32.UpdateLayeredWindow(
+            self.hwnd, self._hdc_scr, ctypes.byref(self._pt_dst), ctypes.byref(self._sz),
+            self._hdc_mem, ctypes.byref(self._pt_src), 0, ctypes.byref(self._blend), 2))
 
     def close(self):
         self.enabled = False
@@ -4625,12 +4643,12 @@ class EdgeAura:
                 g.DeleteDC(self._hdc_mem)
         if self._hdc_scr:
             u32.ReleaseDC(None, self._hdc_scr)
-        if self.win is not None:
+        if self.hwnd:
             try:
-                self.win.destroy()
+                u32.DestroyWindow(self.hwnd)
             except Exception:
                 pass
-        self.win = self._hdc_scr = self._hdc_mem = self._hbmp = self._old_obj = self._dib = None
+        self.hwnd = self._hdc_scr = self._hdc_mem = self._hbmp = self._old_obj = self._dib = None
 
 
 class HUD:
@@ -4641,6 +4659,8 @@ class HUD:
         self.tut = None if cfg.get("tutorial_done") else 0
         self.great_until = self.step_start = 0.0
         self.open, self.armed, self.over_since, self.left_at = False, True, None, None  # side panel: pill or full
+        self.tab = "home"  # home | settings | workflows
+        self._mics, self._wfs_cache, self._wfs_at = None, [], 0.0
         self.cw = self.ch = None  # the panel's current (eased) size
         self.bars, self.pill_bottom = [3.0] * 5, 0  # the wave's bar heights; where the pill ends (captions go below)
         self.spoken, self.praise = None, False  # which tutorial step she last spoke
@@ -4665,13 +4685,33 @@ class HUD:
         self.panel.attributes("-topmost", True)
         self.pc = tk.Canvas(self.panel, bg=KEY, highlightthickness=0)
         self.pc.pack(fill="both", expand=True)
-        for tag, fn in (("btn_pause", self.toggle_pause), ("btn_min", self.toggle_open),
-                        ("btn_quit", self.quit), ("btn_tut", self.restart_tutorial), ("btn_skip", self.skip_tutorial),
-                        ("btn_voice", lambda: self.t.voice and self.t.voice.listen_now()),
-                        ("btn_cam", lambda: self.t.set_camera(not self.t.camera_on)),
-                        ("btn_addkey", lambda: self.open_key_dialog()),
-                        ("btn_getkey", lambda: webbrowser.open(KEY_PAGE)),
-                        ("btn_pastekey", lambda: threading.Thread(target=self.t._paste_key, daemon=True).start())):
+        self.pc.bind("<Button-1>", self._on_panel_click)
+        bindings = [
+            ("btn_pause", self.toggle_pause), ("btn_min", self.toggle_open),
+            ("btn_open_pill", self.open_panel),
+            ("btn_quit", self.quit), ("btn_tut", self.restart_tutorial), ("btn_skip", self.skip_tutorial),
+            ("btn_voice", lambda: self.t.voice and self.t.voice.listen_now()),
+            ("btn_cam", lambda: self.t.set_camera(not self.t.camera_on)),
+            ("btn_addkey", lambda: self.open_key_dialog()),
+            ("btn_getkey", lambda: webbrowser.open(KEY_PAGE)),
+            ("btn_pastekey", lambda: threading.Thread(target=self.t._paste_key, daemon=True).start()),
+            ("tab_home", lambda: self.set_tab("home")),
+            ("tab_settings", lambda: self.set_tab("settings")),
+            ("tab_workflows", lambda: self.set_tab("workflows")),
+            ("set_glow", self._toggle_glow),
+            ("set_glow_preview", self._preview_glow),
+            ("set_voice", self._cycle_voice),
+            ("set_voice_test", lambda: self.t.voice and self.t.voice.say("Hi, I'm Noor. Ready when you are.")),
+            ("set_speed", self._cycle_speed),
+            ("set_mic", self._cycle_mic),
+            ("set_enroll", self._retrain_wake),
+            ("set_screen", self._toggle_screen),
+            ("set_followup", self._toggle_followup),
+        ]
+        for idx in range(7):
+            bindings.append((f"wf_run_{idx}", lambda i=idx: self._run_wf_idx(i)))
+            bindings.append((f"wf_del_{idx}", lambda i=idx: self._del_wf_idx(i)))
+        for tag, fn in bindings:
             self.pc.tag_bind(tag, "<Button-1>", lambda e, fn=fn: fn())
         click_through(self.panel, clicks=True)
         self.frosted = glass(self.panel, 0x661A1208)  # tint = BG at ~40%: the desktop shows through, blurred
@@ -4679,8 +4719,9 @@ class HUD:
             self.panel.attributes("-transparentcolor", KEY)  # undrawn pixels become the blurred glass
         else:
             self.pc.config(bg=BG, highlightthickness=1, highlightbackground=DIM)  # older Windows: solid panel
-        self.aura_boot_until = time.monotonic() + 3.8
-        self.aura = EdgeAura(root, self.W, self.H) if cfg.get("edge_glow", True) else None
+        self.aura_boot_until = time.monotonic() + 4.5
+        self.aura_preview_until = 0.0
+        self.aura = EdgeAura(root, self.W, self.H)
         self.tick()
 
     def px(self, v):
@@ -4711,6 +4752,88 @@ class HUD:
     def toggle_open(self):
         self.open = not self.open
         self.armed = False  # pointing at the pill that just closed must not reopen it: leave first
+        self._just_toggled = time.monotonic()
+
+    def open_panel(self):
+        self.open, self.over_since, self.left_at = True, None, None
+
+    def _on_panel_click(self, e):
+        if time.monotonic() - getattr(self, "_just_toggled", 0.0) < 0.25:
+            return
+        if not self.open and self.tut is None and not self.t.state.mode:
+            self.open_panel()
+
+    def set_tab(self, tab):
+        self.tab, self.left_at = tab, None
+        if tab == "workflows":
+            self._wfs_at = 0.0
+
+    def _toggle_glow(self):
+        on = not self.cfg.get("edge_glow", True)
+        self.cfg["edge_glow"] = on
+        save_config(self.cfg)
+        if on:
+            self.aura_preview_until = time.monotonic() + 3.0
+
+    def _preview_glow(self):
+        if not self.cfg.get("edge_glow", True):
+            self.cfg["edge_glow"] = True
+            save_config(self.cfg)
+        self.aura_preview_until = time.monotonic() + 5.0
+
+    def _cycle_voice(self):
+        cur = self.cfg.get("voice_name", VOICE_NAME)
+        specs = [sp for _, sp in VOICE_PRESETS]
+        nxt = specs[(specs.index(cur) + 1) % len(specs)] if cur in specs else specs[0]
+        self.cfg["voice_name"] = nxt
+        save_config(self.cfg)
+
+    def _cycle_speed(self):
+        cur = float(self.cfg.get("voice_speed", 1.02))
+        idx = min(range(len(SPEED_PRESETS)), key=lambda i: abs(SPEED_PRESETS[i] - cur))
+        self.cfg["voice_speed"] = SPEED_PRESETS[(idx + 1) % len(SPEED_PRESETS)]
+        save_config(self.cfg)
+
+    def _cycle_mic(self):
+        if self._mics is None:
+            self._mics = list_input_devices()
+        cur = self.cfg.get("mic_device")
+        ids = [d for d, _ in self._mics]
+        nxt_i = (ids.index(cur) + 1) % len(ids) if cur in ids else 0
+        self.cfg["mic_device"] = ids[nxt_i]
+        save_config(self.cfg)
+        self.t._say("Mic saved (applies on restart)")
+
+    def _retrain_wake(self):
+        if self.t.voice:
+            self.t.voice.enroll()
+            self.t.voice.say("Say Zehen, three times, with a short pause between each.")
+
+    def _toggle_screen(self):
+        self.cfg["screen"] = not self.cfg.get("screen", True)
+        save_config(self.cfg)
+
+    def _toggle_followup(self):
+        self.cfg["no_follow_up"] = not self.cfg.get("no_follow_up", False)
+        save_config(self.cfg)
+
+    def _run_wf_idx(self, idx):
+        if 0 <= idx < len(self._wfs_cache):
+            name = self._wfs_cache[idx][1]["name"]
+            def run():
+                res = self.t._run_workflow(name)
+                if self.t.voice and res:
+                    self.t.voice.say(res)
+            threading.Thread(target=run, daemon=True).start()
+
+    def _del_wf_idx(self, idx):
+        if 0 <= idx < len(self._wfs_cache):
+            key = self._wfs_cache[idx][0]
+            wfs = load_workflows()
+            if key in wfs:
+                del wfs[key]
+                save_workflows(wfs)
+                self._wfs_at = 0.0
 
     def open_key_dialog(self):
         """A small window with a box to paste any AI key into, a Verify button that really asks the service, and
@@ -4849,10 +4972,12 @@ class HUD:
         """True while something on screen is moving: the buddy flying or coming home, a ripple, the voice wave or
         mouth, a download bar. Then the HUD draws at 60 fps; otherwise 30 is plenty and saves battery."""
         a = AGENT
+        glow_live = bool(self.aura and self.cfg.get("edge_glow", True) and (
+            self.aura.intensity > 0.006 or now < self.aura_boot_until or now < self.aura_preview_until))
         return (self.held is not None or (a["x"] is not None and now - a["seen"] < ACTIVE_S + HOME_S)
                 or self.voice_mode(now) in ("listening", "speaking", "working")
-                or (self.aura and (self.aura.intensity > 0.006 or now < self.aura_boot_until))
-                or self.cw is None or abs(self.cw - self.px(300 if (self.tut is not None or self.open) else 236)) > 1)
+                or glow_live
+                or self.cw is None or abs(self.cw - self.px(316 if (self.tut is not None or self.open) else 248)) > 1)
 
     # --- frame loop ---
     def tick(self):
@@ -4884,14 +5009,17 @@ class HUD:
         self.draw_panel(s, now)
         if getattr(self, "aura", None):
             v, vmode = self.t.voice, self.voice_mode(now)
-            if now < self.aura_boot_until:
-                amode, aactive, aenergy = "boot", True, 0.55
+            glow_on = self.cfg.get("edge_glow", True)
+            if not glow_on:
+                amode, aactive, aenergy = "working", False, 0.0
+            elif now < self.aura_boot_until or now < self.aura_preview_until:
+                amode, aactive, aenergy = "boot", True, 0.65
             elif vmode in ("listening", "enrolling"):
-                amode, aactive, aenergy = "listening", True, (v.level if v else 0.2)
+                amode, aactive, aenergy = "listening", True, (v.level if v else 0.25)
             elif vmode == "working" or (AGENT["x"] is not None and now - AGENT["seen"] < ACTIVE_S + 0.4):
-                amode, aactive, aenergy = "working", True, 0.5
+                amode, aactive, aenergy = "working", True, 0.55
             elif vmode == "speaking":
-                amode, aactive, aenergy = "speaking", True, (getattr(v, "speak_level", 0.3) if v else 0.3)
+                amode, aactive, aenergy = "speaking", True, (getattr(v, "speak_level", 0.35) if v else 0.35)
             else:
                 amode, aactive, aenergy = "working", False, 0.0
             self.aura.update(now, amode, aactive, aenergy)
@@ -5129,8 +5257,9 @@ class HUD:
         if mode == "working" and st is not None and st.running and not (v and v.state == "thinking"):
             done, total, cur = st.progress()
             return "SETTING UP", f"{done}/{total}  {cur['name'] if cur else ''}"[:30], AMBER
-        if mode == "working":  # never the word "thinking": say what is actually happening
-            return (self.t.reply or "").strip()[:30], "", AMBER
+        if mode == "working":  # never blank: show live step or "WORKING"
+            msg = (self.t.reply or "").strip()
+            return (msg[:26] if msg else "WORKING"), ("thinking…" if not msg else ""), AMBER
         if mode == "enrolling":
             return "SAY ZEHEN", f"{4 - v.enroll_left} of 3", CYAN
         if self.t.dictating() and mode != "speaking":
@@ -5168,7 +5297,7 @@ class HUD:
     def draw_panel(self, s, now):
         c, px = self.pc, self.px
         full = self.tut is not None or (self.open and not s.mode)
-        tw = px(300 if full else 236)
+        tw = px(316 if full else 248)
         c.delete("all")
         mode = self.voice_mode(now)
         label, detail, col = self.status(s, now)
@@ -5185,14 +5314,16 @@ class HUD:
             c.create_text(px(58), target_h / 2 - (px(8) if detail else 0), text=label, anchor="w", fill=col,
                           font=self.mono(12, True))
             if detail:
-                c.create_text(px(58), target_h / 2 + px(9), text=detail[:30], anchor="w", fill=SUB, font=self.mono(9))
+                c.create_text(px(58), target_h / 2 + px(9), text=detail[:24], anchor="w", fill=SUB, font=self.mono(9))
+            self.chip(w - px(34), px(11), w - px(10), px(35), px(12), fill=CHIP, outline=HAIR, tags="btn_open_pill")
+            c.create_text(w - px(22), px(23), text="⚙", fill=CYAN, font=self.font(12, True), tags="btn_open_pill")
             frac = self.t.dl
             if frac is None and label == "SETTING UP":
                 cur = self.t.setup.progress()[2]
                 frac = cur["frac"] if cur else None
             if mode == "working" and frac is not None:
-                c.create_rectangle(px(58), target_h - px(8), w - px(16), target_h - px(6), fill=DARK, outline="")
-                c.create_rectangle(px(58), target_h - px(8), px(58) + (w - px(74)) * frac, target_h - px(6),
+                c.create_rectangle(px(58), target_h - px(8), w - px(40), target_h - px(6), fill=DARK, outline="")
+                c.create_rectangle(px(58), target_h - px(8), px(58) + (w - px(98)) * frac, target_h - px(6),
                                    fill=AMBER, outline="")
         self.ch += (target_h - self.ch) * 0.34
         h = int(self.ch)
@@ -5235,6 +5366,9 @@ class HUD:
             if self.over_since and now - self.over_since > DWELL_S:
                 self.open, self.over_since, self.left_at = True, None, None
         else:
+            if self.tab != "home":  # keep Settings / Workflows open while configuring until user folds or switches
+                self.left_at = None
+                return
             self.left_at = None if over else (self.left_at or now)
             if self.left_at and now - self.left_at > CLOSE_S:
                 self.open, self.left_at, self.armed = False, None, False
@@ -5257,24 +5391,153 @@ class HUD:
             if tag == "btn_cam" and not cam:
                 c.create_line(x1 - px(ww) + px(6), px(31), x1 - px(6), px(19), fill=AMBER, width=px(2), tags=tag)
             x1 -= px(ww + 6)
-        # wireframe hands: proof it's tracking, without any video. Main hand cyan, other green.
-        bx, by, bw, bh = m, px(48), w - 2 * m, px(84)
-        self.chip(bx, by, bx + bw, by + bh, px(12), fill=BG, outline=HAIR)
-        fw = bh * 4 / 3  # camera is 4:3
-        X = lambda p: bx + (bw - fw) / 2 + p[0] * fw
-        Y = lambda p: by + p[1] * bh
-        for hand, line, dot in zip(s.hands, (DIM, "#1f8f5a"), (CYAN, GREEN)):
-            for a, b in HAND_LINKS:
-                c.create_line(X(hand[a]), Y(hand[a]), X(hand[b]), Y(hand[b]), fill=line, width=px(2))
-            for p in hand:
-                c.create_oval(X(p) - 2, Y(p) - 2, X(p) + 2, Y(p) + 2, fill=dot, outline="")
-        if not s.hands:
-            c.create_text(bx + bw / 2, by + bh / 2, fill=DIM, font=self.mono(9),
-                          text="camera off: voice only" if not cam else "raise your hand in front of the camera")
-        y = by + bh + px(10)
+        y = px(46)
+        if self.tut is None:  # segmented tab bar: HOME | SETTINGS | WORKFLOWS
+            tab_w = (w - 2 * m - px(12)) / 3
+            for i, (tid, tlabel) in enumerate((("home", "HOME"), ("settings", "SETTINGS"), ("workflows", "WORKFLOWS"))):
+                tx0 = m + i * (tab_w + px(6))
+                active_t = self.tab == tid
+                self.chip(tx0, y, tx0 + tab_w, y + px(24), px(10),
+                          fill="#0a2e38" if active_t else CHIP, outline=CYAN if active_t else HAIR, tags=f"tab_{tid}")
+                c.create_text(tx0 + tab_w / 2, y + px(12), text=tlabel, fill=CYAN if active_t else SUB,
+                              font=self.mono(8, True), tags=f"tab_{tid}")
+            y += px(32)
+            if self.tab == "settings":
+                return self.draw_settings(c, y, w, now)
+            if self.tab == "workflows":
+                return self.draw_workflows(c, y, w, now)
+        if cam or self.tut is not None:  # wireframe hands when camera is active (or during tutorial)
+            bx, by, bw, bh = m, y, w - 2 * m, px(78)
+            self.chip(bx, by, bx + bw, by + bh, px(12), fill=BG, outline=HAIR)
+            fw = bh * 4 / 3  # camera is 4:3
+            X = lambda p: bx + (bw - fw) / 2 + p[0] * fw
+            Y = lambda p: by + p[1] * bh
+            for hand, line, dot in zip(s.hands, (DIM, "#1f8f5a"), (CYAN, GREEN)):
+                for a, b in HAND_LINKS:
+                    c.create_line(X(hand[a]), Y(hand[a]), X(hand[b]), Y(hand[b]), fill=line, width=px(2))
+                for p in hand:
+                    c.create_oval(X(p) - 2, Y(p) - 2, X(p) + 2, Y(p) + 2, fill=dot, outline="")
+            if not s.hands:
+                c.create_text(bx + bw / 2, by + bh / 2, fill=DIM, font=self.mono(9),
+                              text="camera off: voice only" if not cam else "raise your hand in front of the camera")
+            y = by + bh + px(10)
         y += self.draw_voice(c, y, w, now, mode)
         y += self.draw_setup(c, y, w)
         return self.draw_tutorial(c, y, w, now) if self.tut is not None else self.draw_guide(c, s, y, w)
+
+    def draw_settings(self, c, y, w, now):
+        """Interactive Settings tab: Brain & Key, Screen Edge Lights + Preview, Voice/Speed/Mic/Wake, and Controls."""
+        px, m = self.px, self.px(14)
+        iw = w - 2 * m
+
+        # 1. Brain & API key
+        ep, saved = llm_endpoint(self.t.cfg), self.t.cfg.get("llm", {})
+        prov = (provider_of(ep[2], saved) or "Custom") if ep else "Offline"
+        mdl = ep[1].split("/")[-1][:18] if ep else "Qwen3 1.7B"
+        self.chip(m, y, w - m, y + px(54), px(12), fill=CHIP, outline=HAIR)
+        c.create_text(m + px(10), y + px(14), text="BRAIN & API KEY", anchor="w", fill=SUB, font=self.mono(8, True))
+        c.create_text(m + px(10), y + px(35), text=f"{prov} · {mdl}", anchor="w",
+                      fill=GREEN if ep else TEXT, font=self.mono(9, True))
+        bx1 = w - m - px(8)
+        if not ep:
+            self.chip(bx1 - px(52), y + px(24), bx1, y + px(46), px(10), fill="#0a2e38", outline=HAIR, tags="btn_getkey")
+            c.create_text(bx1 - px(26), y + px(35), text="Get", fill=CYAN, font=self.font(9, True), tags="btn_getkey")
+            bx1 -= px(58)
+        kw = px(74 if ep else 64)
+        self.chip(bx1 - kw, y + px(24), bx1, y + px(46), px(10), fill="#0a2e38", outline=CYAN, tags="btn_addkey")
+        c.create_text(bx1 - kw / 2, y + px(35), text="Change" if ep else "Add key", fill=CYAN,
+                      font=self.font(9, True), tags="btn_addkey")
+        y += px(62)
+
+        # 2. Screen Edge Lights (EdgeAura)
+        glow_on = self.cfg.get("edge_glow", True)
+        self.chip(m, y, w - m, y + px(54), px(12), fill=CHIP, outline=HAIR)
+        c.create_text(m + px(10), y + px(14), text="SCREEN EDGE LIGHTS", anchor="w", fill=SUB, font=self.mono(8, True))
+        bw2 = (iw - px(26)) / 2
+        self.chip(m + px(10), y + px(24), m + px(10) + bw2, y + px(46), px(10),
+                  fill="#0a2e38" if glow_on else BG, outline=GREEN if glow_on else AMBER, tags="set_glow")
+        c.create_text(m + px(10) + bw2 / 2, y + px(35), text="Aura: ON" if glow_on else "Aura: OFF",
+                      fill=GREEN if glow_on else AMBER, font=self.font(9, True), tags="set_glow")
+        px0 = m + px(16) + bw2
+        self.chip(px0, y + px(24), w - m - px(10), y + px(46), px(10), fill="#0a2e38", outline=CYAN, tags="set_glow_preview")
+        c.create_text((px0 + w - m - px(10)) / 2, y + px(35), text="Preview Glow", fill=CYAN,
+                      font=self.font(9, True), tags="set_glow_preview")
+        y += px(62)
+
+        # 3. Voice, Speed, Wake & Mic
+        self.chip(m, y, w - m, y + px(112), px(12), fill=CHIP, outline=HAIR)
+        c.create_text(m + px(10), y + px(14), text="VOICE & HEARING", anchor="w", fill=SUB, font=self.mono(8, True))
+        vspec = self.cfg.get("voice_name", VOICE_NAME)
+        vlabel = next((lbl for lbl, sp in VOICE_PRESETS if sp == vspec), vspec[:12])
+        self.chip(m + px(10), y + px(24), w - m - px(74), y + px(46), px(10), fill=BG, outline=HAIR, tags="set_voice")
+        c.create_text(m + px(18), y + px(35), text=f"Voice: {vlabel} ↻", anchor="w", fill=TEXT,
+                      font=self.font(9, True), tags="set_voice")
+        self.chip(w - m - px(68), y + px(24), w - m - px(10), y + px(46), px(10), fill="#0a2e38", outline=CYAN, tags="set_voice_test")
+        c.create_text(w - m - px(39), y + px(35), text="Test", fill=CYAN, font=self.font(9, True), tags="set_voice_test")
+
+        spd = float(self.cfg.get("voice_speed", 1.02))
+        self.chip(m + px(10), y + px(52), m + px(10) + bw2, y + px(74), px(10), fill=BG, outline=HAIR, tags="set_speed")
+        c.create_text(m + px(10) + bw2 / 2, y + px(63), text=f"Speed: {spd:.2f}x", fill=TEXT,
+                      font=self.font(9, True), tags="set_speed")
+        self.chip(px0, y + px(52), w - m - px(10), y + px(74), px(10), fill="#0a2e38", outline=HAIR, tags="set_enroll")
+        c.create_text((px0 + w - m - px(10)) / 2, y + px(63), text="Retrain Wake", fill=CYAN,
+                      font=self.font(9, True), tags="set_enroll")
+
+        if self._mics is None:
+            self._mics = list_input_devices()
+        mic_id = self.cfg.get("mic_device")
+        mic_name = next((nm for i, nm in self._mics if i == mic_id), "System Default")
+        self.chip(m + px(10), y + px(80), w - m - px(10), y + px(102), px(10), fill=BG, outline=HAIR, tags="set_mic")
+        c.create_text(m + px(18), y + px(91), text=f"Mic: {mic_name} ↻", anchor="w", fill=TEXT,
+                      font=self.font(9, True), tags="set_mic")
+        y += px(120)
+
+        # 4. Controls
+        cam_on = self.t.camera_on
+        scr_on = self.cfg.get("screen", True)
+        fup_on = not self.cfg.get("no_follow_up", False)
+        self.chip(m, y, w - m, y + px(84), px(12), fill=CHIP, outline=HAIR)
+        c.create_text(m + px(10), y + px(14), text="CONTROLS", anchor="w", fill=SUB, font=self.mono(8, True))
+        self.chip(m + px(10), y + px(24), m + px(10) + bw2, y + px(46), px(10),
+                  fill="#0a2e38" if cam_on else BG, outline=GREEN if cam_on else AMBER, tags="btn_cam")
+        c.create_text(m + px(10) + bw2 / 2, y + px(35), text="Camera: ON" if cam_on else "Camera: OFF",
+                      fill=GREEN if cam_on else AMBER, font=self.font(9, True), tags="btn_cam")
+        self.chip(px0, y + px(24), w - m - px(10), y + px(46), px(10),
+                  fill="#0a2e38" if scr_on else BG, outline=GREEN if scr_on else SUB, tags="set_screen")
+        c.create_text((px0 + w - m - px(10)) / 2, y + px(35), text="Screen OCR: ON" if scr_on else "Screen OCR: OFF",
+                      fill=GREEN if scr_on else SUB, font=self.font(9, True), tags="set_screen")
+        self.chip(m + px(10), y + px(52), w - m - px(10), y + px(74), px(10),
+                  fill="#0a2e38" if fup_on else BG, outline=GREEN if fup_on else SUB, tags="set_followup")
+        c.create_text(w / 2, y + px(63), text="Follow-up Listening: ON" if fup_on else "Follow-up Listening: OFF",
+                      fill=GREEN if fup_on else SUB, font=self.font(9, True), tags="set_followup")
+        return y + px(94)
+
+    def draw_workflows(self, c, y, w, now):
+        """Saved Workflows tab: run or delete reusable routines with one click."""
+        px, m = self.px, self.px(14)
+        if now - self._wfs_at > 1.0:
+            self._wfs_cache = list(load_workflows().items())[:7]
+            self._wfs_at = now
+        c.create_text(m, y + px(8), text="SAVED WORKFLOWS", anchor="w", fill=SUB, font=self.mono(9, True))
+        y += px(22)
+        if not self._wfs_cache:
+            self.chip(m, y, w - m, y + px(76), px(12), fill=CHIP, outline=HAIR)
+            c.create_text(m + px(12), y + px(20), text="No workflows saved yet.", anchor="w", fill=TEXT, font=self.font(11, True))
+            c.create_text(m + px(12), y + px(48), text='Do a task, then say:\n"Zehen, save that as chill mode"',
+                          anchor="w", fill=SUB, font=self.mono(8), width=w - 2 * m - px(24))
+            return y + px(90)
+        for i, (_, wf) in enumerate(self._wfs_cache):
+            self.chip(m, y, w - m, y + px(34), px(10), fill=CHIP, outline=HAIR)
+            n_steps = len(wf.get("steps", []))
+            c.create_text(m + px(10), y + px(17), text=f"{wf['name'][:17]} ({n_steps})", anchor="w",
+                          fill=TEXT, font=self.font(10, True))
+            self.chip(w - m - px(78), y + px(5), w - m - px(34), y + px(29), px(8), fill="#0a2e38", outline=CYAN, tags=f"wf_run_{i}")
+            c.create_text(w - m - px(56), y + px(17), text="▶ Run", fill=CYAN, font=self.font(8, True), tags=f"wf_run_{i}")
+            self.chip(w - m - px(28), y + px(5), w - m - px(6), y + px(29), px(8), fill=BG, outline=HAIR, tags=f"wf_del_{i}")
+            c.create_text(w - m - px(17), y + px(17), text="✕", fill=SUB, font=self.font(9, True), tags=f"wf_del_{i}")
+            y += px(40)
+        c.create_text(m, y + px(8), text='Tip: say "save that as <name>" after any task', anchor="w", fill=SUB, font=self.mono(8))
+        return y + px(26)
 
     def draw_setup(self, c, y, w):
         """The first-run checklist: each thing ZEHEN needs, whether it was already here, and how far along it is."""
@@ -6037,6 +6300,7 @@ def selftest():
     assert np.all(asmall[..., :3] <= asmall[..., 3:4])  # premultiplied alpha invariant for UpdateLayeredWindow
     compute_aura_frame(asmall, amask, ade, adc, aang, 1.2, mode="boot", intensity=0.0, energy=0.0)
     assert int(asmall[..., 3].max()) == 0
+    assert list_input_devices()[0] == (None, "System Default")
     # seeing the screen
     if sys.platform == "win32":  # Windows OCR on a picture with known words, and finding them again
         from PIL import ImageDraw, ImageFont

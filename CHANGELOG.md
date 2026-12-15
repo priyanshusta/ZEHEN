@@ -5,6 +5,15 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 ## [Unreleased]
 
 ### Added
+- Screen awareness: for requests about the screen ("what's on my screen", "summarise this", "explain this error",
+  "reply to this"), ZEHEN reads the front window's title, the selected text and all visible text with Windows' built-in
+  OCR (offline, about 0.25 s), and attaches a screenshot for vision-capable keys (Gemini, OpenAI). `"screen": false`
+  and `"vision": false` turn it off
+- "Click on <words>" falls back to finding the words on screen, so it works in pictures, canvas apps and controls with
+  no accessible name; new `click_text` and `read_screen` actions for the planner; "read this" reads the selection or
+  the window aloud with no AI
+
+### Added
 - Voice control: say "Zehen" and ask for anything. An AI model plans, runs actions (including PowerShell),
   reads the output and continues, then answers out loud in a natural female voice (Kokoro, offline). Wake word runs offline (Vosk)
 - Free cloud key (Groq, Gemini, OpenRouter) or a small offline model that downloads once; Groq Whisper for

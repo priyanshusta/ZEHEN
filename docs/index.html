@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ZEHEN · Open-Source Tony Stark &amp; J.A.R.V.I.S. Hand-Gesture &amp; Voice AI Control for Windows</title>
-<meta name="description" content="ZEHEN is an open-source Tony Stark &amp; J.A.R.V.I.S.-style controller for Windows. Turn your laptop webcam into a hand-gesture virtual mouse and say &quot;Zehen&quot; to launch an offline-capable AI desktop agent.">
-<meta name="keywords" content="Tony Stark, Iron Man HUD, open source Jarvis, Jarvis for Windows, hand gesture control, webcam virtual mouse, air mouse, AI desktop agent, computer use Windows, offline voice assistant, local LLM, Ollama, MediaPipe, faster-whisper, Kokoro TTS, Vosk, Windows UI Automation, accessibility">
+<meta name="description" content="ZEHEN is an open-source Tony Stark &amp; J.A.R.V.I.S.-style controller for Windows. Turn your laptop webcam into a hand-gesture virtual mouse and say &quot;Zehen&quot; to launch an offline-capable AI desktop agent that sees your screen: a free, open-source Sky-style assistant for Windows.">
+<meta name="keywords" content="Tony Stark, Iron Man HUD, open source Jarvis, Jarvis for Windows, hand gesture control, webcam virtual mouse, air mouse, AI desktop agent, computer use Windows, offline voice assistant, local LLM, Ollama, MediaPipe, faster-whisper, Kokoro TTS, Vosk, Windows UI Automation, accessibility, screen-aware AI assistant, AI that sees your screen, Sky alternative, Sky for Windows, ChatGPT desktop alternative, Windows OCR, computer use agent">
 <meta name="author" content="priyanshusta">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <link rel="canonical" href="https://priyanshusta.github.io/ZEHEN/">
@@ -13,7 +13,7 @@
 <meta property="og:site_name" content="ZEHEN">
 <meta property="og:url" content="https://priyanshusta.github.io/ZEHEN/">
 <meta property="og:title" content="ZEHEN · Open-Source Tony Stark &amp; J.A.R.V.I.S. Control for Windows">
-<meta property="og:description" content="Webcam hand-gesture virtual mouse, air-writing, and an offline-capable AI desktop agent for Windows. Free, open source, no extra hardware.">
+<meta property="og:description" content="Webcam hand-gesture virtual mouse, air-writing, and an offline-capable AI desktop agent for Windows that sees your screen. Free, open source, no extra hardware.">
 <meta property="og:image" content="https://priyanshusta.github.io/ZEHEN/media/og.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
@@ -49,6 +49,7 @@
         "Personalized offline wake word using MFCC and dynamic time warping with Vosk backup",
         "Local faster-whisper transcription and Kokoro 82M neural voice replies",
         "Multi-step Windows UI Automation and PowerShell desktop agent",
+        "Screen awareness: selected text, on-device Windows OCR of the front window, and screenshots for vision-capable keys",
         "Supports offline Qwen3 1.7B, Groq, Gemini, OpenRouter, OpenAI, and local OpenAI-compatible servers"
       ],
       "license": "https://opensource.org/licenses/MIT",
@@ -103,10 +104,18 @@
         },
         {
           "@type": "Question",
-          "name": "How does ZEHEN click inside apps without screenshots or a vision model?",
+          "name": "Can ZEHEN see my screen?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "ZEHEN reads Windows UI Automation trees to discover buttons, tabs, text fields, and list items by accessible name in plain text, keeping memory usage near 0.7 GB without running a multimodal vision model."
+            "text": "Yes, when you ask about it. For requests like \"what's on my screen\", \"summarise this page\" or \"explain this error\", ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini or OpenAI key it also sends a screenshot so the model can see layout and images. \"Click on Download now\" finds the words on screen even in pictures or apps with no accessible names. Turn it off with \"screen\": false, or keep pictures local with \"vision\": false."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is there a free, open-source alternative to Sky, the screen-aware AI assistant OpenAI acquired?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "ZEHEN is built around the same idea for Windows, free and open source: an assistant that understands what is on your screen and acts in your apps. Sky was a Mac app from Software Applications Inc., the team behind Workflow and Shortcuts; OpenAI acquired it in October 2025 to bring it into ChatGPT. ZEHEN is a separate, unaffiliated project: it reads the window in front with Windows UI Automation and on-device OCR, can send a screenshot to a vision-capable key such as Gemini, and adds a webcam hand-gesture mouse."
           }
         },
         {
@@ -402,7 +411,7 @@
       <div class="feature"><div class="n">05</div><h3>Feels steady</h3><p>One Euro smoothing, gesture debouncing, and pinch click-lock make a hand as steady as a touchpad.</p></div>
       <div class="feature"><div class="n">06</div><h3>Stays out of the way</h3><p>Touch your real mouse and ZEHEN lets go immediately. Make a fist to pause. Guided voice tutorial on first run.</p></div>
       <div class="feature"><div class="n">07</div><h3>J.A.R.V.I.S. voice agent</h3><p>Say "Zehen", then ask in plain language. It learns three samples of your voice with on-device MFCC/DTW, plans steps, runs them, and answers via Kokoro 82M neural TTS.</p></div>
-      <div class="feature"><div class="n">08</div><h3>Works inside apps</h3><p>Clicks buttons, tabs, and list items by accessible name via Windows UI Automation, dictates text, and runs PowerShell with no vision model overhead.</p></div>
+      <div class="feature"><div class="n">08</div><h3>Sees your screen</h3><p>Ask about what is in front of you: it reads the window, your selection and all visible text on-device, clicks any words it can see, and sends a screenshot only to keys that can see.</p></div>
       <div class="feature"><div class="n">09</div><h3>Frosted-glass pill HUD</h3><p>An acrylic pill shows live hand state, voice waveform, and captions. Point at it to expand, or hit CAM for voice-only mode with the camera truly off.</p></div>
     </div>
   </div>
@@ -545,7 +554,8 @@ cd ZEHEN
       <details><summary>Is ZEHEN a free, open-source Tony Stark / J.A.R.V.I.S. for Windows?</summary><p>Yes. ZEHEN is MIT licensed, completely free with no paid tier or account, and inspired by Tony Stark's J.A.R.V.I.S. and holographic HUD. You can control the cursor with hand gestures through your webcam and command Windows by voice with local or free cloud AI planning.</p></details>
       <details><summary>Can I control my computer as a webcam virtual mouse without gloves or Leap Motion?</summary><p>Yes. ZEHEN uses MediaPipe to track 21 landmarks per hand from any standard laptop or USB webcam and drives the real Windows mouse cursor, clicks, dragging, scrolling, zoom, app switching, and air-writing. No gloves, IR sensors, or depth cameras are required.</p></details>
       <details><summary>Does ZEHEN work offline with a local LLM or Ollama?</summary><p>Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-to-text (<code>faster-whisper</code>), neural TTS (Kokoro 82M), and planning via the built-in 1.1 GB Qwen3 1.7B model all run offline. You can also point the <code>llm</code> config at any local OpenAI-compatible server such as Ollama or LM Studio.</p></details>
-      <details><summary>How does ZEHEN click inside apps without screenshots or a vision model?</summary><p>ZEHEN reads Windows UI Automation trees to discover buttons, tabs, text fields, and list items by accessible name in plain text, keeping memory usage near 0.7 GB without running a multimodal vision model.</p></details>
+      <details><summary>Can ZEHEN see my screen?</summary><p>Yes, when you ask about it. For requests like &quot;what's on my screen&quot;, &quot;summarise this page&quot; or &quot;explain this error&quot;, ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini or OpenAI key it also sends a screenshot so the model can see layout and images. &quot;Click on Download now&quot; finds the words on screen even in pictures or apps with no accessible names. Turn it off with &quot;screen&quot;: false, or keep pictures local with &quot;vision&quot;: false.</p></details>
+      <details><summary>Is there a free, open-source alternative to Sky, the screen-aware AI assistant OpenAI acquired?</summary><p>ZEHEN is built around the same idea for Windows, free and open source: an assistant that understands what is on your screen and acts in your apps. Sky was a Mac app from Software Applications Inc., the team behind Workflow and Shortcuts; OpenAI acquired it in October 2025 to bring it into ChatGPT. ZEHEN is a separate, unaffiliated project: it reads the window in front with Windows UI Automation and on-device OCR, can send a screenshot to a vision-capable key such as Gemini, and adds a webcam hand-gesture mouse.</p></details>
       <details><summary>Is ZEHEN really free and private?</summary><p>Yes. Camera frames are never saved, shown, or uploaded. All telemetry, ads, and accounts are absent. Using the offline Qwen3 model keeps 100% of voice and system context on your device.</p></details>
       <details><summary>It does not wake when I say "Zehen" — how do I fix it?</summary><p>Run voice enrollment (say <code>"learn my voice"</code>) so ZEHEN matches your personal three-sample MFCC profile, and speak "Zehen" at the start of a phrase rather than mid-sentence. Before enrollment, you can add phonetic spellings to <code>wake</code> in <code>.zehen.json</code>.</p></details>
       <details><summary>Does ZEHEN work on macOS or Linux?</summary><p>Not yet. Window automation, Start menu lookup, Windows ink handwriting recognition, and UI Automation are currently Windows-specific. Cross-platform support is tracked in the roadmap.</p></details>

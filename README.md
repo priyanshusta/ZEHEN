@@ -30,7 +30,7 @@
 
 **ZEHEN** is a free, open-source **J.A.R.V.I.S. / Iron Man–inspired desktop interface for Windows 10 and Windows 11**. It turns an ordinary laptop webcam into a precision **hand-gesture virtual mouse** and an ordinary microphone into an **AI desktop agent** — with no gloves, no depth camera, and no extra hardware.
 
-Using MediaPipe to track **21 landmarks per hand across both hands**, ZEHEN filters out hand jitter with a One Euro filter and drives Windows natively: cursor movement, pinch clicks, drag-and-drop, two-finger scrolling, two-hand stretch zoom, app switching, a translucent launcher, and mid-air handwriting converted via Windows ink recognition. Say **"Zehen"** and **Noor** (the built-in voice agent) takes over: transcribing locally with `faster-whisper` (~0.4 s), planning multi-step actions via **Windows UI Automation** and **PowerShell**, and speaking back through an offline **Kokoro 82M** neural voice.
+Using MediaPipe to track **21 landmarks per hand across both hands**, ZEHEN filters out hand jitter with a One Euro filter and drives Windows natively: cursor movement, pinch clicks, drag-and-drop, two-finger scrolling, two-hand stretch zoom, app switching, a translucent launcher, and mid-air handwriting converted via Windows ink recognition. Say **"Zehen"** and the built-in voice agent takes over: **seeing the window in front of you**, transcribing locally with `faster-whisper` (~0.4 s), planning multi-step actions via **Windows UI Automation** and **PowerShell**, and speaking back through an offline **Kokoro 82M** neural voice.
 
 > Featured at **#9 on Medium** in [*"10 Crazy GitHub Projects That Turn Your Devices Into Computer Controllers"*](https://medium.com/ai-decode/10-crazy-github-projects-that-turn-your-devices-into-computer-controllers-778b1c478d78).
 
@@ -47,7 +47,7 @@ Point to move, pinch to click or drag, double-pinch to open, two fingers to scro
 
 **J.A.R.V.I.S. Voice &amp; Computer Use**
 
-One offline wake word, then plain language. The agent inspects clickable UI controls by name via Windows UI Automation, opens apps, types, runs PowerShell, reads command output, and loops up to 6 steps until done. Common commands run locally in milliseconds with zero LLM calls.
+One offline wake word, then plain language. The agent sees your screen (selected text, on-device OCR, and a screenshot for vision keys), inspects clickable UI controls by name via Windows UI Automation, opens apps, types, runs PowerShell, reads command output, and loops up to 6 steps until done. Common commands run locally in milliseconds with zero LLM calls.
 
 </td>
 <td width="33%" valign="top">
@@ -67,6 +67,7 @@ Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robot
 | Capability | ZEHEN | Typical Python "Jarvis" Scripts | Basic OpenCV Virtual Mouse |
 |---|---|---|---|
 | **Hand tracking &amp; cursor feel** | 21-point MediaPipe × 2 hands, One Euro filter, pinch click-lock, gesture debounce, yields to real mouse | None | Raw landmarks, cursor jitter, frequent false clicks |
+| **Screen awareness** | Reads the front window, your selection and all visible text on-device (Windows OCR, ~0.25 s); sends a screenshot to vision-capable keys; clicks any words it can see | None | None |
 | **Desktop automation (Computer Use)** | Multi-step AI agent via Windows UI Automation (`ui_list`, `click` by control name) + PowerShell | Hardcoded `if/elif` commands or basic `webbrowser` calls | Cursor movement only |
 | **Wake word &amp; hearing** | On-device MFCC + DTW voice enrollment (3 samples) + local `faster-whisper` (~0.4 s) + Vosk backup | Cloud-only STT or noisy keyword triggers | None |
 | **Spoken replies** | Offline Kokoro 82M (`int8`) neural TTS | Robotic `pyttsx3` system voice | None |
@@ -135,7 +136,29 @@ After ZEHEN greets you, say **"Zehen"** at the start of a phrase followed by a p
 3. **Plan.** The language model responds with strict JSON actions; anything outside the supported action schema is discarded.
 4. **Act.** Opens apps, focuses windows or browser tabs by name, opens URLs, runs web searches, types text, triggers keyboard shortcuts, adjusts volume/media, clicks UI elements by accessible name, and executes PowerShell.
 5. **Look.** PowerShell stdout and accessible UI control lists are fed back to the model so it can verify progress and continue (up to 6 steps per request).
-6. **Answer.** Noor speaks the outcome aloud via Kokoro 82M, retains recent conversation context, and listens briefly for a follow-up reply without repeating the wake word.
+6. **Answer.** It speaks the outcome aloud via Kokoro 82M, retains recent conversation context, and listens briefly for a follow-up reply without repeating the wake word.
+
+### Screen Awareness (a free, open-source Sky-style assistant for Windows)
+
+Ask about what you are looking at, and ZEHEN looks first:
+
+```text
+"Zehen, what's on my screen?"
+"Zehen, summarise this page."
+"Zehen, explain this error."
+"Zehen, reply to this email saying I'll call tomorrow."
+"Zehen, rewrite the selected text more politely."
+"Zehen, click on Download now."
+"Zehen, read this."
+```
+
+- **What it reads:** the front window's title, the text you have selected (UI Automation, no clipboard), and every visible line of text in that window via **Windows' built-in OCR** (offline, free, about 0.25 s). ZEHEN's own HUD is painted out so it never reads itself.
+- **When it can see pictures:** with a **Gemini** or **OpenAI** key, a downscaled screenshot is attached too, so the model understands layout, charts and images. Groq's free model is text-only and gets the OCR text instead; the offline brain does the same.
+- **Clicking what it sees:** `"click on <words>"` tries the accessible name first and falls back to finding those words on screen, so it works on canvas apps, images with text, and buttons with no accessibility label.
+- **Rewriting in place:** for "rewrite", "fix" or "translate" with text selected, the new text is typed over the selection.
+- **Only when you ask:** screen text is gathered only for requests about the screen (`this`, `screen`, `summarise`, `explain`, `reply`, `read`...). Everything else gets the window title alone. Set `"screen": false` to turn it off, or `"vision": false` to never send a picture.
+
+> Sky was a Mac assistant that understands your screen and acts in your apps, made by Software Applications Inc. (the team behind Workflow and Shortcuts) and [acquired by OpenAI in October 2025](https://openai.com/index/openai-acquires-software-applications-incorporated/). ZEHEN is an independent, unaffiliated project that brings the same idea to Windows, free and open source, with a hand-gesture mouse on top.
 
 ### Built-In Capabilities
 
@@ -143,7 +166,7 @@ After ZEHEN greets you, say **"Zehen"** at the start of a phrase followed by a p
 - **Voice dictation:** Say `"click on the search bar"` (or `"message box"`, `"address bar"`). ZEHEN focuses the field, says `"Ready to type."`, and dictates with punctuation and capitalization until you say `"send"` or `"stop typing"`.
 - **Instant zero-AI commands:** `"scroll down"`, `"scroll up a lot"`, `"click"`, `"double click"`, `"right click"`, `"go back"`, `"new tab"`, `"copy"`, `"paste"`, `"zoom in"`, `"volume down"`, `"pause"`, `"close window"`, `"type hello"`, `"search for flights"`, `"open YouTube"`, and chains joined by `"and"` or `"then"` execute locally in milliseconds without calling an LLM.
 - **Voice-only mode:** Say `"turn off the camera"` or click `CAM` on the HUD panel to shut down the camera completely while keeping voice control active. Say `"learn my voice"` anytime to re-enroll the wake word.
-- **UI Automation without vision models:** Clicking inside apps reads Windows UI Automation control trees (buttons, tabs, text fields, list items) as text — avoiding screenshot capture or VRAM-heavy vision models. Unlabeled graphics or apps without accessibility trees fall back to keyboard shortcuts.
+- **UI Automation first, OCR when needed:** Clicking inside apps reads Windows UI Automation control trees (buttons, tabs, text fields, list items) as text. When a control has no accessible name, ZEHEN finds the words on screen with on-device OCR and clicks them. No local vision model is loaded, so memory stays low.
 
 ### Choose Your AI Brain (Cloud, Local Server, or Built-In Offline)
 
@@ -207,6 +230,8 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 | `wake` | `["zane"]` | Fallback wake spellings used before voice enrollment completes |
 | `stt_model` | `"base.en"` | Local Whisper size (`tiny.en` for speed, `small.en` at 480 MB for higher accuracy) |
 | `voice_name` | `"af_heart"` | Kokoro voice (`af_bella`, `af_nicole`, `af_sarah`, `af_sky`, `bf_emma`) |
+| `screen` | `true` | Set to `false` so ZEHEN never reads your screen |
+| `vision` | `true` | Set to `false` to never send a screenshot, even to a vision-capable key (OCR text is still used) |
 | `llm` | None | `{ "api_key", "base_url", "model" }` for cloud APIs or local OpenAI-compatible servers |
 
 ## Privacy &amp; Security
@@ -214,6 +239,7 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 - **Zero camera persistence:** Frames are processed strictly in RAM and discarded immediately. Video is never displayed, saved, or uploaded.
 - **Local wake word:** Microphone audio is buffered only on your machine and only transcribed after the wake word fires. Audio leaves your PC only if you supply a Groq key (using Groq Whisper).
 - **Offline or BYO LLM:** With the local Qwen3 1.7B model (or a local Ollama/LM Studio server via `llm`), zero data leaves your computer. With cloud keys, requests and active window names are sent only to your chosen provider.
+- **Screen only when asked:** Visible text is read on your PC with Windows OCR, and only for requests about the screen. It goes to your cloud provider only when you use a cloud key; a screenshot is sent only to vision-capable keys (Gemini, OpenAI) and never with `"vision": false`. With the offline brain nothing leaves your PC.
 - **Plain-text local config:** API keys in `.zehen.json` are stored locally; no accounts, telemetry, analytics, or ads exist anywhere in ZEHEN.
 
 Report vulnerabilities or review full security guidelines in [SECURITY.md](SECURITY.md).
@@ -249,9 +275,15 @@ Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-t
 </details>
 
 <details>
-<summary><b>How does ZEHEN click inside apps without screenshots or a vision model?</b></summary>
+<summary><b>Can ZEHEN see my screen?</b></summary>
 <br>
-ZEHEN reads Windows UI Automation trees to discover buttons, tabs, text fields, and list items by accessible name in plain text, keeping memory usage near 0.7 GB without running a multimodal vision model.
+Yes, when you ask about it. For requests like "what's on my screen", "summarise this page" or "explain this error", ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini or OpenAI key it also sends a screenshot so the model can see layout and images. "Click on Download now" finds the words on screen even in pictures or apps with no accessible names. Turn it off with "screen": false, or keep pictures local with "vision": false.
+</details>
+
+<details>
+<summary><b>Is there a free, open-source alternative to Sky, the screen-aware AI assistant OpenAI acquired?</b></summary>
+<br>
+ZEHEN is built around the same idea for Windows, free and open source: an assistant that understands what is on your screen and acts in your apps. Sky was a Mac app from Software Applications Inc., the team behind Workflow and Shortcuts; OpenAI acquired it in October 2025 to bring it into ChatGPT. ZEHEN is a separate, unaffiliated project: it reads the window in front with Windows UI Automation and on-device OCR, can send a screenshot to a vision-capable key such as Gemini, and adds a webcam hand-gesture mouse.
 </details>
 
 <details>

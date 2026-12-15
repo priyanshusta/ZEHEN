@@ -18,6 +18,10 @@ be trustworthy. This page says exactly what it does.
   Hugging Face) into `%USERPROFILE%\.zehen`.
 - **Settings** are a small JSON file at `%USERPROFILE%\.zehen.json`: camera number, tutorial status, favourite
   apps, voice options and, if you pasted one, your API key **in plain text**.
+- **Your screen is read only when you ask about it.** For requests such as "what's on my screen" or "summarise this",
+  the front window's title, your selected text and its visible text are read on your PC with Windows OCR. That text goes
+  to your cloud provider only if you use a cloud key. A screenshot is sent only to vision-capable keys (Gemini, OpenAI),
+  and never with `"vision": false`. `"screen": false` turns screen reading off entirely.
 - **No telemetry, no accounts, no ads.**
 
 ## What Noor can do, and the risk

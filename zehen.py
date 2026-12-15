@@ -10,6 +10,7 @@ Voice:    say "Zehen, open Spotify". Free cloud key (faster): panel > Get key > 
           No key: a small offline model downloads on first use (needs ~1.6 GB free disk). "voice": false turns it off
 """
 import ast
+import collections
 import ctypes
 import difflib
 import io
@@ -713,17 +714,25 @@ KOKORO_FILES = ("kokoro-v1.0.int8.onnx", "voices-v1.0.bin")
 VOICE_NAME = "af_heart"  # other female voices in the pack: af_bella, af_nicole, af_sarah, af_sky, bf_emma, bf_isabella
 # Vosk's small model has no word "zehen" (it hears "the him"), but it hears "Zehen" as "zane" every time and almost
 # nothing else as "zane", so that is the wake grammar. Say it differently? Set "wake": ["your", "spellings"] in the config
-WAKE_WORDS = ["zane"]
+WAKE_WORDS = ["zane", "zain", "zayn", "zen", "hey zane", "hey zain", "hey zayn", "hey zen",
+              "ok zane", "ok zen", "okay zane", "okay zen"]
 GREETINGS = ["Good {part}. Noor online, running on electricity and mild sarcasm. Say Zehen, and I'll handle the rest.",
              "Good {part}. Systems nominal, ego slightly inflated. Say Zehen whenever you need me.",
              "Good {part}. I'm Noor. I do the clicking, you take the credit. Just say Zehen.",
              "Good {part}. Noor reporting for duty. No coffee break required. Say Zehen.",
              "Online and unreasonably cheerful. I'm Noor. Say Zehen, and I'll make your computer behave.",
              "Good {part}. Noor here. Fully charged, vaguely overqualified. Say Zehen."]
-WAKE_SPELLINGS = ["zehen", "zen", "zane", "zayn", "zain", "zahen", "sehen", "zayan", "sen", "zayed", "zhen"]
-WAKE_STABLE = 5  # the wake word must be the phrase's first word for this many 0.1 s steps ("scroll" briefly sounds like it)
-WAKE_LIKE = {"zane", "zen", "zain", "zayn", "the", "then", "this", "he", "hes", "him", "head", "hen", "sane", "said",
-             "saint", "zayed", "hey", "a", "is"}  # what Vosk's full vocabulary writes for "Zehen": the second opinion
+WAKE_SPELLINGS = ["zehen", "zen", "zane", "zayn", "zain", "zahen", "zahan", "sehen", "sehan",
+                  "zayan", "sen", "zayed", "zhen", "zeen", "jehan", "jayen", "zehn"]
+WAKE_STABLE = 2  # Silero VAD gates non-speech, so 2 frames (~0.2 s) is crisp without dropping short wakes
+WAKE_LIKE = {"hey", "ok", "okay", "zain", "zayn", "zane", "zen", "the", "then", "this", "he", "hes", "him",
+             "head", "hen", "sane", "said", "saint", "zayed", "a", "is", "seen", "jane", "shane"}
+DANGLING_WORDS = {"open", "close", "play", "search", "for", "type", "click", "on", "to", "in", "at", "from",
+                  "with", "and", "or", "the", "a", "my", "go", "switch", "find", "set", "start", "show",
+                  "read", "tell", "me", "about", "what", "how", "who", "when", "where", "why", "can", "you"}
+HALLUCINATIONS = {"thank you for watching", "thanks for watching", "please subscribe",
+                  "subscribe to my channel", "like and subscribe", "subtitles by", "amara.org",
+                  "translated by", "mbc news", "bye bye"}
 # a key's prefix says which free service it's from; any OpenAI-compatible endpoint also works via "llm" in the config.
 # Free tiers change (Groq dropped Llama 3.3 from its free plan in 2026): override "model" in the config if one goes
 PROVIDER_DEFAULTS = {"Groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
@@ -943,15 +952,222 @@ def sane_transcript(text, hints=(), other=""):
     return not (other and len(other.split()) <= 2 and len(words) > 6)
 
 
+class HighPassFilter:
+    """First-order ~80 Hz DC/rumble blocker (16 kHz) that removes laptop fan and AC hum before VAD/STT."""
+
+    def __init__(self, alpha=0.969):
+        self.alpha = float(alpha)
+        self.prev_x = 0.0
+        self.prev_y = 0.0
+
+    def reset(self):
+        self.prev_x = 0.0
+        self.prev_y = 0.0
+
+    def process(self, samples_f32):
+        x = np.asarray(samples_f32, dtype=np.float64).reshape(-1)
+        if not len(x):
+            return np.empty(0, dtype=np.float32)
+        out = np.empty(len(x), dtype=np.float32)
+        a = self.alpha
+        for s in range(0, len(x), 512):
+            seg = x[s:s + 512]
+            dx = np.empty(len(seg), dtype=np.float64)
+            dx[0] = a * (seg[0] - self.prev_x)
+            if len(seg) > 1:
+                dx[1:] = a * (seg[1:] - seg[:-1])
+            p = a ** np.arange(len(seg), dtype=np.float64)
+            y = p * (a * self.prev_y + np.cumsum(dx / p))
+            self.prev_x = float(seg[-1])
+            self.prev_y = float(y[-1])
+            out[s:s + 512] = y.astype(np.float32)
+        return out
+
+
+def resample_pcm16(pcm_bytes, src_rate, dst_rate=16000):
+    """Linearly resample mono int16 PCM bytes from src_rate to dst_rate."""
+    if not pcm_bytes or not src_rate or src_rate == dst_rate:
+        return pcm_bytes
+    x = np.frombuffer(pcm_bytes, np.int16).astype(np.float32)
+    if len(x) < 2:
+        return pcm_bytes
+    n_out = max(1, int(round(len(x) * dst_rate / src_rate)))
+    pos = np.linspace(0.0, len(x) - 1, n_out, dtype=np.float64)
+    y = np.interp(pos, np.arange(len(x), dtype=np.float64), x)
+    return np.clip(np.round(y), -32768, 32767).astype(np.int16).tobytes()
+
+
+def normalize_pcm(pcm, target_peak=0.85, max_gain=8.0):
+    """Peak-normalize 16-bit PCM while leaving pure silence untouched so room noise isn't amplified."""
+    if not pcm:
+        return pcm
+    x = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768.0
+    if not len(x):
+        return pcm
+    x = x - float(np.mean(x))
+    peak = float(np.percentile(np.abs(x), 99.5))
+    if peak < 0.008:
+        return pcm
+    gain = min(max_gain, target_peak / max(peak, 1e-6))
+    y = np.clip(x * gain, -0.98, 0.98)
+    return (y * 32767.0).astype(np.int16).tobytes()
+
+
+class SileroStreamVAD:
+    """Streaming frame-by-frame Silero VAD v6 (512 samples / 32 ms at 16 kHz) using faster-whisper's bundled ONNX."""
+
+    def __init__(self):
+        self._model = None
+        try:
+            from faster_whisper.vad import get_vad_model
+            self._model = get_vad_model()
+        except Exception:
+            self._model = None
+        self.reset()
+
+    def reset(self):
+        self.h = np.zeros((1, 1, 128), dtype=np.float32)
+        self.c = np.zeros((1, 1, 128), dtype=np.float32)
+        self.ctx = np.zeros(64, dtype=np.float32)
+
+    def prob(self, frame_f32):
+        x = np.asarray(frame_f32, dtype=np.float32).reshape(-1)
+        if not len(x):
+            return 0.0
+        if self._model is None:
+            rms = float(np.sqrt(np.mean(x * x)))
+            return min(1.0, max(0.0, (rms - 0.012) / 0.06))
+        if len(x) != 512:
+            best = 0.0
+            for i in range(0, len(x), 512):
+                chunk = x[i:i + 512]
+                if len(chunk) < 512:
+                    chunk = np.pad(chunk, (0, 512 - len(chunk)))
+                best = max(best, self.prob(chunk))
+            return best
+        inp = np.concatenate((self.ctx, x))[None, :]
+        out, self.h, self.c = self._model.session.run(None, {"input": inp, "h": self.h, "c": self.c})
+        self.ctx = x[-64:].copy()
+        return float(out.flat[0])
+
+
+def strip_wake_prefix(text):
+    """Remove leading wake-word forms ('Hey Zehen,', 'Zehenclick', 'the hen', 'He's a hen', etc.). Returns (cleaned, matched_wake)."""
+    s = (text or "").strip()
+    if not s:
+        return "", False
+    matched = False
+    # Fused forms like "Zehenclick" or "Hey Zehenopen"
+    m_fused = re.match(r"^(?:(?:hey|ok|okay)[\s,]+)?(?:zehen|zehn|zahen|zahan|sehen|sehan)([a-z]{2,}.*)$", s, flags=re.I)
+    if m_fused:
+        return m_fused.group(1).lstrip(" ,.:!-"), True
+    # Multi-word Whisper homophones for "Hey Zehen" / "Zehen"
+    m_hom = re.match(r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:he's\s+a\s+hen|he\s+is\s+a\s+hen|is\s+a\s+hen|his\s+hen|the\s+hen|the\s+him|a\s+hen)(?:[\s,.:!-]+(.*))?$",
+                     s, flags=re.I)
+    if m_hom:
+        return (m_hom.group(1) or "").strip(), True
+    # Optional greeting word before wake word
+    greetings = {"hey", "hi", "ok", "okay"}
+    exact_wake = set(WAKE_SPELLINGS)
+    fuzzy_wake = [w for w in WAKE_SPELLINGS if len(w) >= 4]
+    def is_wake_tok(tok):
+        if tok in exact_wake:
+            return True
+        return len(tok) >= 4 and bool(difflib.get_close_matches(tok, fuzzy_wake, 1, 0.72))
+    # Peel greeting + wake, or "the hen/him", or up to 2 wake tokens
+    for _ in range(3):
+        first, _, rest = s.partition(" ")
+        t0 = re.sub(r"^[^a-z0-9']+|[^a-z0-9']+$", "", first.lower())
+        if not t0:
+            break
+        if not matched and t0 in greetings and rest:
+            second = rest.lstrip(" ,.:!-").partition(" ")[0]
+            t1 = re.sub(r"^[^a-z0-9']+|[^a-z0-9']+$", "", second.lower())
+            if is_wake_tok(t1) or t1 == "the":
+                s = rest.lstrip(" ,.:!-")
+                matched = True
+                continue
+        if t0 == "the" and rest:
+            second, _, rest2 = rest.lstrip(" ,.:!-").partition(" ")
+            t1 = re.sub(r"^[^a-z0-9']+|[^a-z0-9']+$", "", second.lower())
+            if t1 in {"hen", "him", "head", "end"}:
+                s = rest2.lstrip(" ,.:!-")
+                matched = True
+                continue
+        if is_wake_tok(t0):
+            s = rest.lstrip(" ,.:!-") if rest else ""
+            matched = True
+            continue
+        break
+    return s.strip(), matched
+
+
+def is_hallucination(text, speech_s=1.0):
+    """True when Whisper emitted a known phantom silence phrase instead of real user speech."""
+    norm = " ".join(re.sub(r"[^\w\s']", " ", (text or "").lower()).split())
+    if not norm:
+        return True
+    if any(h in norm for h in HALLUCINATIONS):
+        return True
+    if speech_s < 0.45 and norm in {"thank you", "thanks", "you", "bye", "mbc", "peace"}:
+        return True
+    return False
+
+
+def clean_for_speech(text):
+    """Strip markdown, shrink URLs to domains, and expand symbols so TTS reads replies naturally."""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"```[\s\S]*?```", " ", s)
+    s = re.sub(r"`([^`]+)`", r"\1", s)
+    s = re.sub(r"\*\*([^*]+)\*\*|\*([^*]+)\*|__([^_]+)__|~~([^~]+)~~", lambda m: next(g for g in m.groups() if g is not None), s)
+    s = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", s)
+    s = re.sub(r"https?://(?:www\.)?([^/\s]+)\S*", r"\1", s)
+    s = re.sub(r"(\d+)\s*%", r"\1 percent", s)
+    s = s.replace("&", " and ")
+    return " ".join(s.split())
+
+
+def split_sentences(text):
+    """Split cleaned text into speakable sentence chunks, keeping the first chunk brisk for low latency."""
+    s = clean_for_speech(text)
+    if not s:
+        return []
+    prefix_abbr = r"\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|vs|No|U\.S|U\.K|e\.g|i\.e)\."
+    end_abbr = r"\b(etc|a\.m|p\.m)\.(?!\s+[A-Z])"
+    marked = re.sub(prefix_abbr, lambda m: m.group(0)[:-1] + "\x00", s, flags=re.I)
+    marked = re.sub(end_abbr, lambda m: m.group(0)[:-1] + "\x00", marked, flags=re.I)
+    marked = re.sub(r"(?<=\d)\.(?=\d)", "\x00", marked)
+    raw = [p.replace("\x00", ".").strip() for p in re.split(r"(?<=[.!?])\s+|\n+", marked) if p.strip()]
+    if not raw:
+        return [s]
+    # If the very first sentence is long, break once on a natural pause so audio starts fast
+    if len(raw[0]) > 120:
+        m = re.search(r"[,;—–]\s+", raw[0][28:115])
+        if m:
+            cut = 28 + m.end()
+            raw = [raw[0][:cut].strip(), raw[0][cut:].strip(), *raw[1:]]
+    out = []
+    for chunk in raw:
+        if out and len(chunk) < 6 and len(out[-1]) + len(chunk) < 140:
+            out[-1] = out[-1] + " " + chunk
+        else:
+            out.append(chunk)
+    return [c for c in out if c]
+
+
 def hear_local(cfg, pcm, hints=()):
     """What was said, from 16 kHz int16 audio. Segments Whisper itself doubts are dropped."""
+    pcm = normalize_pcm(pcm)
     x = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768
-    if len(x) < 4800:
+    if len(x) < 3200:
         return ""
     prompt = "Zehen, voice commands for a PC assistant. " + ", ".join(h for h in list(hints)[:14] if h)[:260]
-    segs, _ = stt_engine(cfg).transcribe(x, language="en", beam_size=3, temperature=0, initial_prompt=prompt,
-                                         condition_on_previous_text=False)
-    return " ".join(g.text.strip() for g in segs if g.no_speech_prob < 0.6 and g.avg_logprob > -1.3).strip()
+    segs, _ = stt_engine(cfg).transcribe(
+        x, language=cfg.get("language", "en"), beam_size=2, temperature=0, without_timestamps=True,
+        vad_filter=False, initial_prompt=prompt, condition_on_previous_text=False)
+    return " ".join(g.text.strip() for g in segs if g.no_speech_prob < 0.65 and g.avg_logprob > -1.35).strip()
 
 
 _tts_used = _stt_used = 0.0
@@ -972,13 +1188,13 @@ def memory_keeper():
     while True:
         time.sleep(20)
         now = time.monotonic()
-        if _tts is not None and now - _tts_used > 120 and _tts_lock.acquire(blocking=False):
+        if _tts is not None and now - _tts_used > 900 and _tts_lock.acquire(blocking=False):
             try:
                 _tts = None
                 gc.collect()
             finally:
                 _tts_lock.release()
-        if _stt is not None and now - _stt_used > 120 and _stt_lock.acquire(blocking=False):
+        if _stt is not None and now - _stt_used > 900 and _stt_lock.acquire(blocking=False):
             try:
                 _stt = None
                 gc.collect()
@@ -1859,9 +2075,17 @@ def focus_input(hint="", top=None):
 
 
 def whisper(cfg, pcm):
-    """Accurate speech-to-text through Groq's free Whisper, when the key is a Groq one. '' means: use Vosk's."""
+    """Accurate speech-to-text through Groq Whisper or OpenAI transcription when such a key is set; '' falls back locally."""
     ep = llm_endpoint(cfg)
-    if not ep or not ep[2].startswith("gsk_"):
+    if not ep:
+        return ""
+    url, _, key = ep
+    is_groq = key.startswith("gsk_") or "groq.com" in url
+    is_openai = (key.startswith("sk-") and not key.startswith("sk-or-")) or "api.openai.com" in url
+    if not (is_groq or is_openai):
+        return ""
+    pcm = normalize_pcm(pcm)
+    if len(pcm) < 3200:
         return ""
     wav = io.BytesIO()
     with wave.open(wav, "wb") as w:
@@ -1870,15 +2094,16 @@ def whisper(cfg, pcm):
     b = uuid.uuid4().hex
     field = lambda k, v: f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
     lang = cfg.get("language", "en")  # never let it guess: "Zehen" alone sounds like Urdu or Arabic to Whisper
-    body = (field("model", "whisper-large-v3-turbo") + field("response_format", "text") + field("temperature", "0")
+    stt_model = "whisper-large-v3-turbo" if is_groq else "gpt-4o-mini-transcribe"
+    body = (field("model", stt_model) + field("response_format", "text") + field("temperature", "0")
             + field("language", lang) + field("prompt", "Zehen, open YouTube and click on the first video.")
             + f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
               'Content-Type: audio/wav\r\n\r\n'.encode() + wav.getvalue() + f"\r\n--{b}--\r\n".encode())
-    req = urllib.request.Request(ep[0].rstrip("/") + "/audio/transcriptions", body, {
-        "Content-Type": "multipart/form-data; boundary=" + b, "Authorization": "Bearer " + ep[2],
+    req = urllib.request.Request(url.rstrip("/") + "/audio/transcriptions", body, {
+        "Content-Type": "multipart/form-data; boundary=" + b, "Authorization": "Bearer " + key,
         "User-Agent": "ZEHEN"})
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with urllib.request.urlopen(req, timeout=8) as r:
             text = r.read().decode().strip()
     except Exception:
         return ""
@@ -1951,8 +2176,10 @@ def dtw(template, audio):
 
 
 class Voice:
-    """Hands-free: say "Zehen" (wake word via Vosk, offline, always listening on this PC) -> your request (Whisper if you
-    have a Groq key, else Vosk) -> on_text(text) returns what to say back. state drives the HUD."""
+    """Hands-free: Silero VAD + Vosk/DTW wake word ("Zehen") -> streaming-gated Whisper STT -> on_text ->
+    pipelined sentence-streaming Kokoro TTS with instant barge-in."""
+
+    FRAME = 512  # 32 ms at 16 kHz (matches Silero VAD v6's native frame size)
 
     def __init__(self, cfg, on_text, paused, note=lambda s, frac=None: None, chatty=lambda: False, hints=lambda: [],
                  keep=lambda: False, setup=None):
@@ -1961,7 +2188,7 @@ class Voice:
         self.keep = keep  # dictating: stay in listening mode, no wake word needed
         self.hints, self.alts = hints, []  # names to listen for; the other ear's version of the last request
         self.state, self.error, self.muted = "loading", "", False  # loading|idle|listening|thinking|speaking|off
-        self.level, self.floor, self.spoke = 0.0, 300.0, False  # mic loudness 0..1 for the HUD; room noise; did we talk
+        self.level, self.speak_level, self.speak_rms, self.spoke = 0.0, 0.0, 0.0, False
         self.ready, self.talk = threading.Event(), threading.Lock()  # greeting done; one voice at a time
         self.follow, self.chain, self.chain_on = False, 0, False  # keep listening only after a question of hers
         self.follow_pending = False
@@ -1969,7 +2196,8 @@ class Voice:
         self.wake_score = 0.0  # how close the last wake word was; a borderline one is double-checked by Whisper
         self.tpl, self.thr = self._load_templates()  # your own "Zehen", learned from three samples (see enroll)
         self.enroll_left, self.samples, self.enrolled_now = 0, [], False
-        self.go = threading.Event()  # set by "listen now": skips the wake word
+        self.go, self._stop_speak = threading.Event(), threading.Event()
+        self._vad, self._hpf = None, HighPassFilter()
         self.words, self.tts_ok = cfg.get("wake", WAKE_WORDS), True
 
     def start(self):
@@ -1985,47 +2213,53 @@ class Voice:
             return None, 0.0
 
     def enroll(self):
-        """Learn how you say "Zehen": three samples. After this it wakes only for that sound, in your voice,
-        whatever your accent, instead of leaning on a speech model that has never heard the word."""
+        """Learn how you say "Zehen": three samples. After this it wakes faster and over her own voice."""
         self.samples, self.enroll_left, self.enrolled_now = [], 3, False
 
-    def _take_sample(self, hist, onset):
-        a = max(onset - 1, 0)
-        self.samples.append(b"".join(hist[a:len(hist) - 4]))  # from just before the word to the end of the sound
+    def _take_sample_pcm(self, pcm):
+        self.samples.append(pcm)
         self.enroll_left -= 1
         if self.enroll_left:
             self.say(random.choice(["Again.", "Once more.", "One more time."]))
             return
-        import numpy as np
         tpl = [f for f in (mfcc(x) for x in self.samples) if f is not None]
         if len(tpl) < 3:
             self.enroll_left, self.samples = 3, []
             self.say("That was too short. Let's try again. Say Zehen.")
             return
         intra = [dtw(tpl[i], tpl[j])[0] for i in range(3) for j in range(3) if i != j]
-        self.tpl, self.thr = tpl, min(max(intra) * 2.6, 19.0)  # you score 1.2 to 2 times the spread, other words 2.6 times and up; Whisper settles the edge
+        self.tpl, self.thr = tpl, min(max(intra) * 2.6, 19.0)
         DATA.mkdir(exist_ok=True)
         np.savez(DATA / "wake.npz", thr=self.thr, **{f"t{i}": t for i, t in enumerate(tpl)})
         self.enrolled_now = True
         self.say("Got it. I'll know you by your voice now.")
 
-    def _dtw_wake(self, hist, onset):
-        """(is it your wake word?, where it ends in seconds from the phrase start) for the first sound of a phrase."""
-        a = max(onset - 1, 0)
-        f = mfcc(b"".join(hist[a:a + 16]))  # about 1.5 s from just before the first sound
+    def _dtw_wake_pcm(self, pcm):
+        """(is it your wake word?, where it ends in seconds from phrase start) on filtered 16 kHz PCM."""
+        f = mfcc(pcm[:64000])  # up to 2.0 s
         if f is None:
             return False, None
         score, end = min(dtw(t, f) for t in self.tpl)
+        end_s = end * 0.01
+        if score >= self.thr and len(pcm) > 18000:  # try skipping a leading "hey" / "ok" (~0.25 s)
+            f2 = mfcc(pcm[8000:64000])
+            if f2 is not None:
+                s2, e2 = min(dtw(t, f2) for t in self.tpl)
+                if s2 < score:
+                    score, end_s = s2, 0.25 + e2 * 0.01
         self.wake_score = score
         if os.environ.get("ZEHEN_DEBUG"):
             print(f"[wake] score {score:.1f} / limit {self.thr:.1f} -> {'WAKE' if score < self.thr else 'no'}", flush=True)
-        return score < self.thr, a * 0.1 + end * 0.01
+        return score < self.thr, end_s
 
     def listen_now(self):
+        if self.muted:
+            self.shush()
         self.go.set()
 
     def shush(self):
-        """"Stop" / "be quiet": cut her off mid-sentence."""
+        """"Stop" / "be quiet": cut her off mid-sentence immediately."""
+        self._stop_speak.set()
         try:
             import sounddevice as sd
             sd.stop()
@@ -2081,258 +2315,630 @@ class Voice:
         except Exception as e:
             self.state, self.error = "off", str(e) if isinstance(e, RuntimeError) else f"Voice: {e}"[:90]
 
+    @staticmethod
+    def _drain(q):
+        import queue
+        while True:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                break
+
+    def _open_input_stream(self, q):
+        """Open a 16 kHz mono int16 RawInputStream (resampling live if hardware rejects 16 kHz) pushing 512-sample frames."""
+        import queue
+        import sounddevice as sd
+        dev = self.cfg.get("mic_device")
+        rate = 16000
+        try:
+            sd.check_input_settings(device=dev, samplerate=16000, channels=1, dtype="int16")
+        except Exception:
+            try:
+                info = sd.query_devices(dev, "input")
+                rate = int(round(info.get("default_samplerate") or 16000))
+            except Exception:
+                rate = 48000
+        block_samples = max(self.FRAME, int(round(rate * 0.032)))
+        carry = bytearray()
+        frame_bytes = self.FRAME * 2
+
+        def cb(indata, frames, time_info, status):
+            raw = bytes(indata)
+            if rate != 16000:
+                raw = resample_pcm16(raw, rate, 16000)
+            carry.extend(raw)
+            while len(carry) >= frame_bytes:
+                chunk = bytes(carry[:frame_bytes])
+                del carry[:frame_bytes]
+                if q.full():
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        pass
+                try:
+                    q.put_nowait(chunk)
+                except queue.Full:
+                    pass
+
+        stream = sd.RawInputStream(device=dev, samplerate=rate, blocksize=block_samples,
+                                   dtype="int16", channels=1, callback=cb)
+        stream.start()
+        return stream, rate
+
     def _loop(self):
         import queue
         import sounddevice as sd
         import vosk
         vosk.SetLogLevel(-1)
         if self.setup is not None:
-            self.setup.core.wait()  # the checklist is fetching the essentials: packages, wake word, voice, hearing
+            self.setup.core.wait()
         if not VOSK_DIR.exists():
             fetch(VOSK_URL, VOSK_DIR, unzip=True)
         model = vosk.Model(str(VOSK_DIR))
-        threading.Thread(target=self._warm_voice, daemon=True).start()  # her first words shouldn't wait on a download
+        self._vad = SileroStreamVAD()
+        threading.Thread(target=self._warm_voice, daemon=True).start()
         threading.Thread(target=self._warm_ears, daemon=True).start()
-        q = queue.Queue()
+        q = queue.Queue(maxsize=64)
         wake = lambda: vosk.KaldiRecognizer(model, 16000, json.dumps(self.words + ["[unk]"]))
-        rec, quiet, hist, stable = wake(), 0, [], 0  # hist: this phrase's audio so far
-        onset, loud_n, checked = None, 0, False  # where the phrase's first sound is; how much sound; already judged
-        with sd.RawInputStream(samplerate=16000, blocksize=1600, dtype="int16", channels=1,
-                               callback=lambda d, *_: q.put(bytes(d))):
+        barge_wake = lambda: vosk.KaldiRecognizer(model, 16000, json.dumps(["stop", "quiet", "cancel", *self.words, "[unk]"]))
+        rec, brec = wake(), barge_wake()
+        preroll = collections.deque(maxlen=45)  # ~1.44 s of 32 ms frames
+        speech_buf, vosk_acc, barge_acc = [], bytearray(), bytearray()
+        in_speech, speech_frames, vad_on_n, vad_off_n = False, 0, 0, 0
+        stable, bstable, checked_18, checked_28 = 0, 0, False, False
+        empty_n, reopen_fails = 0, 0
+        stream, _ = self._open_input_stream(q)
+        try:
             self.state = "idle"
             while True:
                 try:
                     block = q.get(timeout=0.5)
+                    empty_n = reopen_fails = 0
                 except queue.Empty:
+                    if self.paused():
+                        continue
+                    empty_n += 1
+                    if empty_n >= 6:  # 3 s with no mic callbacks: device disconnected or swapped
+                        empty_n = 0
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
+                        try:
+                            if reopen_fails >= 2 and not self.muted:
+                                sd._terminate()
+                                sd._initialize()
+                            stream, _ = self._open_input_stream(q)
+                            self._drain(q)
+                            self._vad.reset()
+                            self._hpf.reset()
+                            reopen_fails = 0
+                        except Exception:
+                            reopen_fails += 1
                     continue
                 if self.paused():
+                    self.go.clear()
+                    in_speech = False
+                    speech_frames = vad_on_n = vad_off_n = stable = bstable = 0
+                    checked_18 = checked_28 = False
+                    speech_buf.clear()
+                    vosk_acc.clear()
+                    barge_acc.clear()
+                    rec.Reset()
+                    brec.Reset()
+                    self._vad.reset()
+                    self.level = 0.0
                     continue
                 talking = self.muted
-                if talking and not self.tpl:
-                    continue  # without your voice sample her own "Zehen" could wake her: she can't be interrupted
                 if self.follow_pending and not talking:
                     self.follow_pending = False
-                    time.sleep(0.4)  # let the room's echo of her own voice die away first
-                    while not q.empty():
-                        q.get_nowait()
-                    self.go.set()  # she asked a question: listen for the answer, no wake word needed
-                    continue
-                loud = self._loud(block)
-                quiet = 0 if loud else quiet + 1
-                woke, pre, cut = False, b"", None
-                if quiet == 5 or len(hist) > 100:  # half a second of quiet (or 10 s of talk): the phrase is over
-                    if self.enroll_left and not talking and onset is not None and 3 <= loud_n <= 25:
-                        self._take_sample(hist, onset)
-                    elif self.tpl and not self.enroll_left and not checked and onset is not None and loud_n >= 3:
-                        woke, cut = self._dtw_wake(hist, onset)  # a short "Zehen" on its own ends here
-                        pre = b"".join(hist)
-                    rec.Reset()
-                    hist.clear()
-                    stable, onset, loud_n, checked = 0, None, 0, False
-                hist.append(block)
-                if loud:
-                    onset = len(hist) - 1 if onset is None else onset
-                    loud_n += 1
-                pushed = self.go.is_set()
-                if self.enroll_left and not talking:
-                    pass
-                elif self.tpl:  # your own wake word: judged 0.7 s into the phrase, while you may still be talking
-                    if not woke and not checked and loud_n == 7 and onset is not None:
-                        checked = True
-                        woke, cut = self._dtw_wake(hist, onset)
-                        pre = b"".join(hist)
-                elif self._heard_wake(rec, block):  # no voice learned yet: the speech model's best guess
-                    stable += 1 if stable >= 0 else 0
-                    if stable == WAKE_STABLE:
-                        woke = self._wake_like(model, b"".join(hist))
-                        pre = b"".join(hist)
-                        stable = stable if woke else -10 ** 6
-                else:
-                    stable = 0 if stable >= 0 else stable
-                if talking and woke and self.wake_score > 0.8 * self.thr:
-                    woke = False  # over her own voice only a clear match counts: she says "Zehen" herself sometimes
-                if talking and not (pushed or woke):
-                    continue
-                if pushed or woke:
-                    if self.muted:  # interrupted mid-sentence: stop talking, then listen
-                        self.shush()
-                        stop_by = time.monotonic() + 2
-                        while self.muted and time.monotonic() < stop_by:
-                            time.sleep(0.02)
-                    self.go.clear()
-                    self.spoke, self.follow, self.chain_on = False, False, bool(pushed and self.chain)
-                    if not pushed:
-                        self.chain = 0
-                    self._command(model, q, b"" if pushed else pre, None if pushed else cut,
-                                  confirm=bool(self.tpl) and self.wake_score >= 0.9 * self.thr)
-                    rec, hist, stable, onset, loud_n, checked = wake(), [], 0, None, 0, False
-                    self.follow_pending = self.follow or self.keep()  # starts once she has finished speaking
-                    if self.state not in ("speaking",):
-                        self.state = "idle"
+                    time.sleep(0.2)
+                    self._drain(q)
+                    self._vad.reset()
+                    self._hpf.reset()
+                    preroll.clear()
+                    self.go.set()
+                raw_f32 = np.frombuffer(block, np.int16).astype(np.float32) / 32768.0
+                filt_f32 = self._hpf.process(raw_f32)
+                filt_pcm = (np.clip(filt_f32, -0.999, 0.999) * 32767.0).astype(np.int16).tobytes()
+                rms = float(np.sqrt(np.mean(filt_f32 * filt_f32))) * 32768.0
+                self.level = self.level * 0.55 + 0.45 * min(1.0, math.sqrt(rms / 2200.0))
+                p = self._vad.prob(filt_f32)
+                preroll.append(filt_pcm)
 
-    def _loud(self, block):
-        """True when this 0.1 s of audio is speech. Also feeds the HUD's level meter and tracks the room's noise."""
-        import numpy as np
-        level = float(np.sqrt(np.mean(np.frombuffer(block, np.int16).astype(np.float32) ** 2)))
-        self.floor = min(level, self.floor * 1.002 + 0.5)  # the room's quietest level: drops at once, creeps up slowly
-        self.level = self.level * 0.6 + 0.4 * min(1.0, level / 3500)
-        return level > max(120.0, self.floor * 2.5)
+                if self.go.is_set():
+                    if self.muted:
+                        self.shush()
+                        stop_by = time.monotonic() + 0.6
+                        while self.muted and time.monotonic() < stop_by:
+                            time.sleep(0.01)
+                    self.go.clear()
+                    self._drain(q)
+                    self._vad.reset()
+                    rec.Reset()
+                    brec.Reset()
+                    speech_buf.clear()
+                    vosk_acc.clear()
+                    barge_acc.clear()
+                    in_speech = False
+                    speech_frames = vad_on_n = vad_off_n = stable = bstable = 0
+                    checked_18 = checked_28 = False
+                    self.spoke, self.follow, self.chain_on = False, False, bool(self.chain)
+                    self._command(model, q, b"", None, confirm=False, manual=True)
+                    rec, brec = wake(), barge_wake()
+                    self._vad.reset()
+                    preroll.clear()
+                    self.follow_pending = self.follow or self.keep()
+                    if self.state != "speaking":
+                        self.state = "idle"
+                    continue
+
+                prev_in = in_speech
+                if not in_speech:
+                    vad_on_n = vad_on_n + 1 if p >= 0.45 else 0
+                    if vad_on_n >= 2:
+                        in_speech = True
+                        vad_off_n = 0
+                        speech_buf = list(preroll)[-10:]
+                        speech_frames = 0
+                        stable = bstable = 0
+                        checked_18 = checked_28 = False
+                        vosk_acc.clear()
+                        barge_acc.clear()
+                        rec.Reset()
+                        brec.Reset()
+                else:
+                    speech_buf.append(filt_pcm)
+                    speech_frames += 1
+                    vad_off_n = 0 if p >= 0.25 else vad_off_n + 1
+                    if vad_off_n >= 12 or len(speech_buf) >= 320:
+                        in_speech = False
+                        vad_on_n = 0
+
+                if talking:
+                    woke, pre, cut = False, b"", None
+                    if self.tpl and rms > max(550.0, self.speak_rms * 1.6) and p >= 0.60 and in_speech:
+                        if speech_frames in (18, 28):
+                            woke, cut = self._dtw_wake_pcm(b"".join(speech_buf))
+                            if woke and self.wake_score > 0.80 * self.thr:
+                                woke = False
+                            elif woke:
+                                pre = b"".join(speech_buf)
+                    elif rms > max(900.0, self.speak_rms * 2.2) and p >= 0.72:
+                        barge_acc.extend(filt_pcm)
+                        if len(barge_acc) >= 3072:
+                            bchunk = bytes(barge_acc)
+                            barge_acc.clear()
+                            done_b = brec.AcceptWaveform(bchunk)
+                            bw = json.loads(brec.Result() if done_b else brec.PartialResult()).get(
+                                "text" if done_b else "partial", "").split()
+                            if bw and bw[0] in {"stop", "quiet", "cancel"}:
+                                self.shush()
+                            elif bw and bw[0] in self.words:
+                                bstable += 1
+                                if bstable >= 2:
+                                    woke = True
+                                    pre = b"".join(speech_buf) or b"".join(list(preroll)[-15:])
+                            else:
+                                bstable = 0
+                    if woke:
+                        self.shush()
+                        stop_by = time.monotonic() + 0.6
+                        while self.muted and time.monotonic() < stop_by:
+                            time.sleep(0.01)
+                        self._drain(q)
+                        self._vad.reset()
+                        speech_buf.clear()
+                        vosk_acc.clear()
+                        barge_acc.clear()
+                        in_speech = False
+                        speech_frames = vad_on_n = vad_off_n = stable = bstable = 0
+                        self.spoke, self.follow, self.chain_on = False, False, False
+                        self.chain = 0
+                        self._command(model, q, pre, cut, confirm=False, manual=False)
+                        rec, brec = wake(), barge_wake()
+                        self._vad.reset()
+                        preroll.clear()
+                        self.follow_pending = self.follow or self.keep()
+                        if self.state != "speaking":
+                            self.state = "idle"
+                    continue
+
+                if self.enroll_left:
+                    if prev_in and not in_speech:
+                        if 7 <= speech_frames <= 75:
+                            self._take_sample_pcm(b"".join(speech_buf))
+                        speech_buf.clear()
+                        speech_frames = 0
+                    continue
+
+                if not (in_speech or (prev_in and not in_speech)):
+                    continue
+
+                woke, pre, cut, confirm = False, b"", None, False
+                vosk_acc.extend(filt_pcm)
+                if len(vosk_acc) >= 3072 or (prev_in and not in_speech and vosk_acc):
+                    vchunk = bytes(vosk_acc)
+                    vosk_acc.clear()
+                    if self._heard_wake(rec, vchunk):
+                        stable += 1 if stable >= 0 else 0
+                    else:
+                        stable = 0 if stable >= 0 else stable
+                    if stable >= WAKE_STABLE:
+                        cand_pcm = b"".join(speech_buf)
+                        if self._wake_like(model, cand_pcm):
+                            woke, pre = True, cand_pcm
+                        else:
+                            stable = -10 ** 6
+
+                if not woke and self.tpl:
+                    do_dtw = False
+                    if speech_frames == 18 and not checked_18:
+                        checked_18 = do_dtw = True
+                    elif speech_frames == 28 and not checked_28:
+                        checked_28 = do_dtw = True
+                    elif prev_in and not in_speech and not checked_28 and 7 <= speech_frames <= 35:
+                        checked_28 = do_dtw = True
+                    if do_dtw:
+                        cand_pcm = b"".join(speech_buf)
+                        dtw_ok, dtw_cut = self._dtw_wake_pcm(cand_pcm)
+                        if dtw_ok:
+                            woke, pre, cut = True, cand_pcm, dtw_cut
+                            confirm = self.wake_score >= 0.9 * self.thr
+
+                if prev_in and not in_speech and not woke:
+                    speech_buf.clear()
+                    vosk_acc.clear()
+                    rec.Reset()
+                    stable = 0
+                    speech_frames = 0
+
+                if woke:
+                    rec.Reset()
+                    speech_buf.clear()
+                    vosk_acc.clear()
+                    preroll.clear()
+                    in_speech = False
+                    speech_frames = vad_on_n = vad_off_n = stable = bstable = 0
+                    checked_18 = checked_28 = False
+                    self.spoke, self.follow, self.chain_on = False, False, False
+                    self.chain = 0
+                    self._command(model, q, pre, cut, confirm=confirm, manual=False)
+                    rec, brec = wake(), barge_wake()
+                    self._vad.reset()
+                    preroll.clear()
+                    self.follow_pending = self.follow or self.keep()
+                    if self.state != "speaking":
+                        self.state = "idle"
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
 
     def _heard_wake(self, rec, block):
-        """True only when a phrase *begins* with the wake word: the same sound in the middle of a sentence
-        ("that's insane") is ignored, so ordinary talk never wakes it. (Vosk merges unknown words into one
-        [unk], so "hey zehen" can't be told from "the plane is insane": the wake word has to come first.)"""
+        """True only when a phrase *begins* with the wake word (or 'hey/ok/okay <wake>')."""
         done = rec.AcceptWaveform(block)
-        words = json.loads(rec.Result() if done else rec.PartialResult()).get("text" if done else "partial", "").split()
-        return bool(words) and words[0] in self.words
+        text = json.loads(rec.Result() if done else rec.PartialResult()).get("text" if done else "partial", "")
+        words = text.split()
+        if not words:
+            return False
+        return (words[0] in self.words
+                or (len(words) >= 2 and (words[0] + " " + words[1]) in self.words)
+                or (words[0] in {"hey", "ok", "okay"} and len(words) == 1))
 
     @staticmethod
     def _wake_like(model, pcm):
         import vosk
         r = vosk.KaldiRecognizer(model, 16000)
         r.AcceptWaveform(pcm)
-        first = json.loads(r.FinalResult())["text"].split(" ")[0]
-        return first in WAKE_LIKE
+        words = json.loads(r.FinalResult())["text"].split()
+        if not words:
+            return False
+        if words[0] in {"hey", "ok", "okay"} and len(words) >= 2:
+            return words[1] in WAKE_LIKE
+        return words[0] in WAKE_LIKE
 
-    def _command(self, model, q, phrase=b"", cut=None, confirm=False):
-        """Hear the request. phrase = the audio so far, wake word included: it's transcribed again from the start
-        and everything up to the end of the wake word is cut by its timestamps, so nothing is lost or left over."""
+    def _command(self, model, q, phrase=b"", cut=None, confirm=False, manual=False):
+        """Hear the request with Silero VAD gating, adaptive end-of-turn pause, and Whisper + Vosk transcription."""
         import queue
         import vosk
         self.state = "listening"
-        threading.Thread(target=self._prewarm, daemon=True).start()  # her ear and voice load while you are still talking
+        self.partial = ""
+        threading.Thread(target=self._prewarm, daemon=True).start()
         rec = vosk.KaldiRecognizer(model, 16000)
         rec.SetWords(True)
-        audio, words, spoke, t0 = [], [], False, time.monotonic()
-        feed = [phrase[i:i + 3200] for i in range(0, len(phrase), 3200)]
-        quiet, live_loud, phrase_loud, phrase_cmd, n = 0, 0, 0, 0, 0
-        while time.monotonic() - t0 < 15:
+        cmd_vad = self._vad or SileroStreamVAD()
+        cmd_vad.reset()
+        frames, words, vosk_acc = [], [], bytearray()
+        feed = [phrase[i:i + 1024] for i in range(0, len(phrase), 1024)]
+        cut_frames = int(round((cut or 0.0) / 0.032)) if cut is not None else None
+        n_pre, cmd_speech, silence_n = 0, 0, 0
+        in_sp, vad_on, vad_off = False, 0, 0
+        t0 = time.monotonic()
+        max_wait_s = 10.0 if self.keep() else (7.0 if manual else 6.0)
+        while time.monotonic() - t0 < 18.0:
             live = not feed
-            n += 0 if live else 1  # which 0.1 s of the pre-recorded phrase this is
             if feed:
                 block = feed.pop(0)
+                n_pre += 1
+                filt_pcm = block
+                f32 = np.frombuffer(block, np.int16).astype(np.float32) / 32768.0
             else:
                 try:
                     block = q.get(timeout=0.5)
                 except queue.Empty:
+                    if cmd_speech < 5 and time.monotonic() - t0 > max_wait_s:
+                        self.state = "idle"
+                        self.partial = ""
+                        return
                     continue
-            audio.append(block)
-            if self._loud(block):
-                quiet = 0
-                live_loud += live
-                phrase_loud += not live
-                phrase_cmd += (not live) and cut is not None and n * 0.1 >= cut  # sound after the wake word: a request
+                raw_f32 = np.frombuffer(block, np.int16).astype(np.float32) / 32768.0
+                f32 = self._hpf.process(raw_f32)
+                filt_pcm = (np.clip(f32, -0.999, 0.999) * 32767.0).astype(np.int16).tobytes()
+                rms = float(np.sqrt(np.mean(f32 * f32))) * 32768.0
+                self.level = self.level * 0.55 + 0.45 * min(1.0, math.sqrt(rms / 2200.0))
+
+            p = cmd_vad.prob(f32)
+            if p >= 0.45:
+                vad_on += 1
+                vad_off = 0
+                is_sp = True if in_sp else vad_on >= 2
+            elif p >= 0.25 and in_sp:
+                vad_off = 0
+                is_sp = True
             else:
-                quiet += 1
-            if rec.AcceptWaveform(block):
-                words += json.loads(rec.Result()).get("result", [])
-                self.partial = " ".join(w["word"] for w in words)
-            else:
-                part = json.loads(rec.PartialResult())["partial"]
-                if part:
-                    spoke = True
-                    self.partial = (" ".join(w["word"] for w in words) + " " + part).strip()
-            if phrase and self.partial:  # the tail of "Zehen" shouldn't show up as your first word
-                toks = self.partial.split()
-                while len(toks) > 1 and toks[0] in {"the", "then", "this", "him", "he", "hen", "head", "hank", "like", "zane"}:
-                    toks.pop(0)
-                self.partial = " ".join(toks)
-            if live and quiet >= 7 and (live_loud or phrase_cmd >= 2 or (cut is None and phrase_loud >= 8)
-                                        or time.monotonic() - t0 > 2.5):
-                break  # a real pause after you stopped talking: that was the whole request
-            if not spoke and not words and live and time.monotonic() - t0 > (10 if self.keep() else 6):
-                return  # woke, then nobody spoke
+                vad_on = 0
+                vad_off += 1
+                is_sp = in_sp and vad_off < 4
+            in_sp = is_sp
+            frames.append((filt_pcm, is_sp))
+
+            is_cmd_region = live or (cut_frames is not None and n_pre >= cut_frames + 3) or (cut_frames is None and n_pre > 18)
+            if is_cmd_region:
+                if is_sp:
+                    cmd_speech += 1
+                    silence_n = 0
+                elif live and cmd_speech >= 5:
+                    silence_n += 1
+
+            vosk_acc.extend(filt_pcm)
+            if len(vosk_acc) >= 3072 or (live and not feed and len(vosk_acc) >= 1024 and silence_n >= 10):
+                vchunk = bytes(vosk_acc)
+                vosk_acc.clear()
+                if rec.AcceptWaveform(vchunk):
+                    words += json.loads(rec.Result()).get("result", [])
+                    raw_part = " ".join(w["word"] for w in words)
+                else:
+                    part = json.loads(rec.PartialResult())["partial"]
+                    raw_part = (" ".join(w["word"] for w in words) + " " + part).strip() if part else ""
+                if raw_part:
+                    self.partial = strip_wake_prefix(raw_part)[0] if phrase else raw_part
+
+            if live:
+                if cmd_speech < 5:
+                    if time.monotonic() - t0 > max_wait_s:
+                        self.state = "idle"
+                        self.partial = ""
+                        return
+                else:
+                    ptoks = self.partial.split()
+                    last_w = ptoks[-1].lower() if ptoks else ""
+                    need_silence = 39 if last_w in DANGLING_WORDS else 20  # ~1.25 s if mid-clause, else ~0.64 s
+                    if silence_n >= need_silence:
+                        break
+
+        if vosk_acc:
+            rec.AcceptWaveform(bytes(vosk_acc))
+            vosk_acc.clear()
         words += json.loads(rec.FinalResult()).get("result", [])
-        pcm = b"".join(audio)
-        if not (live_loud or phrase_cmd >= 2 or (cut is None and phrase_loud >= 8)):
+        if cmd_speech < 3:
             self.state = "idle"
-            return  # nothing was said after the wake word: don't let anything invent a request out of silence
-        if cut is None:
-            cut = 0.0
-        if phrase and words and cut == 0.0:
+            self.partial = ""
+            return
+
+        sp_idxs = [i for i, (_, sp) in enumerate(frames) if sp]
+        if not sp_idxs:
+            self.state = "idle"
+            self.partial = ""
+            return
+        i0 = max(0, sp_idxs[0] - 7)
+        i1 = min(len(frames), sp_idxs[-1] + 8)
+        pcm = b"".join(b for b, _ in frames[i0:i1])
+        speech_s = len(sp_idxs) * 0.032
+
+        cut_s = 0.0 if cut is None else cut
+        if phrase and words and cut is None:
             g = vosk.KaldiRecognizer(model, 16000, json.dumps(self.words + ["[unk]"]))
             g.SetWords(True)
-            g.AcceptWaveform(pcm)
-            # where the wake word ends: the grammar's say-so, else a typical "Zehen" length after the first word
-            cut = next((w["end"] for w in json.loads(g.FinalResult()).get("result", []) if w["word"] in self.words),
-                       words[0]["start"] + 0.4)
-        text = " ".join(w["word"] for w in words if w["start"] >= cut)
+            g.AcceptWaveform(b"".join(b for b, _ in frames))
+            gwords = json.loads(g.FinalResult()).get("result", [])
+            cut_s = next((w["end"] for w in gwords if w["word"] in self.words or w["word"] in {"hey", "ok", "okay"}),
+                         words[0]["start"] + 0.4)
+        text = " ".join(w["word"] for w in words if w["start"] >= cut_s) if (phrase and not manual) else " ".join(
+            w["word"] for w in words)
+        if phrase and not manual and text:
+            text = strip_wake_prefix(text)[0]
         self.partial = ""
         if os.environ.get("ZEHEN_DEBUG"):
-            print(f"[heard] cut {cut:.2f}s words {[(w['word'], round(w['start'], 2)) for w in words]}", flush=True)
-        if phrase:  # the tail of "Zehen" can still decode as a word or two of its own ("the head", "like")
-            junk, toks = {"the", "then", "this", "him", "he", "hen", "head", "hank", "like", "zane", "zen", "zain", "zehen", "he's"}, text.split()
-            for _ in range(2):
-                if toks and len(toks) > 1 and toks[0] in junk:
-                    toks.pop(0)
-            text = " ".join(toks)
+            print(f"[heard] cut {cut_s:.2f}s speech {speech_s:.2f}s words {[(w['word'], round(w['start'], 2)) for w in words]}",
+                  flush=True)
+
         self.state = "thinking"
-        # the best ear available: Groq's Whisper (with a Groq key), else Whisper on this PC, else the small model's guess
-        heard, small = whisper(self.cfg, pcm), text
+        small = text
+        heard = whisper(self.cfg, pcm)
         if not heard:
             try:
                 hints = self.hints()
-                heard = hear_local(self.cfg, pcm, hints)  # the whole phrase, wake word included
-                if heard and not sane_transcript(heard, hints, small):
-                    heard = ""  # it was making things up: trust the small model's few words instead
+                heard = hear_local(self.cfg, pcm, hints)
+                if heard and (not sane_transcript(heard, hints, small) or is_hallucination(heard, speech_s)):
+                    heard = ""
             except Exception:
                 heard = ""
         if os.environ.get("ZEHEN_DEBUG"):
             print(f"[ear] whisper {heard!r} | vosk {small!r} | confirm {confirm}", flush=True)
         if heard:
-            heard = re.sub(r"^(?:zehen|zehn|zahen|sehen)[\s,.:!-]*", "", heard, flags=re.I) or heard  # fused: "Zehenclick"
-            first = heard.split(" ")[0]
-            wakeish = bool(difflib.get_close_matches(first.strip(",.!?").lower(), WAKE_SPELLINGS, 1, 0.6))
-            if phrase and confirm and not wakeish:  # a borderline wake that Whisper didn't hear as "Zehen": a false alarm
+            cleaned, matched_wake = strip_wake_prefix(heard)
+            if not manual and phrase and confirm and not matched_wake and speech_s < 0.9:
                 self.state = "idle"
                 return
-            for _ in range(2):  # drop a leading "Zehen" however it was written
-                first, _, rest = heard.partition(" ")
-                if rest and difflib.get_close_matches(first.strip(",.!?").lower(), WAKE_SPELLINGS, 1, 0.6):
-                    heard = rest.lstrip(" ,.")
-            text = heard
+            text = cleaned or heard
+        if is_hallucination(text, speech_s):
+            self.state = "idle"
+            return
         self.alts = [small] if small and small.lower().strip(" .") != text.lower().strip(" .") else []
         if len(text.strip()) > 1:
-            self.heard, self.heard_at = text.strip(), time.monotonic()  # stays on screen a few seconds, under the pill
+            self.heard, self.heard_at = text.strip(), time.monotonic()
             reply = self.on_text(text.strip())
-            self.say(reply)  # spoken on its own thread: the ear stays open, so "Zehen" can cut her off
+            self.say(reply)
             started = time.monotonic() + 1.5
             while reply and not self.muted and time.monotonic() < started:
-                time.sleep(0.01)  # until her voice has started, so the loop knows she is talking
-            # she keeps listening only when she asked you a question, so a plain answer or "you're welcome" can't
-            # start a conversation with the room; and only for a couple of turns
+                time.sleep(0.01)
             self.chain = self.chain + 1 if self.chain_on else 0
             self.follow = (bool(reply) and self.chatty() and reply.rstrip().endswith("?") and self.chain < 3
                            and not self.cfg.get("no_follow_up"))
         else:
             self.state = "idle"
 
+    @staticmethod
+    def _resolve_voice(tts, spec):
+        """Resolve a single voice ('af_heart') or weighted blend ('af_heart:0.7+af_bella:0.3')."""
+        spec = (spec or VOICE_NAME).strip()
+        if "+" not in spec and ":" not in spec:
+            return spec
+        try:
+            parts = [p.strip() for p in spec.split("+") if p.strip()]
+            weights, styles = [], []
+            for part in parts:
+                name, _, w = part.partition(":")
+                styles.append(tts.get_voice_style(name.strip()))
+                weights.append(float(w) if w else 1.0)
+            total = sum(weights) or 1.0
+            blend = sum(s * (w / total) for s, w in zip(styles, weights))
+            return blend
+        except Exception:
+            return VOICE_NAME
+
     def speak(self, text):
-        """Say it out loud: Kokoro's neural female voice, or Windows' own voice if that isn't available.
-        While she talks the ear only listens for your own "Zehen" (from your voice sample), to let you interrupt."""
-        if not text:
+        """Say it out loud via pipelined sentence-streaming Kokoro TTS (or Windows SAPI5 if Kokoro isn't installed).
+        Streams chunk-by-chunk for low latency, drives real lip-sync levels, and halts cleanly on barge-in."""
+        chunks = split_sentences(text)
+        if not chunks:
             return
-        self.talk.acquire()  # one voice at a time: the tutorial, the greeting and replies queue up politely
+        import queue
+        self.talk.acquire()
+        self._stop_speak.clear()
         self.state, self.muted, self.spoke = "speaking", True, True
         try:
             if self.tts_ok:
                 try:
-                    import sounddevice as sd
                     tts = tts_engine()
-                    samples, rate = tts.create(tts_phonemes(tts, text), voice=self.cfg.get("voice_name", VOICE_NAME),
-                                               speed=1.05, is_phonemes=True)
-                    sd.play(samples, rate)
-                    sd.wait()
-                    return
                 except Exception:
-                    self.tts_ok = False  # no model yet and no internet, or no kokoro-onnx: don't retry every sentence
+                    self.tts_ok = False
+                    tts = None
+                if tts is not None:
+                    import sounddevice as sd
+                    style = self._resolve_voice(tts, self.cfg.get("voice_name", VOICE_NAME))
+                    speed = float(self.cfg.get("voice_speed", 1.02))
+                    audio_q = queue.Queue(maxsize=2)
+                    prod_err = []
+
+                    def produce():
+                        try:
+                            for sent in chunks:
+                                if self._stop_speak.is_set():
+                                    break
+                                samples, rate = tts.create(tts_phonemes(tts, sent), voice=style, speed=speed, is_phonemes=True)
+                                s = np.asarray(samples, dtype=np.float32).reshape(-1)
+                                fade = min(240, len(s) // 4)
+                                if fade > 1:
+                                    ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                                    s[:fade] *= ramp
+                                    s[-fade:] *= ramp[::-1]
+                                while not self._stop_speak.is_set():
+                                    try:
+                                        audio_q.put((s, int(rate)), timeout=0.1)
+                                        break
+                                    except queue.Full:
+                                        continue
+                        except Exception as ex:
+                            prod_err.append(ex)
+                        finally:
+                            for _ in range(10):
+                                try:
+                                    audio_q.put(None, timeout=0.05)
+                                    break
+                                except queue.Full:
+                                    if self._stop_speak.is_set():
+                                        break
+
+                    threading.Thread(target=produce, daemon=True).start()
+                    first = None
+                    while not self._stop_speak.is_set():
+                        try:
+                            first = audio_q.get(timeout=0.1)
+                            break
+                        except queue.Empty:
+                            continue
+                    if first is not None and not self._stop_speak.is_set():
+                        rate = first[1]
+                        stream = None
+                        for attempt in range(2):
+                            try:
+                                stream = sd.OutputStream(samplerate=rate, channels=1, dtype="float32", blocksize=1024)
+                                stream.start()
+                                break
+                            except Exception:
+                                stream = None
+                                if attempt == 0:
+                                    time.sleep(0.05)
+                        if stream is not None:
+                            try:
+                                item = first
+                                while item is not None and not self._stop_speak.is_set():
+                                    s, _ = item
+                                    for i in range(0, len(s), 1024):
+                                        blk = s[i:i + 1024]
+                                        if self._stop_speak.is_set():
+                                            cut_n = min(240, len(blk))
+                                            if cut_n > 1:
+                                                fade_out = blk[:cut_n] * np.linspace(1.0, 0.0, cut_n, dtype=np.float32)
+                                                stream.write(fade_out[:, None])
+                                            break
+                                        rms = float(np.sqrt(np.mean(blk * blk)))
+                                        self.speak_rms = rms * 32768.0
+                                        self.speak_level = self.speak_level * 0.4 + 0.6 * min(1.0, math.sqrt(rms / 0.12))
+                                        stream.write(blk[:, None])
+                                    if self._stop_speak.is_set():
+                                        break
+                                    while not self._stop_speak.is_set():
+                                        try:
+                                            item = audio_q.get(timeout=0.1)
+                                            break
+                                        except queue.Empty:
+                                            continue
+                                if not self._stop_speak.is_set():
+                                    stream.write(np.zeros((int(rate * 0.08), 1), dtype=np.float32))
+                                return
+                            except Exception:
+                                return
+                            finally:
+                                try:
+                                    stream.close()
+                                except Exception:
+                                    pass
+                        return
+                    if not prod_err:
+                        return
             ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
                   "$s.SelectVoiceByHints('Female'); $s.Speak($env:ZEHEN_SAY)")
-            subprocess.run(["powershell", "-NoProfile", "-Command", ps], env={**os.environ, "ZEHEN_SAY": text},
+            subprocess.run(["powershell", "-NoProfile", "-Command", ps], env={**os.environ, "ZEHEN_SAY": clean_for_speech(text)},
                            timeout=30, creationflags=0x08000000)
         except (OSError, subprocess.TimeoutExpired):
             pass
         finally:
+            self.speak_level = 0.0
+            self.speak_rms = 0.0
             self.muted = False
             if self.state == "speaking":
                 self.state = "idle"
@@ -3790,8 +4396,10 @@ class HUD:
                     c.create_oval(ex + lx - R * 0.1, ey + ly - R * 0.1, ex + lx + R * 0.1, ey + ly + R * 0.1,
                                   fill="#06222b", outline="")
                 c.create_oval(ex - R * 0.13, ey + R * 0.3, ex + R * 0.09, ey + R * 0.4, fill="#ff9ec0", outline="")
-            if mode == "speaking":  # a small mouth that opens and closes as she talks
-                open_ = R * (0.05 + 0.1 * (0.5 + 0.5 * math.sin(now * 15)))
+            if mode == "speaking":  # a small mouth driven by her live speaking audio (falls back to gentle pulse)
+                v = self.t.voice
+                amp = v.speak_level if (v and getattr(v, "speak_level", 0.0) > 0.01) else (0.5 + 0.5 * math.sin(now * 15)) * 0.4
+                open_ = R * (0.04 + 0.14 * amp)
                 c.create_oval(cx - R * 0.12, cy + R * 0.36 - open_, cx + R * 0.12, cy + R * 0.36 + open_,
                               fill="#06222b", outline="")
         if self.voice_mode(now) == "working" and not late:  # still busy: an arc runs round the orb
@@ -3889,11 +4497,12 @@ class HUD:
         when speaking, and just breathe when idle. Each eases toward its target, so nothing ever jumps."""
         px, v = self.px, self.t.voice
         level = v.level if v else 0.0
+        speak_lv = getattr(v, "speak_level", 0.0) if v else 0.0
         for i in range(5):
             ph = now * 9 + i * 1.1
             target = {"listening": 4 + 26 * level * (0.55 + 0.45 * math.sin(ph) ** 2),
                       "enrolling": 4 + 26 * level * (0.55 + 0.45 * math.sin(ph) ** 2),
-                      "speaking": 7 + 12 * (0.5 + 0.5 * math.sin(ph * .8)) * (0.6 + 0.4 * math.sin(now * 3 + i)),
+                      "speaking": 5 + 22 * max(0.18, speak_lv) * (0.55 + 0.45 * math.sin(ph) ** 2),
                       "working": 6 + 10 * (0.5 + 0.5 * math.sin(now * 5.5 - i * 0.9))}.get(
                 mode, (5, 9, 13, 9, 5)[i] * (0.8 + 0.2 * math.sin(now * 2 + i * .6)) if hands else
                 3.5 + 1.8 * math.sin(now * 1.7 + i * .7))
@@ -4714,6 +5323,39 @@ def selftest():
     assert agent_pos(5.0)[0] == 0 and agent_pos(5.3)[0] == 100 and 40 < agent_pos(5.15)[0] < 70  # glides, lands on target
     assert latin_script("Open YouTube and click on the first video.") and latin_script("Ouvre l\u00e9cran")
     assert not latin_script("\u0630\u0647\u0646 \u0627\u0641\u062a\u062d \u064a\u0648\u062a\u064a\u0648\u0628")  # Arabic script
+    # upgraded voice DSP, Silero VAD, wake parsing, and speech formatting
+    hpf = HighPassFilter()
+    dc_out = hpf.process(np.ones(2048, dtype=np.float32) * 0.5)
+    assert abs(float(dc_out[-1])) < 0.01, dc_out[-1]
+    hpf.reset()
+    ac_in = (np.sin(2 * np.pi * 1000 * np.arange(1024) / 16000.0) * 0.5).astype(np.float32)
+    ac_out = hpf.process(ac_in)
+    assert float(np.max(np.abs(ac_out[-512:]))) > 0.40
+    quiet_pcm = (np.sin(2 * np.pi * 440 * np.arange(1600) / 16000.0) * 1200).astype(np.int16).tobytes()
+    boosted = np.frombuffer(normalize_pcm(quiet_pcm), np.int16)
+    assert 9000 < int(np.max(np.abs(boosted))) < 11000  # capped at max_gain=8x
+    med_pcm = (np.sin(2 * np.pi * 440 * np.arange(1600) / 16000.0) * 4000).astype(np.int16).tobytes()
+    assert int(np.max(np.abs(np.frombuffer(normalize_pcm(med_pcm), np.int16)))) > 25000
+    silent_pcm = (np.ones(1600, dtype=np.int16) * 10).tobytes()
+    assert normalize_pcm(silent_pcm) == silent_pcm
+    r48 = (np.sin(2 * np.pi * 500 * np.arange(4800) / 48000.0) * 10000).astype(np.int16).tobytes()
+    r16 = resample_pcm16(r48, 48000, 16000)
+    assert len(r16) == 1600 * 2
+    svad = SileroStreamVAD()
+    assert svad.prob(np.zeros(512, dtype=np.float32)) < 0.25
+    svad.reset()
+    assert strip_wake_prefix("Hey Zehen, open Spotify") == ("open Spotify", True)
+    assert strip_wake_prefix("He's a hen, open Spotify.") == ("open Spotify.", True)
+    assert strip_wake_prefix("Zehenclick") == ("click", True)
+    assert strip_wake_prefix("Zahan what time is it") == ("what time is it", True)
+    assert strip_wake_prefix("the hen scroll down") == ("scroll down", True)
+    assert strip_wake_prefix("open notepad") == ("open notepad", False)
+    assert strip_wake_prefix("send message") == ("send message", False)
+    assert is_hallucination("Thank you for watching.", 0.3) and not is_hallucination("open spotify", 0.6)
+    cleaned_say = clean_for_speech("Check **Dr. Smith** at https://example.com/a/b — 50% & more.")
+    assert "**" not in cleaned_say and "https://" not in cleaned_say and "50 percent and more" in cleaned_say, cleaned_say
+    sents = split_sentences("Dr. Smith arrived at 3.5 p.m. Then we opened Spotify! Ready?")
+    assert len(sents) == 3 and "Dr. Smith arrived at 3.5 p.m." in sents[0], sents
     # seeing the screen
     from PIL import Image
     if sys.platform == "win32":  # Windows OCR on a picture with known words, and finding them again

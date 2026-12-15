@@ -4452,6 +4452,187 @@ def glass(win, tint):
     return bool(u32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data)))
 
 
+def make_aura_grid(W, H):
+    """Precompute 1/6-res perimeter & corner geometry for EdgeAura so per-frame updates take ~3-4 ms."""
+    sw, sh = max(160, W // 6), max(90, H // 6)
+    ys = np.linspace(0.0, 1.0, sh, dtype=np.float32)[:, None]
+    xs = np.linspace(0.0, 1.0, sw, dtype=np.float32)[None, :]
+    dx, dy = np.minimum(xs, 1.0 - xs), np.minimum(ys, 1.0 - ys)
+    aspect = max(0.5, W / max(1, H))
+    d_edge = np.minimum(dx * aspect, dy)
+    d_corner = np.sqrt((dx * aspect) ** 2 + dy ** 2)
+    angle = np.arctan2(ys - 0.5, (xs - 0.5) * aspect)
+    mask = (d_edge < 0.044) | (d_corner < 0.26)
+    return sw, sh, mask, d_edge[mask], d_corner[mask], angle[mask]
+
+
+def compute_aura_frame(small, mask, de_m, dc_m, ang_m, t, mode="working", intensity=1.0, energy=0.0, static=False):
+    """Fill `small` (sh, sw, 4) premultiplied BGRA with a low-light wavy perimeter & corner gradient aura."""
+    intensity = float(max(0.0, min(1.0, intensity)))
+    if intensity <= 0.001:
+        small.fill(0)
+        return small
+    energy = float(max(0.0, min(1.0, energy)))
+    wave = 0.5 if static else (0.5 + 0.30 * np.sin(ang_m * 3.0 - t * 2.2) + 0.20 * np.cos(ang_m * 5.0 + t * 1.5))
+    bw = 0.008 + (0.010 + 0.006 * energy) * wave
+    cw = 0.14 + (0.055 + 0.045 * energy) * wave
+    a_b = np.clip(1.0 - de_m / bw, 0.0, 1.0) ** 2.2 * 0.28
+    a_c = np.clip(1.0 - dc_m / cw, 0.0, 1.0) ** 2.5 * 0.56
+    alpha = np.clip(np.maximum(a_b, a_c) * (0.72 + 0.28 * wave) * intensity, 0.0, 0.60)
+    phase = 0.0 if static else t
+    g1 = 0.5 + 0.5 * np.sin(ang_m * 2.0 - phase * 1.7)
+    g2 = 0.5 + 0.5 * np.cos(ang_m * 3.0 + phase * 1.2)
+    if mode in ("listening", "enrolling"):
+        r = 12.0 + 58.0 * g2
+        g = 205.0 + 50.0 * g1
+        b = 225.0 + 30.0 * (1.0 - g2 * 0.5)
+    elif mode == "speaking":
+        r = 18.0 + 72.0 * g1
+        g = 220.0 + 35.0 * (1.0 - g2 * 0.4)
+        b = 175.0 + 75.0 * g2
+    elif mode == "boot":
+        r = 16.0 + 160.0 * g2
+        g = 215.0 * (1.0 - 0.45 * g2) + 55.0 * g1
+        b = 245.0 + 10.0 * g1
+    else:  # working / active agent
+        r = 22.0 + 165.0 * g2
+        g = 175.0 * (1.0 - 0.42 * g2) + 65.0 * g1
+        b = 255.0 * (0.76 + 0.24 * g1)
+    a8 = np.clip(alpha * 255.0, 0, 255).astype(np.uint8)
+    af = a8.astype(np.float32) / 255.0
+    small[mask, 0] = (np.clip(b, 0.0, 255.0) * af).astype(np.uint8)
+    small[mask, 1] = (np.clip(g, 0.0, 255.0) * af).astype(np.uint8)
+    small[mask, 2] = (np.clip(r, 0.0, 255.0) * af).astype(np.uint8)
+    small[mask, 3] = a8
+    return small
+
+
+class EdgeAura:
+    """Click-through Win32 layered window rendering a full-screen low-light wavy gradient border & corner aura."""
+
+    def __init__(self, root, W, H):
+        self.W, self.H = int(W), int(H)
+        self.enabled, self.visible = False, False
+        self.intensity, self._last_t = 0.0, 0.0
+        self.win = self.hwnd = self._hdc_scr = self._hdc_mem = self._hbmp = self._old_obj = self._dib = None
+        if sys.platform != "win32":
+            return
+        try:
+            self._init_win32(root)
+        except Exception:
+            self.close()
+
+    def _init_win32(self, root):
+        gdi32 = ctypes.WinDLL("gdi32")
+        self._gdi32 = gdi32
+
+        class _POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        class _SIZE(ctypes.Structure):
+            _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
+
+        class _BLENDFUNCTION(ctypes.Structure):
+            _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                        ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
+
+        class _BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                        ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long),
+                        ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+        u32.GetDC.argtypes, u32.GetDC.restype = [wintypes.HWND], wintypes.HDC
+        u32.ReleaseDC.argtypes, u32.ReleaseDC.restype = [wintypes.HWND, wintypes.HDC], ctypes.c_int
+        u32.SetWindowDisplayAffinity.argtypes, u32.SetWindowDisplayAffinity.restype = [wintypes.HWND, wintypes.DWORD], wintypes.BOOL
+        u32.UpdateLayeredWindow.argtypes = [
+            wintypes.HWND, wintypes.HDC, ctypes.POINTER(_POINT), ctypes.POINTER(_SIZE),
+            wintypes.HDC, ctypes.POINTER(_POINT), wintypes.COLORREF, ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD]
+        u32.UpdateLayeredWindow.restype = wintypes.BOOL
+        gdi32.CreateCompatibleDC.argtypes, gdi32.CreateCompatibleDC.restype = [wintypes.HDC], wintypes.HDC
+        gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
+                                          ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
+        gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+        gdi32.SelectObject.argtypes, gdi32.SelectObject.restype = [wintypes.HDC, wintypes.HGDIOBJ], wintypes.HGDIOBJ
+        gdi32.DeleteObject.argtypes, gdi32.DeleteObject.restype = [wintypes.HGDIOBJ], wintypes.BOOL
+        gdi32.DeleteDC.argtypes, gdi32.DeleteDC.restype = [wintypes.HDC], wintypes.BOOL
+
+        self._pt_dst = _POINT(0, 0)
+        self._pt_src = _POINT(0, 0)
+        self._sz = _SIZE(self.W, self.H)
+        self._blend = _BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER, AC_SRC_ALPHA
+
+        self.win = tk.Toplevel(root)
+        self.win.overrideredirect(True)
+        self.win.geometry(f"{self.W}x{self.H}+0+0")
+        self.win.attributes("-topmost", True)
+        self.win.update_idletasks()
+        self.hwnd = u32.GetParent(self.win.winfo_id())
+        style = u32.GetWindowLongW(self.hwnd, -20) | 0x80000 | 0x20 | 0x80 | 0x08000000
+        u32.SetWindowLongW(self.hwnd, -20, style)
+        try:
+            u32.SetWindowDisplayAffinity(self.hwnd, 0x11)  # WDA_EXCLUDEFROMCAPTURE: invisible to OCR/screenshots
+        except Exception:
+            pass
+        u32.ShowWindow(self.hwnd, 0)  # hidden until active
+
+        bmi = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), self.W, -self.H, 1, 32, 0, 0, 0, 0, 0, 0)
+        bits = ctypes.c_void_p()
+        self._hdc_scr = u32.GetDC(None)
+        self._hdc_mem = gdi32.CreateCompatibleDC(self._hdc_scr)
+        self._hbmp = gdi32.CreateDIBSection(self._hdc_scr, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        if not (self._hdc_mem and self._hbmp and bits.value):
+            raise RuntimeError("CreateDIBSection failed")
+        self._old_obj = gdi32.SelectObject(self._hdc_mem, self._hbmp)
+        buf = (ctypes.c_uint8 * (self.W * self.H * 4)).from_address(bits.value)
+        self._dib = np.ctypeslib.as_array(buf).reshape((self.H, self.W, 4))
+        self._sw, self._sh, self._mask, self._de, self._dc, self._ang = make_aura_grid(self.W, self.H)
+        self._small = np.zeros((self._sh, self._sw, 4), dtype=np.uint8)
+        self.enabled = True
+
+    def update(self, now, mode, active, energy=0.0):
+        if not self.enabled:
+            return
+        target = 1.0 if active else 0.0
+        self.intensity += (target - self.intensity) * (0.24 if active else 0.14)
+        if self.intensity < 0.006 and not active:
+            self.intensity = 0.0
+            if self.visible:
+                u32.ShowWindow(self.hwnd, 0)
+                self.visible = False
+            return
+        if now - self._last_t < 0.032:
+            return
+        self._last_t = now
+        compute_aura_frame(self._small, self._mask, self._de, self._dc, self._ang,
+                           now, mode=mode, intensity=self.intensity, energy=energy, static=reduce_motion())
+        cv2.resize(self._small, (self.W, self.H), dst=self._dib, interpolation=cv2.INTER_LINEAR)
+        if not self.visible:
+            u32.ShowWindow(self.hwnd, 8)  # SW_SHOWNA: show without stealing focus
+            self.visible = True
+        u32.UpdateLayeredWindow(self.hwnd, self._hdc_scr, ctypes.byref(self._pt_dst), ctypes.byref(self._sz),
+                                self._hdc_mem, ctypes.byref(self._pt_src), 0, ctypes.byref(self._blend), 2)
+
+    def close(self):
+        self.enabled = False
+        g = getattr(self, "_gdi32", None)
+        if g:
+            if self._hdc_mem and self._old_obj:
+                g.SelectObject(self._hdc_mem, self._old_obj)
+            if self._hbmp:
+                g.DeleteObject(self._hbmp)
+            if self._hdc_mem:
+                g.DeleteDC(self._hdc_mem)
+        if self._hdc_scr:
+            u32.ReleaseDC(None, self._hdc_scr)
+        if self.win is not None:
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+        self.win = self._hdc_scr = self._hdc_mem = self._hbmp = self._old_obj = self._dib = None
+
+
 class HUD:
     def __init__(self, root, tracker, cfg):
         self.root, self.t, self.cfg = root, tracker, cfg
@@ -4498,6 +4679,8 @@ class HUD:
             self.panel.attributes("-transparentcolor", KEY)  # undrawn pixels become the blurred glass
         else:
             self.pc.config(bg=BG, highlightthickness=1, highlightbackground=DIM)  # older Windows: solid panel
+        self.aura_boot_until = time.monotonic() + 3.8
+        self.aura = EdgeAura(root, self.W, self.H) if cfg.get("edge_glow", True) else None
         self.tick()
 
     def px(self, v):
@@ -4656,6 +4839,8 @@ class HUD:
 
     def quit(self):
         self.t.running = False
+        if getattr(self, "aura", None):
+            self.aura.close()
         if sys.platform == "win32":
             ctypes.windll.winmm.timeEndPeriod(1)
         self.root.destroy()
@@ -4666,6 +4851,7 @@ class HUD:
         a = AGENT
         return (self.held is not None or (a["x"] is not None and now - a["seen"] < ACTIVE_S + HOME_S)
                 or self.voice_mode(now) in ("listening", "speaking", "working")
+                or (self.aura and (self.aura.intensity > 0.006 or now < self.aura_boot_until))
                 or self.cw is None or abs(self.cw - self.px(300 if (self.tut is not None or self.open) else 236)) > 1)
 
     # --- frame loop ---
@@ -4696,6 +4882,19 @@ class HUD:
             self.narrate(now)
         self.draw_overlay(s, now)
         self.draw_panel(s, now)
+        if getattr(self, "aura", None):
+            v, vmode = self.t.voice, self.voice_mode(now)
+            if now < self.aura_boot_until:
+                amode, aactive, aenergy = "boot", True, 0.55
+            elif vmode in ("listening", "enrolling"):
+                amode, aactive, aenergy = "listening", True, (v.level if v else 0.2)
+            elif vmode == "working" or (AGENT["x"] is not None and now - AGENT["seen"] < ACTIVE_S + 0.4):
+                amode, aactive, aenergy = "working", True, 0.5
+            elif vmode == "speaking":
+                amode, aactive, aenergy = "speaking", True, (getattr(v, "speak_level", 0.3) if v else 0.3)
+            else:
+                amode, aactive, aenergy = "working", False, 0.0
+            self.aura.update(now, amode, aactive, aenergy)
         # frames on a fixed clock, so a slow one doesn't push every later one back: 60 fps while things move
         step = 1 / 60 if self.animating(now, s) else 1 / 30
         self.next_frame = max(self.next_frame + step, time.perf_counter())
@@ -5830,6 +6029,14 @@ def selftest():
         wf_path = Path(_td) / "workflows.json"
         save_workflows({"study": {"name": "Study", "steps": [{"open_app": "Notepad"}]}}, wf_path)
         assert load_workflows(wf_path)["study"]["steps"] == [{"open_app": "Notepad"}]
+    # EdgeAura low-light border & corner glow math
+    sw, sh, amask, ade, adc, aang = make_aura_grid(1920, 1080)
+    asmall = np.zeros((sh, sw, 4), dtype=np.uint8)
+    compute_aura_frame(asmall, amask, ade, adc, aang, 1.2, mode="boot", intensity=1.0, energy=0.5)
+    assert int(asmall[0, 0, 3]) > 20 and int(asmall[-1, -1, 3]) > 20 and int(asmall[sh // 2, sw // 2, 3]) == 0
+    assert np.all(asmall[..., :3] <= asmall[..., 3:4])  # premultiplied alpha invariant for UpdateLayeredWindow
+    compute_aura_frame(asmall, amask, ade, adc, aang, 1.2, mode="boot", intensity=0.0, energy=0.0)
+    assert int(asmall[..., 3].max()) == 0
     # seeing the screen
     if sys.platform == "win32":  # Windows OCR on a picture with known words, and finding them again
         from PIL import ImageDraw, ImageFont

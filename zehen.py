@@ -88,6 +88,10 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
+VERSION = "0.3.0"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+REPO = "priyanshusta/ZEHEN"
+APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
+INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
 CAMERA_HELP = ("Can't reach the camera.\n\n"
                "•  Close other apps using it (Zoom, Teams, Camera app).\n"
                "•  Windows Settings › Privacy & security › Camera: turn on 'Camera access' "
@@ -4197,6 +4201,47 @@ def camera_setup(root, cfg, forced=None):
     return got.get("cam")
 
 
+def version_tuple(tag):
+    """'v0.3.1' -> (0, 3, 1); anything odd -> (0,)."""
+    try:
+        return tuple(int(x) for x in tag.lstrip("vV").split("."))
+    except ValueError:
+        return (0,)
+
+
+def self_update(fetch=None, pip=None):
+    """An installed ZEHEN keeps itself current: if GitHub has a newer release, fetch its files, check the new code
+    compiles, install any new libraries, then swap the files in. All or nothing: any failure keeps this version.
+    The new version runs from the next start. Returns the new tag, or None."""
+    if not INSTALLED.exists() or getattr(sys, "frozen", False) or not load_config().get("auto_update", True):
+        return None
+    get = fetch or (lambda url: urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ZEHEN"}),
+                                                       timeout=60).read())
+    try:
+        tag = json.loads(get(f"https://api.github.com/repos/{REPO}/releases/latest"))["tag_name"]
+        if version_tuple(tag) <= version_tuple(VERSION):
+            return None
+        new = {f: get(f"https://raw.githubusercontent.com/{REPO}/{tag}/{f}") for f in APP_FILES}
+        compile(new["zehen.py"], "zehen.py", "exec")  # a broken download never replaces working code
+        if new["requirements.txt"] != (BASE / "requirements.txt").read_bytes():
+            req = BASE / "requirements.new.txt"
+            req.write_bytes(new["requirements.txt"])
+            # ponytail: libraries this process has loaded may be locked; then pip fails and we retry next start
+            ok = (pip or (lambda r: subprocess.run([sys.executable.replace("pythonw", "python"), "-m", "pip", "install",
+                  "-q", "--disable-pip-version-check", "-r", str(r)], creationflags=0x08000000).returncode == 0))(req)
+            req.unlink(missing_ok=True)
+            if not ok:
+                return None
+        for f, data in new.items():  # write all, then swap: never half old, half new
+            (BASE / (f + ".new")).write_bytes(data)
+        for f in new:
+            os.replace(BASE / (f + ".new"), BASE / f)
+        INSTALLED.write_text(json.dumps({**json.loads(INSTALLED.read_text() or "{}"), "version": tag}))
+        return tag
+    except (OSError, ValueError, KeyError, SyntaxError, urllib.error.URLError):
+        return None  # offline, rate-limited, or a bad release: try again next start
+
+
 def main(forced_camera=None):
     root = tk.Tk()
     root.withdraw()
@@ -4208,7 +4253,14 @@ def main(forced_camera=None):
     else:
         cam = None  # voice only: the camera is never touched, so its light never comes on
     root.deiconify()
-    HUD(root, Tracker(cam, cfg), cfg)
+    t = Tracker(cam, cfg)
+    HUD(root, t, cfg)
+
+    def update_later():
+        time.sleep(45)  # after she's up and talking, so the check never slows the start
+        if tag := self_update():
+            t._say(f"I updated myself to {tag.lstrip('v')}. The new version starts next time you open me.")
+    threading.Thread(target=update_later, daemon=True).start()
     root.mainloop()
 
 
@@ -4552,6 +4604,34 @@ def selftest():
     assert pick_match("banana", accounts) is None and pick_match("aarav", accounts, 3) is None
     assert qc("hello click on first arav 1")[1] == [{"click": "first arav 1"}]
     assert qc("move the mouse to the download button")[1] == [{"move": "download button"}]
+    assert version_tuple("v0.3.1") > version_tuple(VERSION) > version_tuple("0.2.9") and version_tuple("x") == (0,)
+    setup_src = Path(__file__).parent / "installer" / "zehen_setup.py"
+    if setup_src.exists():  # the installer and the updater must agree on what an install holds
+        line = next(ln for ln in setup_src.read_text(encoding="utf-8").splitlines() if ln.startswith("APP_FILES ="))
+        assert ast.literal_eval(line.split("=", 1)[1].split("#")[0].strip()) == APP_FILES
+    import tempfile
+    global BASE, INSTALLED
+    real_base, real_inst = BASE, INSTALLED
+    with tempfile.TemporaryDirectory() as tmp:
+        BASE = Path(tmp)
+        INSTALLED = BASE / "installed.json"
+        for f in APP_FILES:
+            (BASE / f).write_bytes(b"old")
+        src = {f: b"new " + f.encode() for f in APP_FILES}
+        src["zehen.py"] = b"print('v2')"
+        web = {f"https://api.github.com/repos/{REPO}/releases/latest": b'{"tag_name": "v9.0.0"}',
+               **{f"https://raw.githubusercontent.com/{REPO}/v9.0.0/{f}": d for f, d in src.items()}}
+        assert self_update(web.__getitem__) is None  # not an installed copy: a source checkout never changes itself
+        INSTALLED.write_text("{}")
+        assert self_update(web.__getitem__, pip=lambda r: False) is None and (BASE / "zehen.py").read_bytes() == b"old"
+        bad = {**web, f"https://raw.githubusercontent.com/{REPO}/v9.0.0/zehen.py": b"def broken(:"}
+        assert self_update(bad.__getitem__, pip=lambda r: True) is None and (BASE / "zehen.py").read_bytes() == b"old"
+        assert self_update(web.__getitem__, pip=lambda r: True) == "v9.0.0"
+        assert all((BASE / f).read_bytes() == d for f, d in src.items()) and "v9.0.0" in INSTALLED.read_text()
+        assert not list(BASE.glob("*.new"))
+        old = {f"https://api.github.com/repos/{REPO}/releases/latest": b'{"tag_name": "v0.1.0"}'}
+        assert self_update(old.__getitem__) is None  # older or same: nothing to do
+    BASE, INSTALLED = real_base, real_inst
     assert rest_spot(None, (900, 40), 1920, 1080, 15) == (900, 40)  # never moved: beside the pill
     assert rest_spot([300, 500], (900, 40), 1920, 1080, 15) == (300, 500)  # where you put it
     assert rest_spot([920, 60], (900, 40), 1920, 1080, 15) == (900, 40)  # dropped near the pill: docks again

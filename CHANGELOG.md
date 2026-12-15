@@ -4,7 +4,26 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.3.0] · 2026-12-15 · "Her own cursor"
+
 ### Added
+- **ZEHEN-Setup.exe**: a one-click installer (no admin) that finds or installs Python, downloads the latest release,
+  installs the libraries, adds Start menu and desktop shortcuts and a Settings › Apps uninstaller
+- **Self-update**: installed copies check GitHub Releases after starting and update all-or-nothing; the new version
+  runs from the next start. `"auto_update": false` turns it off
+- Releases build themselves: bumping `VERSION` and pushing to `main` publishes `v<VERSION>` with the installer
+- A new icon: the cursor buddy itself, drawn at every Windows size (`tools/make_icon.py`)
+- Free AI brains in the key dialog with their free-key links and limits: NVIDIA and Ollama (on your PC, no key) join
+  Groq, Gemini and OpenRouter
+- Drag the cursor buddy anywhere and it stays there; its eyes follow your mouse
+- Website: the buddy is the page's cursor, a "What's new" section, a Download for Windows button, and a
+  ChatGPT Skydive alternative note
+
+### Fixed
+- `click_through()` could switch click-through on but never off
+- "Open YouTube and click on the first video" ran as a YouTube search instead of two steps
+
+### Also in this release
 - Screen awareness: for requests about the screen ("what's on my screen", "summarise this", "explain this error",
   "reply to this"), ZEHEN reads the front window's title, the selected text and all visible text with Windows' built-in
   OCR (offline, about 0.25 s), and attaches a screenshot for vision-capable keys (Gemini, OpenAI). `"screen": false`

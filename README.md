@@ -76,6 +76,18 @@ Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robot
 
 ## Quick Start
 
+### Download (easiest)
+
+**[⬇ Download ZEHEN-Setup.exe](https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe)** and double-click it. No admin rights needed.
+
+- It finds Python 3.10 to 3.13 on your PC, or installs Python 3.13 just for you.
+- It downloads the latest ZEHEN release and its libraries (a few minutes the first time), adds a Start menu shortcut (and a desktop one, if Windows allows it) with ZEHEN's icon, and opens ZEHEN.
+- **It updates itself:** about a minute after it starts, an installed ZEHEN checks GitHub for a newer release. It downloads it, checks that the new code compiles and that any new libraries install, then swaps every file at once, so it is never half updated. The new version runs from the next start. Turn this off with `"auto_update": false`.
+- Uninstall from **Settings › Apps › ZEHEN**. Your downloaded voices and models stay unless you tick the box to remove them.
+- The installer isn't code-signed yet, so Windows SmartScreen may say *"Windows protected your PC"*: click **More info › Run anyway**. Every line of it is in [`installer/zehen_setup.py`](installer/zehen_setup.py), and GitHub builds it in the open from this repository ([`.github/workflows/release.yml`](.github/workflows/release.yml)).
+
+### From source
+
 **Requirements:** Windows 10 or Windows 11, Python 3.10 or newer, and a microphone. A webcam is optional: without one (or with **Voice only** on the first screen) everything except hand gestures works by voice.
 
 ```bash
@@ -89,6 +101,7 @@ cd ZEHEN
 - Run `python zehen.py --setup` to trigger the dependency/model checklist from a terminal (or say `"run setup"`).
 - Run `python zehen.py --test` to execute the built-in self-test suite without a camera.
 - Run [`build.bat`](build.bat) to bundle a standalone `dist\ZEHEN.exe` via PyInstaller (requires ~3 GB free disk space while building).
+- **Releasing (maintainers):** bump `VERSION` in `zehen.py` and push to `main`. GitHub Actions builds `ZEHEN-Setup.exe` and publishes release `v<VERSION>`, and every installed copy updates itself.
 
 Models are stored locally in `%USERPROFILE%\.zehen`:
 
@@ -248,6 +261,7 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 | `stt_model` | `"base.en"` | Local Whisper size (`tiny.en` for speed, `small.en` at 480 MB for higher accuracy) |
 | `voice_name` | `"af_heart"` | Kokoro voice (`af_bella`, `af_nicole`, `af_sarah`, `af_sky`, `bf_emma`) |
 | `screen` | `true` | Set to `false` so ZEHEN never reads your screen |
+| `auto_update` | `true` | Installed copies update themselves from GitHub Releases; `false` turns it off |
 | `vision` | `true` | Set to `false` to never send a screenshot, even to a vision-capable key (OCR text is still used) |
 | `llm` | None | `{ "api_key", "base_url", "model" }` for cloud APIs or local OpenAI-compatible servers |
 

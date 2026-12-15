@@ -88,7 +88,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.3.1"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.3.2"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -4262,6 +4262,21 @@ def self_update(fetch=None, pip=None):
         return None  # offline, rate-limited, or a bad release: try again next start
 
 
+_instance = []  # holds the mutex for as long as ZEHEN runs
+
+
+def only_one(name="Local\\ZEHEN-running"):
+    """True for the first ZEHEN on this desktop. A second launch (a double-clicked shortcut, a restart while the old
+    one still runs) must not put a second pill and a second buddy on screen."""
+    if sys.platform != "win32":
+        return True
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    handle = k32.CreateMutexW(None, False, name)
+    _instance.append(handle)
+    return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+
+
 def main(forced_camera=None):
     root = tk.Tk()
     root.withdraw()
@@ -4653,6 +4668,11 @@ def selftest():
     if setup_src.exists():  # the installer and the updater must agree on what an install holds
         line = next(ln for ln in setup_src.read_text(encoding="utf-8").splitlines() if ln.startswith("APP_FILES ="))
         assert ast.literal_eval(line.split("=", 1)[1].split("#")[0].strip()) == APP_FILES
+        sys.path.insert(0, str(setup_src.parent))
+        import zehen_setup  # the installer's checks: what's already right gets skipped
+        assert zehen_setup.blob_sha(b"hello\n") == "ce013625030ba8dba906f756967f9e9ca394464a"  # git's own id
+        assert zehen_setup.missing_libs(sys.executable, "pip\nnot-a-real-package-zz==1.0\n# note") == ["not-a-real-package-zz"]
+        sys.path.remove(str(setup_src.parent))
     import tempfile
     global BASE, INSTALLED
     real_base, real_inst = BASE, INSTALLED
@@ -4676,6 +4696,8 @@ def selftest():
         old = {f"https://api.github.com/repos/{REPO}/releases/latest": b'{"tag_name": "v0.1.0"}'}
         assert self_update(old.__getitem__) is None  # older or same: nothing to do
     BASE, INSTALLED = real_base, real_inst
+    test_lock = f"Local\\ZEHEN-selftest-{os.getpid()}"
+    assert only_one(test_lock) and not only_one(test_lock)  # the second launch is told someone is already here
     assert rest_spot(None, (900, 40), 1920, 1080, 15) == (900, 40)  # never moved: beside the pill
     assert rest_spot([300, 500], (900, 40), 1920, 1080, 15) == (300, 500)  # where you put it
     assert rest_spot([920, 60], (900, 40), 1920, 1080, 15) == (900, 40)  # dropped near the pill: docks again
@@ -4737,6 +4759,10 @@ if __name__ == "__main__":
     elif arg == "--setup":
         run_setup_cli()
     elif arg is None or arg.isdigit():
-        main(int(arg) if arg else None)
+        if only_one():
+            main(int(arg) if arg else None)
+        else:
+            tk.Tk().withdraw()
+            messagebox.showinfo("ZEHEN", "ZEHEN is already running: look for her pill at the top right of your screen.")
     else:
         sys.exit(__doc__)  # --help or a typo: show usage instead of a traceback

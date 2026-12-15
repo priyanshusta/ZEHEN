@@ -4,6 +4,17 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.3.2] · 2026-12-15
+
+### Changed
+- The installer checks before every step and skips what is already right: Python, each ZEHEN file (compared by its
+  git id with the release) and every library at its pinned version. A re-run takes about 5 s instead of 2.5 minutes,
+  and the window shows a checklist of what was done and what was skipped
+
+### Fixed
+- Only one ZEHEN runs at a time: a second launch says she is already running instead of putting a second pill and
+  buddy on screen
+
 ## [0.3.1] · 2026-12-15
 
 ### Changed

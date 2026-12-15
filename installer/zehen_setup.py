@@ -2,11 +2,13 @@
 
 It finds Python 3.10-3.13 (or installs Python 3.13 just for you), downloads the latest ZEHEN release, installs
 its libraries, adds Start menu and desktop shortcuts with ZEHEN's icon, registers an uninstaller in Windows
-Settings > Apps, and opens ZEHEN. Run it again to repair. ZEHEN updates itself after that.
+Settings > Apps, and opens ZEHEN. Each step checks first and skips what is already right, so running it again
+is quick. ZEHEN updates itself after that.
 
 Build: python -m PyInstaller --onefile --windowed --name ZEHEN-Setup --icon zehen.ico
        --add-data "installer/buddy.png;." --add-data "zehen.ico;." installer/zehen_setup.py
 """
+import hashlib
 import json
 import os
 import re
@@ -28,6 +30,7 @@ HOME = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ZEHEN"
 START_MENU = Path(os.environ.get("APPDATA", Path.home())) / "Microsoft/Windows/Start Menu/Programs"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZEHEN"
 NO_WINDOW = 0x08000000
+STEPS = ("Python", "ZEHEN files", "Libraries", "Shortcuts", "Settings › Apps entry")
 BG, PANEL, TEXT, SUB, CYAN, GREEN, RED = "#03070a", "#08121a", "#cfeff4", "#6f9aa3", "#00e5ff", "#3dff9a", "#ff6b6b"
 
 
@@ -50,13 +53,55 @@ def latest_tag():
 
 
 def python_ok(exe):
-    """True when exe is a Python 3.10-3.13 with tkinter (what ZEHEN's libraries support)."""
+    """Its version ('3.13.7') when exe is a Python 3.10-3.13 with tkinter (what ZEHEN's libraries support), else ''."""
     try:
-        out = subprocess.run([str(exe), "-c", "import sys, tkinter; print(sys.version_info[:2])"],
-                             capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW).stdout
-        return out.strip() in {f"(3, {m})" for m in (10, 11, 12, 13)}
+        out = subprocess.run([str(exe), "-c", "import sys, tkinter; print(*sys.version_info[:3], sep='.')"],
+                             capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW).stdout.strip()
+        return out if out.startswith(("3.10.", "3.11.", "3.12.", "3.13.")) else ""
     except OSError:
-        return False
+        return ""
+
+
+def blob_sha(data):
+    """The id git gives a file's contents: equal ids, identical files."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def release_shas(tag):
+    """{file: git id} for every file in the release, or {} if GitHub won't say (then everything is downloaded)."""
+    try:
+        tree = json.loads(get(f"https://api.github.com/repos/{REPO}/git/trees/{tag}"))["tree"]
+        return {t["path"]: t["sha"] for t in tree if t["type"] == "blob"}
+    except Exception:
+        return {}
+
+
+def stale_files(shas):
+    """The app files that are missing here or differ from the release."""
+    return [f for f in APP_FILES
+            if not (HOME / f).exists() or not shas.get(f) or blob_sha((HOME / f).read_bytes()) != shas[f]]
+
+
+CHECK_LIBS = """import sys, importlib.metadata as m
+for ln in sys.stdin.read().splitlines():
+    name, _, want = ln.split("#")[0].strip().partition("==")
+    if name:
+        try:
+            ok = not want or m.version(name) == want
+        except m.PackageNotFoundError:
+            ok = False
+        ok or print(name)
+"""
+
+
+def missing_libs(py, requirements):
+    """The requirements this Python doesn't have at exactly the pinned version ('?' if it can't tell)."""
+    try:
+        r = subprocess.run([str(py), "-c", CHECK_LIBS], input=requirements, capture_output=True, text=True,
+                           timeout=60, creationflags=NO_WINDOW)
+        return r.stdout.split() if r.returncode == 0 else ["?"]
+    except (OSError, subprocess.TimeoutExpired):
+        return ["?"]
 
 
 def find_python():
@@ -66,7 +111,7 @@ def find_python():
     on_path = shutil.which("python")
     if on_path and "WindowsApps" not in on_path:  # not the stub that only opens the Microsoft Store
         found.append(Path(on_path))
-    return next((p for p in found if p.exists() and python_ok(p)), None)
+    return next(((p, v) for p in found if p.exists() and (v := python_ok(p))), (None, ""))
 
 
 def install_python(note):
@@ -108,33 +153,60 @@ def desktop():
         return Path.home() / "Desktop"
 
 
-def install(note, progress, want_desktop=True):
-    """Everything, in order. note(text) shows a line; progress(0..1) moves the bar."""
+def install(note, progress, want_desktop=True, step=lambda i, state, text: None):
+    """Everything, in order, each step checking first and skipping what is already right.
+    note(text) shows a line; progress(0..1) moves the bar; step(i, state, text) ticks the checklist
+    (state: 'work', 'done' or 'skip')."""
     HOME.mkdir(parents=True, exist_ok=True)
-    progress(0.03)
-    note("Looking for Python…")
-    py = find_python() or install_python(note)
-    progress(0.15)
+    step(0, "work", "looking…")
+    py, ver = find_python()
+    if py:
+        step(0, "skip", f"{ver} already here · skipped")
+    else:
+        py = install_python(note)
+        step(0, "done", f"{PY_VER} installed")
+    progress(0.12)
+
+    step(1, "work", "checking…")
     tag = latest_tag()
-    note(f"Downloading ZEHEN {tag.lstrip('v')}…")
-    stop_running_zehen()
-    files = {f: get(f"https://raw.githubusercontent.com/{REPO}/{tag}/{f}") for f in APP_FILES}
-    for f, data in files.items():
-        (HOME / f).write_bytes(data)
+    stale = stale_files(release_shas(tag))
+    new = {}
+    for i, f in enumerate(stale):
+        note(f"Downloading {f}…")
+        new[f] = get(f"https://raw.githubusercontent.com/{REPO}/{tag}/{f}")
+        progress(0.12 + 0.13 * (i + 1) / len(stale))
     progress(0.25)
-    note("Installing ZEHEN's libraries (a few minutes the first time)…")
-    pip = subprocess.Popen([str(py), "-m", "pip", "install", "--disable-pip-version-check", "-r",
-                            str(HOME / "requirements.txt")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, creationflags=NO_WINDOW)
-    done, total = 0, 1 + sum(1 for ln in files["requirements.txt"].decode().splitlines() if ln.strip() and ln[0] != "#")
-    for line in pip.stdout:
-        if m := re.match(r"(Collecting|Requirement already satisfied:|Downloading|Installing collected packages)\s*(\S*)", line):
-            done += m.group(1) in ("Collecting", "Requirement already satisfied:")
-            progress(0.25 + 0.6 * min(1.0, done / (total * 3)))  # dependencies pull in about three times as many
-            note(f"{m.group(1).rstrip(':')} {m.group(2)}"[:70])
-    if pip.wait():
-        raise RuntimeError("Some libraries didn't install. Check your internet connection and run this setup again.")
+
+    step(2, "work", "checking…")
+    req = new.get("requirements.txt") or (HOME / "requirements.txt").read_bytes()
+    missing = missing_libs(py, req.decode())
+    if new or missing:  # an open ZEHEN holds its files and libraries
+        stop_running_zehen()
+    for f, data in new.items():
+        (HOME / f).write_bytes(data)
+    step(1, "done" if new else "skip", f"{len(new)} of {len(APP_FILES)} updated to {tag}" if new
+         else f"{tag} already here · skipped")
+    if missing:
+        step(2, "work", f"installing {len(missing)}…" if missing != ["?"] else "installing…")
+        note("Installing ZEHEN's libraries (a few minutes the first time)…")
+        pip = subprocess.Popen([str(py), "-m", "pip", "install", "--disable-pip-version-check", "-r",
+                                str(HOME / "requirements.txt")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, creationflags=NO_WINDOW)
+        done, total = 0, max(1, len(missing) if missing != ["?"] else 16)
+        for line in pip.stdout:
+            if m := re.match(r"(Collecting|Requirement already satisfied:|Downloading|Installing collected packages)\s*(\S*)", line):
+                done += m.group(1) in ("Collecting", "Requirement already satisfied:")
+                progress(0.25 + 0.6 * min(1.0, done / (total * 3)))  # dependencies pull in about three times as many
+                note(f"{m.group(1).rstrip(':')} {m.group(2)}"[:70])
+        if pip.wait():
+            raise RuntimeError("Some libraries didn't install. Check your internet connection and run this setup again.")
+        step(2, "done", f"{len(missing)} installed" if missing != ["?"] else "installed")
+    else:
+        count = sum(1 for ln in req.decode().splitlines() if ln.split("#")[0].strip())
+        step(2, "skip", f"all {count} already here · skipped")
     progress(0.88)
+
+    step(3, "work", "adding…")
     note("Adding shortcuts…")
     pyw, icon = Path(py).with_name("pythonw.exe"), HOME / "zehen.ico"
     shortcut(START_MENU / "ZEHEN.lnk", pyw, f'"{HOME / "zehen.py"}"', icon)
@@ -144,6 +216,9 @@ def install(note, progress, want_desktop=True):
             shortcut(desktop() / "ZEHEN.lnk", pyw, f'"{HOME / "zehen.py"}"', icon)
         except subprocess.CalledProcessError:  # e.g. Windows' ransomware protection guards a OneDrive Desktop
             blocked = True
+    step(3, "done", "Start menu" + (" and desktop" if want_desktop and not blocked else
+                                    " (Windows blocked the desktop one)" if blocked else ""))
+    step(4, "work", "adding…")
     me = HOME / "ZEHEN-Setup.exe"
     if getattr(sys, "frozen", False) and Path(sys.executable).resolve() != me.resolve():
         shutil.copy2(sys.executable, me)  # kept for Uninstall and Repair
@@ -155,6 +230,7 @@ def install(note, progress, want_desktop=True):
         winreg.SetValueEx(k, "NoModify", 0, winreg.REG_DWORD, 1)
         winreg.SetValueEx(k, "NoRepair", 0, winreg.REG_DWORD, 1)
     (HOME / "installed.json").write_text(json.dumps({"version": tag, "python": str(py)}))
+    step(4, "done", f"ZEHEN {tag.lstrip('v')}, with an uninstaller")
     progress(1.0)
     return pyw, blocked
 
@@ -200,6 +276,19 @@ class App:
                                text=("Removes ZEHEN, its shortcuts and its entry in Settings > Apps." if uninstalling else
                                      f"Installs to {HOME}\nNo admin needed. Takes a few minutes the first time."))
         self.status.pack(fill="x", pady=(22, 10))
+        self.rows = []
+        if not uninstalling:
+            box = tk.Frame(r, bg=PANEL, padx=14, pady=10)
+            box.pack(fill="x", pady=(0, 12))
+            for name in STEPS:
+                line = tk.Frame(box, bg=PANEL)
+                line.pack(fill="x", pady=2)
+                mark = tk.Label(line, text="•", width=2, bg=PANEL, fg=SUB, font=("Segoe UI", 10, "bold"))
+                mark.pack(side="left")
+                tk.Label(line, text=name, bg=PANEL, fg=TEXT, font=("Segoe UI", 10), width=20, anchor="w").pack(side="left")
+                info = tk.Label(line, text="", bg=PANEL, fg=SUB, font=("Segoe UI", 9), anchor="w")
+                info.pack(side="left", fill="x")
+                self.rows.append((mark, info))
         style = ttk.Style(r)
         style.theme_use("clam")
         style.configure("Z.Horizontal.TProgressbar", troughcolor=PANEL, background=CYAN, bordercolor=PANEL,
@@ -224,6 +313,11 @@ class App:
     def note(self, text, col=TEXT):
         self.root.after(0, lambda: self.status.config(text=text, fg=col))
 
+    def step(self, i, state, text):
+        mark, info = self.rows[i]
+        glyph, col = {"work": ("›", CYAN), "done": ("✓", GREEN), "skip": ("✓", CYAN)}[state]
+        self.root.after(0, lambda: (mark.config(text=glyph, fg=col), info.config(text=text, fg=col if state != "work" else SUB)))
+
     def progress(self, v):
         self.root.after(0, lambda: self.bar.config(value=v))
 
@@ -232,7 +326,7 @@ class App:
 
         def work():
             try:
-                pyw, blocked = install(self.note, self.progress, bool(self.opt.get()))
+                pyw, blocked = install(self.note, self.progress, bool(self.opt.get()), self.step)
             except Exception as e:
                 self.note(f"Install stopped: {e}", RED)
                 self.root.after(0, lambda: self.go.config(state="normal", text="Try again"))

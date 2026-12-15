@@ -3340,6 +3340,9 @@ class HUD:
         self.cw = self.ch = None  # the panel's current (eased) size
         self.bars, self.pill_bottom = [3.0] * 5, 0  # the wave's bar heights; where the pill ends (captions go below)
         self.spoken, self.praise = None, False  # which tutorial step she last spoke
+        self.next_frame = time.perf_counter()
+        if sys.platform == "win32":  # Windows timers tick every 15.6 ms unless asked: 33 ms became 47 ms (21 fps)
+            ctypes.windll.winmm.timeBeginPeriod(1)
 
         root.overrideredirect(True)
         root.geometry(f"{self.W}x{self.H}+0+0")
@@ -3500,7 +3503,17 @@ class HUD:
 
     def quit(self):
         self.t.running = False
+        if sys.platform == "win32":
+            ctypes.windll.winmm.timeEndPeriod(1)
         self.root.destroy()
+
+    def animating(self, now, s):
+        """True while something on screen is moving: the buddy flying or coming home, a ripple, the voice wave or
+        mouth, a download bar. Then the HUD draws at 60 fps; otherwise 30 is plenty and saves battery."""
+        a = AGENT
+        return ((a["x"] is not None and now - a["seen"] < ACTIVE_S + HOME_S)
+                or self.voice_mode(now) in ("listening", "speaking", "working")
+                or self.cw is None or abs(self.cw - self.px(300 if (self.tut is not None or self.open) else 236)) > 1)
 
     # --- frame loop ---
     def tick(self):
@@ -3530,7 +3543,10 @@ class HUD:
             self.narrate(now)
         self.draw_overlay(s, now)
         self.draw_panel(s, now)
-        self.root.after(33, self.tick)  # ~30 fps, matches the camera
+        # frames on a fixed clock, so a slow one doesn't push every later one back: 60 fps while things move
+        step = 1 / 60 if self.animating(now, s) else 1 / 30
+        self.next_frame = max(self.next_frame + step, time.perf_counter())
+        self.root.after(max(1, int((self.next_frame - time.perf_counter()) * 1000)), self.tick)
 
     def draw_overlay(self, s, now):
         c, W, H, px = self.c, self.W, self.H, self.px

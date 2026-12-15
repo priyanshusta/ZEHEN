@@ -1248,18 +1248,19 @@ def quick_command(text, apps):
             near = difflib.get_close_matches(t, QUICK_PHRASES, 1, 0.86)
             got = _quick_one(near[0], near[0], apps) if near and near[0] != t else None
         return got
-    if got := one(text):
-        return got
+    got = one(text)
+    if got and got[1] and next(iter(got[1][0])) in ("type", "search_web"):
+        return got  # "type cats and dogs", "search for salt and pepper": the "and" belongs to what you said
     parts = [p for p in re.split(r"\s*,\s*|\s+and then\s+|\s+then\s+|\s+and\s+", text.strip(" .")) if p.strip()]
     steps = [one(p) for p in parts] if len(parts) > 1 else []
-    if steps and all(steps):
-        acts = []
-        for i, (_, a) in enumerate(steps):
-            acts += a
-            if i < len(steps) - 1 and any(k in ("open_url", "open_app", "search_web") for x in a for k in x):
-                acts.append({"wait": "3.5"})  # let the page or app appear before the next step
-        return steps[0][0] + ", then " + steps[-1][0].lower(), acts
-    return None
+    if not (steps and all(steps)):
+        return got
+    acts = []  # every part is a command of its own: do them in order
+    for i, (_, a) in enumerate(steps):
+        acts += a
+        if i < len(steps) - 1 and any(k in ("open_url", "open_app", "search_web") for x in a for k in x):
+            acts.append({"wait": "3.5"})  # let the page or app appear before the next step
+    return steps[0][0] + ", then " + steps[-1][0].lower(), acts
 
 
 def _chat_local(messages, note):
@@ -3673,9 +3674,16 @@ class HUD:
             c.create_polygon(body, fill="", outline="#c9fbff", width=max(1, px(1)))
             # the face: it looks where it is heading, squints happily when it clicks, blushes a little, listens with
             # wide eyes, closes them when paused, and moves its mouth while it speaks
-            gx, gy = (a["x"] - a["fx"], a["y"] - a["fy"]) if busy and now - a["t0"] < a["dur"] else (x - cx, y - cy)
+            if busy:  # out working: it looks where it is going, then at what it is clicking
+                gx, gy = (a["x"] - a["fx"], a["y"] - a["fy"]) if now - a["t0"] < a["dur"] else (x - cx, y - cy)
+            else:  # at home: it watches your mouse, like it's keeping you company
+                mx, my = getattr(self, "mouse", (x, y))
+                gx, gy = mx - cx, my - cy
             g = math.hypot(gx, gy) or 1
-            lx, ly = gx / g * R * 0.09, gy / g * R * 0.09
+            near = min(1.0, g / (R * 6))  # a mouse right next to it gets a smaller glance than one across the screen
+            want = (gx / g * R * 0.11 * near, gy / g * R * 0.11 * near)
+            self.gaze = tuple(o + (w_ - o) * 0.35 for o, w_ in zip(getattr(self, "gaze", want), want))  # eased
+            lx, ly = self.gaze
             happy = busy and a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.45
             wide = 1.18 if mode == "listening" else 1.0
             for ex in (-0.34, 0.30):
@@ -3849,6 +3857,7 @@ class HUD:
         """Hands-free open and close: point at the pill for a moment and it opens; leave the open panel
         alone for a few seconds and it folds back. (Glass pixels aren't clickable, so a real click can't open it.)"""
         cx, cy = pyautogui.position()
+        self.mouse = (cx, cy)  # the buddy's eyes follow it
         over = x0 <= cx <= x0 + w and y0 <= cy <= y0 + h
         if self.tut is not None or self.t.state.mode:
             self.over_since = self.left_at = None
@@ -4232,7 +4241,9 @@ def selftest():
     assert _voice_timer.cancel() == "Timer cancelled."
     assert isinstance(qc("network status")[0], str)
     assert isinstance(qc("open latest download")[0], str)
-    assert qc("type cats and dogs")[1] == [{"type": "cats and dogs"}]  # "and" inside a request stays inside
+    assert qc("type cats and dogs")[1] == [{"type": "cats and dogs"}]
+    assert qc("open youtube and click on the first video")[1] == [{"open_url": "https://www.youtube.com"},
+                                                                {"wait": "3.5"}, {"play": "first"}]  # not a search  # "and" inside a request stays inside
     assert qc("Type Hello World.")[1] == [{"type": "Hello World"}]
     assert qc("write a note saying buy milk in notepad") is None  # too much for a shortcut: the AI plans it
     assert "NOTFOUND" in qc("open jupyter notebook")[1][0]["powershell"] and qc("jupiter notebook")[1] and qc("install jupyter")[1]

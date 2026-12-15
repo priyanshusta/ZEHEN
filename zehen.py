@@ -11,6 +11,7 @@ Voice:    say "Zehen, open Spotify". Free cloud key (faster): panel > Get key > 
 """
 import ast
 import collections
+import csv
 import ctypes
 import difflib
 import io
@@ -300,11 +301,13 @@ if sys.platform == "win32":
                        ("PostMessageW", [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]),
                        ("OpenClipboard", [wintypes.HWND]), ("CloseClipboard", []),
                        ("EmptyClipboard", []),
-                       ("GetClipboardData", [wintypes.UINT])):
+                       ("GetClipboardData", [wintypes.UINT]),
+                       ("SetClipboardData", [wintypes.UINT, wintypes.HANDLE])):
         getattr(u32, name).argtypes = args
     u32.GetWindow.restype = u32.GetForegroundWindow.restype = wintypes.HWND
-    u32.GetClipboardData.restype = wintypes.HANDLE
+    u32.GetClipboardData.restype = u32.SetClipboardData.restype = wintypes.HANDLE
     u32.EmptyClipboard.restype = wintypes.BOOL
+    k32.GlobalAlloc.argtypes, k32.GlobalAlloc.restype = [wintypes.UINT, ctypes.c_size_t], wintypes.HGLOBAL
     k32.GlobalLock.argtypes, k32.GlobalLock.restype = [wintypes.HGLOBAL], ctypes.c_void_p
     k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
     dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
@@ -780,7 +783,13 @@ ACTION is an object with exactly one key:
 {"powershell": "<command>"}  runs hidden as the user and returns its output: use it for anything else on Windows
 (files, folders, settings, processes, network, installs).
 {"wait": "<seconds, max 5>"}  {"ui_list": ""} returns the names of what you can click in the window in front
-{"click": "<name from ui_list>"} clicks it.  {"scroll": "down 6"|"up 6"|"top"|"bottom"}  {"zoom": "in"|"out"}
+{"ui_map": ""} maps clickable & input controls as numbered [id] items (and annotated boxes when vision works): use for icon buttons, duplicate names, or forms.
+{"click": "<name from ui_list>"} clicks it.  {"click_id": "<id from ui_map>"} clicks that numbered element.
+{"fill_id": "<id>: <text>"} focuses and types into that numbered field.
+{"fill_form": "<id_or_label>=<value> | ..."} fills multiple fields/checkboxes at once (never auto-submit payments/logins: ask first).
+{"extract": "<what to pull and optional csv/json/clipboard>"} pulls structured data/tables from the active screen and copies/saves it.
+{"workflow": "run:<name>|save:<name>|list|delete:<name>"} replays or manages saved multi-step routines.
+{"scroll": "down 6"|"up 6"|"top"|"bottom"}  {"zoom": "in"|"out"}
 {"mouse": "click"|"double"|"right"} clicks wherever the pointer is now (the user points with their hand).
 {"move": "<words on screen>"} moves the mouse there without clicking.
 {"click_text": "<words you can see on screen>"} clicks those words wherever they are, even in pictures or apps with no
@@ -788,8 +797,8 @@ accessible names.  {"read_screen": ""} returns the visible text of the window in
 You may be given the user's screen: the front window, any selected text, the visible text, and sometimes a picture.
 Use it to answer "what is this", "summarise this", "explain this error", "reply to this". To rewrite, fix or translate
 selected text, put the new text in a type action: typing replaces the selection.
-To work inside an app: open_app, wait, ui_list, click, type, press enter.
-Set "done": false when you must read an output (powershell, ui_list) before the next step. At most 5 actions per step.
+To work inside an app: open_app, wait, ui_map (or ui_list), click_id/fill_id/fill_form, press enter.
+Set "done": false when you must read an output (powershell, ui_list, ui_map) before the next step. At most 5 actions per step.
 Chat, questions, advice, jokes and facts: answer in "say" and leave "do" empty. Act, don't ask permission."""
 PLEASANT = {"thank you", "thanks", "thank you so much", "thanks a lot", "ok", "okay", "cool", "nice", "great", "good", "awesome",
             "perfect", "bye", "goodbye", "that's all", "no thanks", "fine", "alright", "got it", "hmm", "yes", "no",
@@ -824,12 +833,14 @@ def audit_action_safety(kind, v):
 
 
 ACTIONS = {"open_app", "focus_window", "open_url", "search_web", "type", "press", "window", "volume", "media",
-           "powershell", "wait", "ui_list", "click", "scroll", "mouse", "zoom", "open_folder", "tab", "switch", "play",
+           "powershell", "wait", "ui_list", "ui_map", "click", "click_id", "fill_id", "fill_form", "extract",
+           "workflow", "scroll", "mouse", "zoom", "open_folder", "tab", "switch", "play",
            "focus_input", "dictate", "system_info", "clipboard", "empty_recycle_bin", "timer", "network", "open_download",
            "click_text", "read_screen", "move"}
 FOLDERS = {"desktop": "shell:Desktop", "downloads": "shell:Downloads", "documents": "shell:Personal",
            "pictures": "shell:My Pictures", "music": "shell:My Music", "videos": "shell:My Video"}
-MAX_STEPS = 6
+WORKFLOWS_FILE = DATA / "workflows.json"
+MAX_STEPS = 8
 _local, _local_lock, _tts, _local_used = None, threading.Lock(), None, 0.0
 _stt_lock, _tts_lock = threading.Lock(), threading.Lock()
 
@@ -1736,6 +1747,200 @@ def ui_click(name):
     return f"clicked {k}: {n[:50]}"
 
 
+_SOM_MAP, _SOM_RECT = {}, (0, 0, 0, 0)
+_SOM_UNLABELED = {"ButtonControl", "EditControl", "ComboBoxControl", "CheckBoxControl", "HyperlinkControl"}
+
+
+def ui_elements(limit=60, top=None):
+    """Walk visible interactive controls (including unlabeled icon buttons), assign Set-of-Marks IDs 1..N,
+    and cache them in _SOM_MAP. Returns (elems, win_rect) where each elem is dict(id, kind, name, rect, cx, cy)."""
+    import uiautomation as auto
+    global _SOM_MAP, _SOM_RECT
+    rect = front_window_rect()
+    raw, seen_pts, t0 = [], [], time.monotonic()
+    try:
+        with auto.UIAutomationInitializerInThread():
+            root_c = _uia_top(auto, top)
+            for c, _ in auto.WalkControl(root_c, maxDepth=45) if root_c else []:
+                if time.monotonic() - t0 > 4 or len(raw) >= limit * 2:
+                    break
+                try:
+                    ct = c.ControlTypeName
+                    if ct not in UI_KINDS or c.IsOffscreen:
+                        continue
+                    name = (c.Name or "").strip().replace("\n", " ")
+                    if not name:
+                        if ct not in _SOM_UNLABELED:
+                            continue
+                        name = "(icon)"
+                    r = c.BoundingRectangle
+                    w, h = r.right - r.left, r.bottom - r.top
+                    if w < 8 or h < 8 or r.right <= rect[0] or r.left >= rect[2] or r.bottom <= rect[1] or r.top >= rect[3]:
+                        continue
+                    cx, cy = (r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0
+                    if any(abs(cx - px) < 10 and abs(cy - py) < 10 for px, py in seen_pts):
+                        continue
+                    seen_pts.append((cx, cy))
+                    raw.append((r.top // 24, r.left, UI_KINDS[ct], name[:50], (r.left, r.top, r.right, r.bottom), cx, cy))
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    raw.sort(key=lambda e: (e[0], e[1]))
+    elems = []
+    new_map = {}
+    for idx, (_, _, kind, name, rbox, cx, cy) in enumerate(raw[:limit], 1):
+        el = {"id": idx, "kind": kind, "name": name, "rect": rbox, "cx": cx, "cy": cy}
+        elems.append(el)
+        new_map[idx] = el
+    _SOM_MAP, _SOM_RECT = new_map, rect
+    return elems, rect
+
+
+def render_som_image(img, rect, elems):
+    """Draw Set-of-Marks bounding boxes and numbered [id] badges onto a copy of img."""
+    from PIL import ImageDraw
+    out = img.copy().convert("RGB")
+    d = ImageDraw.Draw(out)
+    rx, ry = rect[0], rect[1]
+    for el in elems:
+        x0, y0, x1, y1 = el["rect"]
+        bx0, by0, bx1, by1 = max(0, x0 - rx), max(0, y0 - ry), min(out.width - 1, x1 - rx), min(out.height - 1, y1 - ry)
+        if bx1 <= bx0 or by1 <= by0:
+            continue
+        d.rectangle([bx0, by0, bx1, by1], outline="#00e5ff", width=2)
+        tag = f"[{el['id']}]"
+        tx, ty = bx0, max(0, by0 - 13)
+        d.rectangle([tx, ty, min(out.width - 1, tx + len(tag) * 7 + 4), ty + 13], fill="#08121a", outline="#00e5ff")
+        d.text((tx + 2, ty + 1), tag, fill="#3dff9a")
+    return out
+
+
+def format_som_list(elems, rect):
+    """Format Set-of-Marks elements as compact [id] kind 'name' @(x%, y%) lines for text or vision models."""
+    rw, rh = max(1, rect[2] - rect[0]), max(1, rect[3] - rect[1])
+    lines = []
+    for el in elems:
+        xp = min(100, max(0, int(round((el["cx"] - rect[0]) * 100 / rw))))
+        yp = min(100, max(0, int(round((el["cy"] - rect[1]) * 100 / rh))))
+        lines.append(f"[{el['id']}] {el['kind']} \"{el['name']}\" @({xp}%, {yp}%)")
+    return "\n".join(lines) or "(no interactive elements found)"
+
+
+def ui_map(include_image=False):
+    """Scan the active window for numbered Set-of-Marks controls. Returns (text_list, annotated_PIL_image_or_None)."""
+    img, rect = screen_shot()
+    elems, _ = ui_elements()
+    if not elems:
+        _SOM_RECT_LOCAL = rect
+        return "(no interactive elements found)", None
+    return format_som_list(elems, rect), (render_som_image(img, rect, elems) if include_image else None)
+
+
+def ui_click_id(id_str):
+    """Click a numbered element from the last ui_map scan."""
+    m = re.search(r"\d+", str(id_str or ""))
+    idx = int(m.group(0)) if m else -1
+    el = _SOM_MAP.get(idx)
+    if not el:
+        return f"invalid id '{id_str}': use ui_map"
+    agent_point(el["cx"], el["cy"], f"Clicking [{idx}] {el['name'][:24]}")
+    pyautogui.click(el["cx"], el["cy"])
+    return f"clicked [#{idx}] {el['kind']}: {el['name']}"
+
+
+def ui_fill_id(spec, type_fn=type_text):
+    """Click and type into a numbered field ('<id>: <text>' or '<id>=<text>')."""
+    m = re.match(r"^\s*#?(\d+)\s*[:=]\s*(.+)$", str(spec or ""), flags=re.S)
+    if not m:
+        return "invalid fill_id format: use '<id>: <text>'"
+    idx, val = int(m.group(1)), m.group(2).strip()
+    el = _SOM_MAP.get(idx)
+    if not el:
+        return f"invalid id '{idx}': use ui_map"
+    agent_point(el["cx"], el["cy"], f"Filling [{idx}]", icon="type")
+    pyautogui.click(el["cx"], el["cy"])
+    time.sleep(0.05)
+    pyautogui.hotkey("ctrl", "a")
+    type_fn(val)
+    return f"filled [#{idx}] {el['kind']}: {el['name']}"
+
+
+def parse_form_pairs(spec):
+    """Parse '<id_or_label>=<value> | ...' (or newline-separated) into [(target, value), ...]."""
+    out = []
+    for part in re.split(r"\s*\|\s*|\n+", str(spec or "").strip()):
+        part = part.strip()
+        if not part:
+            continue
+        sep = "=" if "=" in part else (":" if ":" in part else None)
+        if not sep:
+            continue
+        k, v = part.split(sep, 1)
+        if k.strip():
+            out.append((k.strip(), v.strip()))
+    return out
+
+
+def ui_fill_form(spec, type_fn=type_text):
+    """Fill multiple fields or checkboxes on screen in one pass from '<id_or_label>=<value> | ...'."""
+    pairs = parse_form_pairs(spec)
+    if not pairs:
+        return "invalid fill_form format: use '<field>=<value> | <field>=<value>'"
+    if not _SOM_MAP:
+        ui_elements()
+    elems = list(_SOM_MAP.values())
+    if not elems:
+        return "no form fields found on screen"
+    names = [el["name"] for el in elems]
+    filled, missed = [], []
+    for target, val in pairs:
+        el = _SOM_MAP.get(int(target)) if target.isdigit() else None
+        if el is None:
+            idx = best_match(target, names, need=0.55)
+            el = elems[idx] if idx is not None else None
+        if el is None:
+            missed.append(target)
+            continue
+        if el["kind"] in ("checkbox", "option"):
+            if val.lower() in {"true", "yes", "on", "1", "check", "checked"}:
+                agent_point(el["cx"], el["cy"], f"Checking {el['name'][:24]}")
+                pyautogui.click(el["cx"], el["cy"])
+                filled.append(el["name"][:24])
+            continue
+        agent_point(el["cx"], el["cy"], f"Filling {el['name'][:24]}", icon="type")
+        pyautogui.click(el["cx"], el["cy"])
+        time.sleep(0.05)
+        pyautogui.hotkey("ctrl", "a")
+        type_fn(val)
+        time.sleep(0.08)
+        filled.append(el["name"][:24])
+    if not filled:
+        return "no matching form fields found (" + ", ".join(missed) + ")"
+    return "filled " + ", ".join(filled) + (f" (missed: {', '.join(missed)})" if missed else "")
+
+
+def screen_fingerprint():
+    """Lightweight snapshot (hwnd, title, focus_name, focus_kind) used to verify whether an action changed state."""
+    hwnd, title, fname, fkind = 0, "", "", ""
+    if sys.platform == "win32":
+        try:
+            hwnd = int(u32.GetForegroundWindow() or 0)
+            title = window_text(hwnd)[:60] if hwnd else ""
+        except Exception:
+            pass
+    try:
+        import uiautomation as auto
+        with auto.UIAutomationInitializerInThread():
+            c = auto.GetFocusedControl()
+            if c:
+                fname = (c.Name or "").strip()[:40]
+                fkind = c.ControlTypeName or ""
+    except Exception:
+        pass
+    return (hwnd, title, fname, fkind)
+
+
 # --- ZEHEN's own cursor: you see where it is going before it acts ---
 
 def bezier(x1, y1, x2, y2):
@@ -1835,7 +2040,8 @@ def agent_at(control, label, icon="click"):
 _hud_boxes = []  # where ZEHEN's own pill, panel and captions are: blanked out so it never reads itself
 SCREEN_ASK = re.compile(r"\b(?:screen|this|that|these|those|here|selected|selection|highlighted|page|window|article|"
                         r"email|mail|message|chat|error|code|document|pdf|says?|read|summari[sz]e|explain|translate|"
-                        r"rewrite|reply|respond|answer|look|see|showing|what am i)\b")
+                        r"rewrite|reply|respond|answer|look|see|showing|what am i|extract|scrape|pull|table|csv|excel|"
+                        r"spreadsheet|prices?|invoice|emails?|links?|form|fill|button|icon)\b")
 READ_ALOUD = {"read this", "read it", "read that", "read this out", "read it out", "read that out", "read the screen",
               "read my screen", "read it to me", "read this to me", "read the selection", "read selected text"}
 
@@ -1993,6 +2199,113 @@ def _text_only(messages):
     """The same conversation without pictures, for a brain that can't see."""
     return [{**m, "content": " ".join(p.get("text", "") for p in m["content"] if p.get("type") == "text")}
             if isinstance(m["content"], list) else m for m in messages]
+
+
+def parse_extract_result(raw):
+    """Parse structured extraction JSON from an LLM reply into {summary, rows, fields}."""
+    txt = re.sub(r"<think>.*?(?:</think>|$)", "", str(raw or ""), flags=re.S).strip()
+    txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.I | re.S).strip()
+    if "{" in txt and "}" in txt:
+        try:
+            obj = json.loads(txt[txt.index("{"):txt.rindex("}") + 1])
+            if isinstance(obj, dict):
+                rows = [r for r in obj.get("rows", []) if isinstance(r, dict)] if isinstance(obj.get("rows"), list) else []
+                fields = obj.get("fields", {}) if isinstance(obj.get("fields"), dict) else {}
+                summary = str(obj.get("summary", "")).strip()
+                return {"summary": summary, "rows": rows, "fields": fields}
+        except (ValueError, TypeError):
+            pass
+    return {"summary": txt[:200], "rows": [], "fields": {}}
+
+
+def format_extract_output(data, fmt="tsv"):
+    """Format parsed extraction {rows, fields} as clean TSV, CSV, JSON, or key-value text."""
+    rows = data.get("rows") or []
+    fields = data.get("fields") or {}
+    if fmt == "json":
+        return json.dumps({"fields": fields, "rows": rows}, indent=2, ensure_ascii=False)
+    if rows:
+        cols = []
+        for r in rows:
+            for k in r.keys():
+                if k not in cols:
+                    cols.append(k)
+        buf = io.StringIO()
+        w = csv.writer(buf, delimiter="\t" if fmt == "tsv" else ",", lineterminator="\n")
+        w.writerow(cols)
+        for r in rows:
+            w.writerow([r.get(c, "") for c in cols])
+        return buf.getvalue().strip()
+    if fields:
+        return "\n".join(f"{k}: {v}" for k, v in fields.items())
+    return data.get("summary", "")
+
+
+def extract_screen_data(cfg, instruction, note=lambda s, frac=None: None):
+    """Extract structured rows/fields from the active window (UIA + OCR + optional screenshot), copy to clipboard,
+    and save CSV/JSON on Desktop if requested."""
+    front = active_window_title()
+    sel = selected_text()
+    img, _ = screen_shot()
+    try:
+        ocr_txt = "\n".join(t for t, _, _ in ocr(img))[:4500]
+    except Exception:
+        ocr_txt = ""
+    uia_txt = "\n".join(f"{k}: {n}" for k, n, _ in ui_controls(80))[:2000]
+    prompt = (
+        f"Extract the requested structured data from this screen.\n"
+        f"Instruction: {instruction}\nWindow: {front}\n"
+        + (f"Selected text:\n{sel[:1500]}\n" if sel else "")
+        + (f"Visible OCR text:\n{ocr_txt}\n" if ocr_txt else "")
+        + (f"UI controls:\n{uia_txt}\n" if uia_txt else "")
+        + 'Reply ONLY with JSON: {"summary": "<short spoken summary>", "fields": {...}, "rows": [{...}, ...]}'
+    )
+    img_url = jpeg_data_url(img) if vision_ok(cfg) else None
+    msgs = [
+        {"role": "system", "content": "You are a precise data extraction engine. Output valid JSON only, no markdown."},
+        {"role": "user", "content": [{"type": "text", "text": prompt},
+                                     {"type": "image_url", "image_url": {"url": img_url}}] if img_url else prompt},
+    ]
+    raw = chat(cfg, msgs, note)
+    data = parse_extract_result(raw)
+    low = (instruction or "").lower()
+    want_json = "json" in low
+    want_file = any(w in low for w in ("csv", "excel", "spreadsheet", "json", "save", "file", "export"))
+    clip_fmt = "json" if want_json else "tsv"
+    clip_text = format_extract_output(data, clip_fmt)
+    if clip_text:
+        set_clipboard_text(clip_text)
+    saved_msg = ""
+    if want_file and clip_text:
+        ext = "json" if want_json else "csv"
+        file_text = clip_text if want_json else format_extract_output(data, "csv")
+        desk = Path.home() / "Desktop"
+        desk.mkdir(exist_ok=True)
+        out_path = desk / f"zehen_extract_{time.strftime('%Y%m%d_%H%M%S')}.{ext}"
+        out_path.write_text(file_text, encoding="utf-8")
+        saved_msg = f" Saved {out_path.name} on Desktop."
+    count = len(data["rows"])
+    if count:
+        return (data["summary"] or f"Extracted {count} items and copied them to your clipboard.") + saved_msg
+    if data["fields"]:
+        return (data["summary"] or "Extracted the fields and copied them to your clipboard.") + saved_msg
+    return data["summary"] or "I couldn't find structured data to extract here."
+
+
+def load_workflows(path=WORKFLOWS_FILE):
+    """Load saved multi-step voice workflows from disk."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_workflows(wfs, path=WORKFLOWS_FILE):
+    """Persist saved multi-step voice workflows to disk."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(wfs, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 ORDINALS = {"first": 1, "1st": 1, "top": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
@@ -2966,6 +3279,33 @@ def clipboard_text():
                           timeout=10, creationflags=0x08000000).stdout.strip()
 
 
+def set_clipboard_text(text):
+    """Copy Unicode text to the Windows clipboard via native Win32 APIs (fallback: clip.exe)."""
+    s = str(text or "")
+    if sys.platform == "win32":
+        raw = (s + "\0").encode("utf-16-le")
+        if u32.OpenClipboard(None):
+            try:
+                u32.EmptyClipboard()
+                h = k32.GlobalAlloc(0x0002, len(raw))  # GMEM_MOVEABLE
+                if h:
+                    ptr = k32.GlobalLock(h)
+                    if ptr:
+                        try:
+                            ctypes.memmove(ptr, raw, len(raw))
+                        finally:
+                            k32.GlobalUnlock(h)
+                        if u32.SetClipboardData(13, h):
+                            return True
+            finally:
+                u32.CloseClipboard()
+    try:
+        subprocess.run(["clip"], input=s, text=True, encoding="utf-8", creationflags=0x08000000, timeout=5)
+        return True
+    except Exception:
+        return False
+
+
 def ctrl_scroll(notches):
     pyautogui.keyDown("ctrl")
     try:
@@ -3130,6 +3470,7 @@ class Tracker:
         if start:
             threading.Thread(target=memory_keeper, daemon=True).start()
         self.memory, self.camera_on = [], cfg.get("camera_on", True)  # memory: the last few things you asked
+        self.last_acts, self._som_img = [], None
         self.chatty = False  # the last request was a conversation (no actions): she keeps listening for your reply
         self.dict_until, self.last_typed = 0.0, ""  # dictation: what you say is typed, until you say stop
         self.voice = (Voice(cfg, self._agent, lambda: self.paused, self._say, lambda: self.chatty, self._hints,
@@ -3542,6 +3883,28 @@ class Tracker:
                                     r"\bdownload (?:everything|what you need)\b", fold(text)):
             self.setup.start()
             return "Checking what I need. I'll only fetch what's missing."
+        if t in ("list workflows", "list routines", "my workflows", "my routines", "show workflows"):
+            wfs = load_workflows()
+            return "Saved workflows: " + ", ".join(w["name"] for w in wfs.values()) + "." if wfs else "No workflows saved yet."
+        if m_wf := re.fullmatch(r"(?:save (?:that|this|last)?\s*(?:as )?(?:workflow|routine)?\s*|save (?:workflow|routine) )(.+)", t):
+            name = m_wf.group(1).strip()
+            if not self.last_acts:
+                return "Do a task first, then tell me to save it."
+            wfs = load_workflows()
+            wfs[fold(name)] = {"name": name, "steps": self.last_acts[:10]}
+            save_workflows(wfs)
+            return f"Saved workflow {name}."
+        if m_wf := re.fullmatch(r"(?:delete|remove) (?:the )?(?:workflow|routine) (.+)", t):
+            name = m_wf.group(1).strip()
+            wfs = load_workflows()
+            if fold(name) in wfs:
+                del wfs[fold(name)]
+                save_workflows(wfs)
+                return f"Deleted workflow {name}."
+            return f"No workflow named {name}."
+        if m_wf := re.fullmatch(r"(?:run|start|execute) (?:the )?(?:(?:workflow|routine) (.+)|(.+?) (?:workflow|routine))", t):
+            name = (m_wf.group(1) or m_wf.group(2) or "").strip()
+            return self._run_workflow(name)
         if t in READ_ALOUD:  # no AI needed: read the selection, else the window's text
             try:
                 words = selected_text() or screen_text(1200)
@@ -3565,6 +3928,7 @@ class Tracker:
             return quick[0]
         if quick:  # no model, no wait: scroll, click, go back... happen at once and quietly
             self._say(quick[0])
+            self.last_acts = list(quick[1])
             out = [o for o in (self._do(*next(iter(a.items()))) for a in quick[1]) if o]
             self.memory = (self.memory + [f"{text} => {quick[0]}"])[-5:]
             if warn := next((o for o in out if o.startswith(("Warning:", "Action blocked:"))), ""):
@@ -3597,34 +3961,62 @@ class Tracker:
                 {"role": "user", "content": [{"type": "text", "text": ask},
                                              {"type": "image_url", "image_url": {"url": image}}] if image else ask}]
         self._say("")
-        say, acts, failed, worked = "", [], [], []
+        say, acts, failed, worked, executed, recoveries = "", [], [], [], [], 0
         self.chatty = False
+        self._som_img = None
         try:
-            for _ in range(MAX_STEPS):
+            for step_i in range(MAX_STEPS):
                 reply = chat(self.cfg, msgs, self._say)
                 say, acts, done = parse_plan(reply)
                 if (meant := re.search(r'"think"\s*:\s*"([^"]{3,90})"', reply)) and acts:
                     self._say(meant[1][:1].upper() + meant[1][1:])  # the pill shows what it understood while it works
-                out = []
+                before = screen_fingerprint() if acts else None
+                out, step_ui_miss = [], False
                 for a in acts:
+                    executed.append(a)
                     kind, v = next(iter(a.items()))
                     self._say(self._describe(kind, v))  # shows in the pill while it works: what she is doing right now
                     if (o := self._do(kind, v)):
                         out.append(o)
                         if o.startswith(("Warning:", "Action blocked:")):
                             return o
-                        if o.startswith("no "):
+                        if o.startswith(("no ", "invalid id")):
                             failed.append(o)
-                        elif o.startswith(("opened", "switched", "playing", "clicked")):
+                            if o.startswith(("no '", "invalid id")):
+                                step_ui_miss = True
+                        elif o.startswith(("opened", "switched", "playing", "clicked", "filled", "extracted")):
                             worked.append(o)
+                ui_act = any(k in ("click", "click_id", "click_text", "fill_id", "fill_form", "ui_map", "ui_list",
+                                   "open_app", "switch", "tab", "focus_window", "press") for a in acts for k in a)
+                if ui_act:
+                    time.sleep(0.12)
+                after = screen_fingerprint() if ui_act else None
+                if done and step_ui_miss and recoveries < 1 and step_i < MAX_STEPS - 1:
+                    recoveries += 1
+                    failed.clear()
+                    done = False
+                    out.append("Hint: element missed. Call ui_map or click_text to locate it accurately.")
                 if done or not out or self.paused:
                     break
+                state_note = ""
+                if before is not None and after is not None:
+                    state_note = f"\nScreen state: window='{after[1]}', focus='{after[2]}' ({'changed' if after != before else 'unchanged'})"
+                next_txt = "Output:\n" + "\n".join(out) + state_note
+                if self._som_img is not None and vision_ok(self.cfg):
+                    som_url = jpeg_data_url(self._som_img)
+                    self._som_img = None
+                    next_content = [{"type": "text", "text": next_txt}, {"type": "image_url", "image_url": {"url": som_url}}]
+                else:
+                    self._som_img = None
+                    next_content = next_txt
                 msgs += [{"role": "assistant", "content": reply},
-                         {"role": "user", "content": "Output:\n" + "\n".join(out)}]
+                         {"role": "user", "content": next_content}]
         except RuntimeError as e:
             say = str(e)
         except Exception as e:
             say = f"{type(e).__name__}: {e}"
+        if executed and not any("workflow" in a for a in executed):
+            self.last_acts = executed[:10]
         say = " ".join(re.split(r"(?<=[.!?]) ", say)[:2])  # two sentences at most: she talks to be useful, not to talk
         say = re.sub(r"\s+", " ", re.sub(r"[^\w\s.,!?'\-:;()%/&+@#$]", "", say)).strip()  # no emoji or markdown to read aloud
         if failed:  # it didn't work: say so, whatever the model claimed
@@ -3672,6 +4064,9 @@ class Tracker:
                      "play": ("Finding the video", "Playing it"), "tab": ("Switching tabs", "Switched tabs"),
                      "switch": ("Switching to {}", "Switched to {}"), "scroll": ("Scrolling", "Scrolled"),
                      "open_folder": ("Opening {}", "Opened {}"), "ui_list": ("Looking at the screen", "Looked"),
+                     "ui_map": ("Mapping controls", "Mapped controls"), "click_id": ("Clicking #{}", "Clicked #{}"),
+                     "fill_id": ("Filling field", "Filled field"), "fill_form": ("Filling form", "Filled form"),
+                     "extract": ("Extracting data", "Extracted data"), "workflow": ("Running workflow", "Ran workflow"),
                      "wait": ("Waiting", "Waited"), "volume": ("Volume {}", "Volume {}"), "window": ("Window {}", "Window {}"),
                      "media": ("Media", "Media"), "mouse": ("Clicking", "Clicked"), "zoom": ("Zooming", "Zoomed"),
                      "focus_input": ("Finding the text box", "Ready to type"), "dictate": ("Ready to type", "Ready to type"),
@@ -3785,6 +4180,39 @@ class Tracker:
             time.sleep(min(float(m[0]) if m else 1.0, 5.0))
         elif kind == "ui_list":
             return ui_list()
+        elif kind == "ui_map":
+            txt, som_img = ui_map(include_image=vision_ok(self.cfg))
+            self._som_img = som_img
+            return txt
+        elif kind == "click_id":
+            return ui_click_id(v)
+        elif kind == "fill_id":
+            return ui_fill_id(v, self._type)
+        elif kind == "fill_form":
+            return ui_fill_form(v, self._type)
+        elif kind == "extract":
+            return extract_screen_data(self.cfg, v, self._say)
+        elif kind == "workflow":
+            act, _, arg = v.partition(":")
+            act, arg = act.strip().lower(), arg.strip()
+            if act == "list":
+                wfs = load_workflows()
+                return "Saved workflows: " + ", ".join(w["name"] for w in wfs.values()) if wfs else "no workflows saved"
+            if act == "save" and arg:
+                if not self.last_acts:
+                    return "no recent actions to save"
+                wfs = load_workflows()
+                wfs[fold(arg)] = {"name": arg, "steps": self.last_acts[:10]}
+                save_workflows(wfs)
+                return f"saved workflow {arg}"
+            if act == "delete" and arg:
+                wfs = load_workflows()
+                if fold(arg) in wfs:
+                    del wfs[fold(arg)]
+                    save_workflows(wfs)
+                    return f"deleted workflow {arg}"
+                return f"no workflow named {arg}"
+            return self._run_workflow(arg or v)
         elif kind == "click":
             out = ui_click(v)
             if out.startswith("no '"):  # no accessible name for it: find the words on screen instead
@@ -3834,6 +4262,34 @@ class Tracker:
             return system_network()
         elif kind == "open_download":
             return open_latest_download()
+
+    def _run_workflow(self, name):
+        """Replay a saved workflow step-by-step with safety checks and 1-retry recovery on UI lookup misses."""
+        wfs = load_workflows()
+        if not wfs:
+            return "No workflows saved yet."
+        key = fold(name)
+        wf = wfs.get(key)
+        if wf is None:
+            idx = best_match(name, [w["name"] for w in wfs.values()], need=0.55)
+            wf = list(wfs.values())[idx] if idx is not None else None
+        if wf is None:
+            return f"I couldn't find a workflow named {name}."
+        self._say(f"Running {wf['name']}…")
+        for step in wf.get("steps", []):
+            if self.paused:
+                return "Paused workflow."
+            kind, v = next(iter(step.items()))
+            self._say(self._describe(kind, v))
+            res = self._do(kind, v)
+            if isinstance(res, str) and res.startswith(("Warning:", "Action blocked:")):
+                return res
+            if isinstance(res, str) and res.startswith(("no ", "invalid id")):
+                time.sleep(0.6)
+                res = self._do(kind, v)
+                if isinstance(res, str) and res.startswith(("no ", "invalid id")):
+                    return f"Workflow {wf['name']} stopped: {res}."
+        return f"Finished {wf['name']}."
 
     def _paste_key(self):
         key = clipboard_text()
@@ -5356,8 +5812,25 @@ def selftest():
     assert "**" not in cleaned_say and "https://" not in cleaned_say and "50 percent and more" in cleaned_say, cleaned_say
     sents = split_sentences("Dr. Smith arrived at 3.5 p.m. Then we opened Spotify! Ready?")
     assert len(sents) == 3 and "Dr. Smith arrived at 3.5 p.m." in sents[0], sents
-    # seeing the screen
+    # Skyvern-inspired agent superpowers: SoM rendering/formatting, form parsing, extraction formatting, workflows
     from PIL import Image
+    som_elems = [{"id": 1, "kind": "button", "name": "Send", "rect": (10, 10, 90, 40), "cx": 50, "cy": 25},
+                 {"id": 2, "kind": "text box", "name": "Email", "rect": (10, 50, 200, 80), "cx": 105, "cy": 65}]
+    som_txt = format_som_list(som_elems, (0, 0, 400, 200))
+    assert '[1] button "Send" @(12%, 12%)' in som_txt and '[2] text box "Email"' in som_txt, som_txt
+    som_pic = render_som_image(Image.new("RGB", (400, 200), "white"), (0, 0, 400, 200), som_elems)
+    assert som_pic.size == (400, 200)
+    assert parse_form_pairs("Name=Aarav | Email: a@b.com\nAgree=yes") == [("Name", "Aarav"), ("Email", "a@b.com"), ("Agree", "yes")]
+    ext = parse_extract_result('```json\n{"summary": "2 items", "rows": [{"item": "Pen", "price": "10"}, {"item": "Book", "price": "50"}]}\n```')
+    assert len(ext["rows"]) == 2 and "item,price" in format_extract_output(ext, "csv") and "item\tprice" in format_extract_output(ext, "tsv")
+    assert parse_plan('{"say": "Mapping.", "do": [{"ui_map": ""}, {"click_id": "2"}, {"fill_form": "Name=Bob"}, {"extract": "csv"}], "done": false}')[1] == [
+        {"ui_map": ""}, {"click_id": "2"}, {"fill_form": "Name=Bob"}, {"extract": "csv"}]
+    import tempfile as _tf
+    with _tf.TemporaryDirectory() as _td:
+        wf_path = Path(_td) / "workflows.json"
+        save_workflows({"study": {"name": "Study", "steps": [{"open_app": "Notepad"}]}}, wf_path)
+        assert load_workflows(wf_path)["study"]["steps"] == [{"open_app": "Notepad"}]
+    # seeing the screen
     if sys.platform == "win32":  # Windows OCR on a picture with known words, and finding them again
         from PIL import ImageDraw, ImageFont
         pic = Image.new("RGB", (900, 220), "white")

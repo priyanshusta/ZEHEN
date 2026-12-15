@@ -9,6 +9,10 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   "reply to this"), ZEHEN reads the front window's title, the selected text and all visible text with Windows' built-in
   OCR (offline, about 0.25 s), and attaches a screenshot for vision-capable keys (Gemini, OpenAI). `"screen": false`
   and `"vision": false` turn it off
+- The camera is optional: the first screen has **Voice only**, and with the camera off ZEHEN starts without ever
+  touching it. Everything except hand gestures works by voice
+- The cursor buddy is there from the start, resting beside the pill (listening, speaking and paused faces), flies out to
+  act and glides home afterwards
 - Interrupt by voice: say "Zehen" while she is talking and she stops mid-sentence and listens. Replies are spoken on
   their own thread so the ear stays open; only your enrolled voice counts over hers
 - Understand first: the planner writes one line of what you actually meant before acting, shown in the pill

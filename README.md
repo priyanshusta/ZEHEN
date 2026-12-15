@@ -76,7 +76,7 @@ Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robot
 
 ## Quick Start
 
-**Requirements:** Windows 10 or Windows 11, Python 3.10 or newer, a webcam, and a microphone.
+**Requirements:** Windows 10 or Windows 11, Python 3.10 or newer, and a microphone. A webcam is optional: without one (or with **Voice only** on the first screen) everything except hand gestures works by voice.
 
 ```bash
 git clone https://github.com/priyanshusta/ZEHEN.git
@@ -155,7 +155,7 @@ Ask about what you are looking at, and ZEHEN looks first:
 - **What it reads:** the front window's title, the text you have selected (UI Automation, no clipboard), and every visible line of text in that window via **Windows' built-in OCR** (offline, free, about 0.25 s). ZEHEN's own HUD is painted out so it never reads itself.
 - **When it can see pictures:** with a **Gemini** or **OpenAI** key, a downscaled screenshot is attached too, so the model understands layout, charts and images. Groq's free model is text-only and gets the OCR text instead; the offline brain does the same.
 - **Clicking what it sees:** `"click on <words>"` tries the accessible name first and falls back to finding those words on screen, so it works on canvas apps, images with text, and buttons with no accessibility label.
-- **Its own cursor:** before ZEHEN clicks, plays or types, a little glass orb with a face glides to the spot (its point is exactly where it acts), looks where it is going, squints happily as it clicks, and shows a small label of what it is doing. You always see the action before it happens. Turning off Windows' *Animation effects* stops the gliding.
+- **Its own cursor:** from the moment ZEHEN starts, a little glass orb with a face rests beside the HUD pill: wide-eyed while listening, its mouth moving while it speaks, eyes closed when paused. Before ZEHEN clicks, plays or types, it glides to the spot (its point is exactly where it acts), looks where it is going, squints happily as it clicks, and shows a small label of what it is doing. You always see the action before it happens. Turning off Windows' *Animation effects* stops the gliding.
 - **"Click on the first Priyanshu":** order words (first, second, last) pick which match, and a stray number from speech is ignored. "Move the mouse to <words>" moves without clicking.
 - **Rewriting in place:** for "rewrite", "fix" or "translate" with text selected, the new text is typed over the selection.
 - **Only when you ask:** screen text is gathered only for requests about the screen (`this`, `screen`, `summarise`, `explain`, `reply`, `read`...). Everything else gets the window title alone. Set `"screen": false` to turn it off, or `"vision": false` to never send a picture.

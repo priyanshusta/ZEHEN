@@ -1513,12 +1513,29 @@ def agent_pos(now):
     return a["fx"] + (a["x"] - a["fx"]) * e, a["fy"] + (a["y"] - a["fy"]) * e
 
 
+ACTIVE_S, HOME_S = 2.2, 0.3  # how long it stays at a spot after acting; how long the trip home takes
+
+
+def agent_where(now):
+    """Where ZEHEN's cursor is drawn right now: gliding out, at the spot it acted on, or gliding back to its home
+    beside the pill. None before the HUD has given it a home."""
+    a, home = AGENT, AGENT.get("home")
+    if a["x"] is None:
+        return home
+    age = now - a["seen"]
+    if age <= ACTIVE_S or home is None:
+        return agent_pos(now)
+    k = 1.0 if reduce_motion() else min(1.0, (age - ACTIVE_S) / HOME_S)
+    e = EASE_IN_OUT(k)
+    return a["x"] + (home[0] - a["x"]) * e, a["y"] + (home[1] - a["y"]) * e
+
+
 def agent_point(x, y, label="", icon="click", click=True, glide=True):
     """Show ZEHEN's cursor gliding to (x, y) with what it is about to do, and a ripple if it clicks. It waits for the
     glide, so the real action happens the moment the cursor arrives. A new target mid-glide starts from wherever the
     cursor is, never from where it was heading."""
     now, a = time.monotonic(), AGENT
-    fx, fy = agent_pos(now) if a["x"] is not None and now - a["seen"] < 2.7 else pyautogui.position()
+    fx, fy = agent_where(now) or pyautogui.position()  # it sets off from wherever it is, usually home by the pill
     far = math.hypot(x - fx, y - fy)
     dur = 0.0 if not glide or reduce_motion() or far <= 4 else min(0.30, 0.16 + far / 8000)  # short hops are quicker
     a.update(x=x, y=y, fx=fx, fy=fy, t0=now, dur=dur, seen=now, label=label, icon=icon,
@@ -3601,12 +3618,15 @@ class HUD:
         where it is going, it opens a ripple and squints happily when it clicks, and a chip says what it is doing.
         Motion is for showing where, so nothing moves when it is idle."""
         a, px = AGENT, self.px
-        age = now - a["seen"]
-        if a["x"] is None or age > 2.7:
+        spot = agent_where(now)
+        if spot is None:
             return
-        x, y = agent_pos(now)
-        late = age > 2.4  # leaving: tk has no alpha, so it steps down to dim colours for its last 0.3 s
-        if a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.28:  # the click opening out
+        x, y = spot
+        age = now - a["seen"]
+        busy = a["x"] is not None and age <= ACTIVE_S  # out acting; otherwise home (or on its way back) by the pill
+        late = False
+        mode = self.voice_mode(now)
+        if busy and a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.28:  # the click opening out
             t = (now - a["click_at"]) / 0.28
             for lag, wd in ((0.0, 2.4), (0.25, 1.6)):
                 tt = max(0.0, (t - lag) / (1 - lag))
@@ -3635,26 +3655,36 @@ class HUD:
             hx, hy = cx - R * 0.48, cy - R * 0.52
             c.create_oval(hx - R * 0.2, hy - R * 0.13, hx + R * 0.2, hy + R * 0.13, fill="#effeff", outline="")
             c.create_polygon(body, fill="", outline="#c9fbff", width=max(1, px(1)))
-            # the face: it looks where it is heading, squints happily when it clicks, and blushes a little
-            gx, gy = (a["x"] - a["fx"], a["y"] - a["fy"]) if now - a["t0"] < a["dur"] else (x - cx, y - cy)
+            # the face: it looks where it is heading, squints happily when it clicks, blushes a little, listens with
+            # wide eyes, closes them when paused, and moves its mouth while it speaks
+            gx, gy = (a["x"] - a["fx"], a["y"] - a["fy"]) if busy and now - a["t0"] < a["dur"] else (x - cx, y - cy)
             g = math.hypot(gx, gy) or 1
             lx, ly = gx / g * R * 0.09, gy / g * R * 0.09
-            happy = a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.45
+            happy = busy and a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.45
+            wide = 1.18 if mode == "listening" else 1.0
             for ex in (-0.34, 0.30):
                 ex, ey = cx + ex * R, cy + 0.04 * R
-                if happy:  # ^ ^
+                if mode == "paused":  # eyes closed: resting
+                    c.create_line(ex - R * 0.15, ey, ex + R * 0.15, ey, fill="#06222b", width=max(2, px(1.6)),
+                                  capstyle="round")
+                elif happy:  # ^ ^
                     c.create_line(ex - R * 0.17, ey + R * 0.07, ex, ey - R * 0.1, ex + R * 0.17, ey + R * 0.07,
                                   fill="#06222b", width=max(2, px(1.8)), capstyle="round", joinstyle="round")
                 else:
-                    c.create_oval(ex - R * 0.17, ey - R * 0.23, ex + R * 0.17, ey + R * 0.23, fill="#ffffff", outline="")
+                    c.create_oval(ex - R * 0.17 * wide, ey - R * 0.23 * wide, ex + R * 0.17 * wide, ey + R * 0.23 * wide,
+                                  fill="#ffffff", outline="")
                     c.create_oval(ex + lx - R * 0.1, ey + ly - R * 0.1, ex + lx + R * 0.1, ey + ly + R * 0.1,
                                   fill="#06222b", outline="")
                 c.create_oval(ex - R * 0.13, ey + R * 0.3, ex + R * 0.09, ey + R * 0.4, fill="#ff9ec0", outline="")
+            if mode == "speaking":  # a small mouth that opens and closes as she talks
+                open_ = R * (0.05 + 0.1 * (0.5 + 0.5 * math.sin(now * 15)))
+                c.create_oval(cx - R * 0.12, cy + R * 0.36 - open_, cx + R * 0.12, cy + R * 0.36 + open_,
+                              fill="#06222b", outline="")
         if self.voice_mode(now) == "working" and not late:  # still busy: an arc runs round the orb
             spin, rr = (0 if reduce_motion() else now * 260 % 360), R + px(5)
             c.create_arc(cx - rr, cy - rr, cx + rr, cy + rr, start=spin, extent=90, style="arc", outline=CYAN,
                          width=px(2))
-        if a["label"]:
+        if busy and a["label"]:
             tx, ty = cx + R + px(10), cy  # beside the orb, never on top of what it is clicking
             tid = c.create_text(tx + px(22), ty, text=a["label"], anchor="w", fill=SUB if late else TEXT,
                                 font=self.font(11, True))
@@ -3793,7 +3823,10 @@ class HUD:
         x0, y0 = self.W - w - px(16), px(16)
         self.panel.geometry(f"{w}x{h}+{x0}+{y0}")
         self.pill_bottom = y0 + h
-        _hud_boxes[:] = [(x0, y0, x0 + w, y0 + h), (self.W - px(340), y0 + h, self.W, y0 + h + px(90))]  # pill, captions
+        AGENT["home"] = (x0 - px(64), y0 + px(2))  # the buddy rests just left of the pill
+        hx, hy = AGENT["home"]
+        _hud_boxes[:] = [(x0, y0, x0 + w, y0 + h), (self.W - px(340), y0 + h, self.W, y0 + h + px(90)),
+                         (hx - px(6), hy - px(6), hx + px(56), hy + px(56))]  # pill, captions, the resting buddy
         self.dwell(now, w, h, x0, y0)
 
     def dwell(self, now, w, h, x0, y0):
@@ -4009,7 +4042,8 @@ def camera_setup(root, cfg, forced=None):
     if (BASE / "zehen.ico").exists():
         win.iconbitmap(BASE / "zehen.ico")
     tk.Label(win, text="◉ ZEHEN", fg=CYAN, bg=BG, font=("Segoe UI", 24, "bold")).pack(anchor="w")
-    tk.Label(win, text="Camera permission", fg=DIM, bg=BG, font=("Segoe UI", 11, "bold")).pack(anchor="w")
+    tk.Label(win, text="Camera permission (optional: voice works without it)", fg=DIM, bg=BG,
+             font=("Segoe UI", 11, "bold")).pack(anchor="w")
     body = tk.Label(win, text=CONSENT, fg=TEXT, bg=BG, font=("Segoe UI", 11), wraplength=460, justify="left")
     body.pack(anchor="w", pady=(16, 22))
     row = tk.Frame(win, bg=BG)
@@ -4039,6 +4073,13 @@ def camera_setup(root, cfg, forced=None):
     allow = button("Allow camera", try_camera, primary=True)
     allow.pack(side="left")
     settings = button("Open camera settings", lambda: os.startfile("ms-settings:privacy-webcam"))
+    def voice_only():  # the camera is optional: everything but the hand gestures works by voice
+        cfg["camera_on"] = False
+        save_config(cfg)
+        win.destroy()
+
+    voice_btn = button("Voice only", voice_only)
+    voice_btn.pack(side="left", padx=(10, 0))
     quit_btn = button("Quit", win.destroy)
     quit_btn.config(bg=BG, fg=DIM)  # plain text link, so it doesn't merge with the settings button
     quit_btn.pack(side="right", padx=(12, 0))
@@ -4056,9 +4097,12 @@ def main(forced_camera=None):
     root = tk.Tk()
     root.withdraw()
     cfg = load_config()
-    cam = camera_setup(root, cfg, forced_camera)
-    if not cam:
-        return root.destroy()
+    if cfg.get("camera_on", True) or forced_camera is not None:
+        cam = camera_setup(root, cfg, forced_camera)
+        if cam is None and cfg.get("camera_on", True):
+            return root.destroy()  # they chose Quit
+    else:
+        cam = None  # voice only: the camera is never touched, so its light never comes on
     root.deiconify()
     HUD(root, Tracker(cam, cfg), cfg)
     root.mainloop()
@@ -4399,7 +4443,10 @@ def selftest():
     assert pick_match("banana", accounts) is None and pick_match("aarav", accounts, 3) is None
     assert qc("hello click on first arav 1")[1] == [{"click": "first arav 1"}]
     assert qc("move the mouse to the download button")[1] == [{"move": "download button"}]
+    AGENT["home"] = (900, 40)
     agent_point(120, 80, "Clicking test", glide=False)
+    assert agent_where(AGENT["seen"] + 0.5) == (120, 80)  # stays on the spot it acted on for a moment
+    assert agent_where(AGENT["seen"] + ACTIVE_S + HOME_S + 0.1) == (900, 40)  # then it is back home by the pill
     assert AGENT["x"] == 120 and AGENT["label"] == "Clicking test" and AGENT["dur"] == 0.0
     steps = [EASE_IN_OUT(i / 20) for i in range(21)]
     assert steps[0] == 0 and steps[-1] == 1 and all(b >= a for a, b in zip(steps, steps[1:]))  # never overshoots back

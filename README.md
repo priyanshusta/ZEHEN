@@ -71,7 +71,7 @@ Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robot
 | **Desktop automation (Computer Use)** | Multi-step AI agent via Windows UI Automation (`ui_list`, `click` by control name) + PowerShell | Hardcoded `if/elif` commands or basic `webbrowser` calls | Cursor movement only |
 | **Wake word &amp; hearing** | On-device MFCC + DTW voice enrollment (3 samples) + local `faster-whisper` (~0.4 s) + Vosk backup | Cloud-only STT or noisy keyword triggers | None |
 | **Spoken replies** | Offline Kokoro 82M (`int8`) neural TTS | Robotic `pyttsx3` system voice | None |
-| **AI brain flexibility** | Free cloud (Groq, Gemini, OpenRouter, OpenAI, custom/Ollama) **or** offline Qwen3 1.7B via `llama.cpp` | Single paid OpenAI key hardcoded | None |
+| **AI brain flexibility** | Free cloud (Groq, Gemini, OpenRouter, NVIDIA), Ollama on your PC, OpenAI, custom **or** offline Qwen3 1.7B via `llama.cpp` | Single paid OpenAI key hardcoded | None |
 | **Setup &amp; footprint** | Single file `zehen.py`, automatic first-run checklist (`~0.7 GB` RAM), MIT license | Fragile manual dependencies | Toy script |
 
 ## Quick Start
@@ -175,12 +175,27 @@ Ask about what you are looking at, and ZEHEN looks first:
 | | Cloud or Local API Key (`llm`) | Built-In Offline Brain |
 |---|---|---|
 | **Setup** | HUD Panel → `Get key` → `Paste key` (or set `ZEHEN_API_KEY`) | Automatic one-time download (1.1 GB) |
-| **Supported Providers** | **Groq** (`openai/gpt-oss-120b`), **Gemini** (`gemini-flash-latest`), **OpenRouter** (`openrouter/free`), **OpenAI** (`gpt-4o-mini`), or **Custom** OpenAI-compatible (e.g., **Ollama**, **LM Studio**) | **Qwen3 1.7B** (`Q4_K_M`) via `llama.cpp` on CPU |
+| **Supported Providers** | **Groq** (`openai/gpt-oss-120b`), **Gemini** (`gemini-flash-latest`), **OpenRouter** (`openrouter/free`), **NVIDIA** (`nemotron-3.5-lightning`), **Ollama** on your PC (no key), **OpenAI** (`gpt-4o-mini`), or **Custom** OpenAI-compatible (e.g., **LM Studio**) | **Qwen3 1.7B** (`Q4_K_M`) via `llama.cpp` on CPU |
 | **Speed &amp; Reasoning** | Fast multi-step planning and complex PowerShell | Slower, tuned for simpler tasks |
-| **Cost** | Free tiers available on Groq, Gemini, and OpenRouter | Free forever, zero rate limits |
+| **Cost** | Free tiers on Groq, Gemini, OpenRouter and NVIDIA; Ollama is free forever | Free forever, zero rate limits |
 | **Data Leaving PC** | Spoken text after wake word, window/app names, and tool outputs | Nothing leaves your PC |
 
-API key prefixes (`gsk_` for Groq, `AIza` for Gemini, `sk-or-` for OpenRouter, `sk-` for OpenAI) are auto-detected and verified on entry. If a cloud key expires or hits a rate limit, ZEHEN falls back cleanly to the offline brain.
+API key prefixes (`gsk_` Groq, `AIza` Gemini, `sk-or-` OpenRouter, `nvapi-` NVIDIA, `sk-` OpenAI) are auto-detected and verified on entry. If a cloud key expires or hits a rate limit, ZEHEN falls back cleanly to the offline brain.
+
+#### Free AI brains you can plug in (checked December 2026)
+
+Open the HUD panel → **Add key** → pick a service in the dropdown. Each one shows its own **Get a free key** link and its catch, then **Verify and save** asks the service a real question before anything is saved.
+
+| Service | Get it | Free? | The catch |
+|---|---|---|---|
+| **Ollama** (open source, [github.com/ollama/ollama](https://github.com/ollama/ollama)) | [ollama.com/download](https://ollama.com/download), then `ollama pull qwen3:4b` | Free forever, on your PC | Needs a PC strong enough for the model you pull. No key: pick **Ollama** and press Verify, ZEHEN uses the model you pulled |
+| **Groq** | [console.groq.com/keys](https://console.groq.com/keys) | Free tier, no card | Daily request limits; also gives ZEHEN Groq's Whisper hearing |
+| **Gemini** | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | Free tier, no card | Google may use free-tier prompts to improve its products. Can see your screen |
+| **OpenRouter** | [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys) | Free `:free` models | A small number of free requests per day |
+| **NVIDIA** | [build.nvidia.com/settings/api-keys](https://build.nvidia.com/settings/api-keys) | Free to prototype | About 40 requests/minute, phone verification, for trying rather than business use |
+| **OpenAI** | [platform.openai.com/api-keys](https://platform.openai.com/api-keys) | Paid | Pay per use. Can see your screen |
+
+Only a brain on your own PC (Ollama, or ZEHEN's built-in Qwen3) is free for life: cloud free tiers are the providers' to change, so if one changes, switch services in the same dropdown. Left out on purpose after checking: GitHub Models (retired July 30, 2026), Mistral (free mode has no API use), Cerebras (now trial credits needing a card), Cohere (1,000 calls a month), Ollama Cloud (paid per token).
 
 > **Safety guardrails:** ZEHEN's built-in safety firewall (`audit_action_safety`) blocks catastrophic commands (disk formatting, deleting `C:\Windows` / `System32` / user directories, or disabling Windows Defender) and requires explicit spoken confirmation (`"confirm"` / `"cancel"`) before destructive actions such as deleting files, terminating processes, emptying the Recycle Bin, or shutting down. Standard PowerShell and UI actions run under your Windows user account; make a **fist** (or press Pause on the HUD) to halt between steps, or set `"voice": false` in `.zehen.json` to disable voice input completely.
 

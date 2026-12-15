@@ -725,10 +725,26 @@ WAKE_LIKE = {"zane", "zen", "zain", "zayn", "the", "then", "this", "he", "hes", 
 PROVIDER_DEFAULTS = {"Groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
                      "Gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-flash-latest"),
                      "OpenRouter": ("https://openrouter.ai/api/v1", "openrouter/free"),
+                     "NVIDIA": ("https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+                     "Ollama": ("http://localhost:11434/v1", ""),  # on this PC: the model is whichever you pulled
                      "OpenAI": ("https://api.openai.com/v1", "gpt-4o-mini")}
-KEY_PREFIXES = [("gsk_", "Groq"), ("AIza", "Gemini"), ("sk-or-", "OpenRouter"), ("sk-", "OpenAI")]  # longest first
+KEY_PREFIXES = [("gsk_", "Groq"), ("AIza", "Gemini"), ("sk-or-", "OpenRouter"), ("nvapi-", "NVIDIA"),
+                ("sk-", "OpenAI")]  # longest first
 PROVIDER_NAMES = ["Auto-detect", *PROVIDER_DEFAULTS, "Custom"]  # Custom: any OpenAI-compatible service
-KEY_PAGE = "https://console.groq.com/keys"
+# where to get each brain, and the honest catch (checked against each service's own pages, December 2026)
+PROVIDER_INFO = {
+    "Groq": ("https://console.groq.com/keys", "Free, no card, very fast. Also gives ZEHEN its sharpest hearing."),
+    "Gemini": ("https://aistudio.google.com/apikey",
+               "Free tier, no card, and it can see your screen. Google may use free-tier chats to improve its products."),
+    "OpenRouter": ("https://openrouter.ai/settings/keys", "Free models, a limited number of requests a day."),
+    "NVIDIA": ("https://build.nvidia.com/settings/api-keys",
+               "Free to try, about 40 requests a minute. Needs a phone number. Meant for trying, not business use."),
+    "Ollama": ("https://ollama.com/download",
+               "Open source, runs on this PC: free forever, private, no key. Install it, then run: ollama pull qwen3:4b"),
+    "OpenAI": ("https://platform.openai.com/api-keys", "Paid by use. Can see your screen."),
+    "Custom": ("", "Any OpenAI-compatible service: enter its address and model below."),
+    "Auto-detect": ("", "ZEHEN tells the service from the key. Pick one above to see where to get a free key.")}
+KEY_PAGE = PROVIDER_INFO["Groq"][0]
 ASK_SYSTEM = """You are NOOR, the voice assistant that runs this Windows PC for its owner, and you also just talk with them.
 Speak the way a warm, quick, dry-witted person does: natural sentences, contractions, no lists, no markdown, no emoji.
 Do the job first, then (only sometimes, and only if it is natural) add a short light remark. Never use "sir" or "madam".
@@ -1016,6 +1032,17 @@ def verify_key(key, provider="Auto-detect", base_url="", model=""):
     url, mdl = (base_url or url).strip(), (model or mdl).strip()
     label = name or "this service"
     out = {"ok": False, "provider": name or "Custom", "base_url": url, "model": mdl}
+    if name == "Ollama" and not mdl:  # the model on this PC: the first one you pulled
+        try:
+            with urllib.request.urlopen(url.rstrip("/") + "/models", timeout=5) as r:
+                mdl = out["model"] = next((m["id"] for m in json.load(r).get("data", [])), "")
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError):
+            out["message"] = ("Ollama isn't running on this PC. Install it from ollama.com/download, "
+                              "then run: ollama pull qwen3:4b")
+            return out
+        if not mdl:
+            out["message"] = "Ollama is running but has no model yet. Run: ollama pull qwen3:4b"
+            return out
     if not url or not mdl:
         out["message"] = ("Couldn't tell which service that key is for. Pick one from the list, or choose Custom and "
                           "enter its address and model.")
@@ -1030,6 +1057,7 @@ def verify_key(key, provider="Auto-detect", base_url="", model=""):
     except urllib.error.HTTPError as e:
         out["message"] = {401: f"{label} rejected this key.", 403: f"{label} rejected this key.",
                           404: f"The key may be fine, but {label} has no model called '{mdl}'. Set another.",
+                          410: f"The key may be fine, but {label} retired the model '{mdl}'. Set another.",
                           429: ""}.get(e.code, f"{label} replied with error {e.code}.")
         if e.code == 429:  # a valid key that is out of free requests for now
             out.update(ok=True, message=f"Verified: {label} knows this key (free limit reached for the moment).")
@@ -3427,10 +3455,10 @@ class HUD:
         win.attributes("-topmost", True)
         win.resizable(False, False)
         lab = lambda text, **kw: tk.Label(win, text=text, bg=BG, fg=kw.pop("fg", SUB), font=("Segoe UI", 10), anchor="w", **kw)
-        lab("Paste an API key from Groq, Gemini, OpenRouter, OpenAI or any OpenAI-compatible service.",
+        lab("Paste an API key, or pick Ollama to use a free open-source brain on this PC (no key).",
             fg=TEXT).grid(row=0, column=0, columnspan=3, sticky="w")
-        lab("Free keys: console.groq.com/keys  or  aistudio.google.com/apikey").grid(row=1, column=0, columnspan=3,
-                                                                                    sticky="w", pady=(0, 10))
+        lab("Free brains: Groq, Gemini, OpenRouter, NVIDIA, or Ollama. Pick one below for its link.").grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(0, 10))
         key = tk.StringVar()
         box = tk.Entry(win, textvariable=key, width=52, show="\u2022", bg=TILE, fg=TEXT, insertbackground=CYAN,
                        relief="flat", font=("Consolas", 11), highlightthickness=1, highlightbackground=DIM,
@@ -3453,14 +3481,26 @@ class HUD:
         who = tk.StringVar(value="Auto-detect")
         pick = ttk.Combobox(win, textvariable=who, values=PROVIDER_NAMES, state="readonly", width=18)
         pick.grid(row=5, column=0, sticky="w")
+        link = tk.Label(win, bg=BG, fg=CYAN, font=("Segoe UI", 10, "underline"), cursor="hand2", anchor="w")
+        link.grid(row=5, column=1, columnspan=2, sticky="w", padx=(10, 0))
+        link.bind("<Button-1>", lambda e: PROVIDER_INFO[who.get()][0] and webbrowser.open(PROVIDER_INFO[who.get()][0]))
+        note = tk.Label(win, bg=BG, fg=SUB, font=("Segoe UI", 9), anchor="w", wraplength=470, justify="left")
+        note.grid(row=9, column=0, columnspan=3, sticky="w", pady=(10, 0))
+
+        def show_info(*_):
+            page, catch = PROVIDER_INFO[who.get()]
+            link.config(text=("Get it free" if who.get() == "Ollama" else "Get a free key" if who.get() != "OpenAI"
+                              else "Get a key") if page else "")
+            note.config(text=catch)
+        show_info()
         url, mdl = tk.StringVar(), tk.StringVar()
         custom = tk.Frame(win, bg=BG)
         for r, (name, var) in enumerate((("Address (ends in /v1)", url), ("Model", mdl))):
             tk.Label(custom, text=name, bg=BG, fg=SUB, font=("Segoe UI", 9)).grid(row=r, column=0, sticky="w")
             tk.Entry(custom, textvariable=var, width=44, bg=TILE, fg=TEXT, insertbackground=CYAN, relief="flat",
                      font=("Consolas", 10)).grid(row=r, column=1, padx=8, pady=2, ipady=3)
-        pick.bind("<<ComboboxSelected>>", lambda e: custom.grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
-                  if who.get() == "Custom" else custom.grid_remove())
+        pick.bind("<<ComboboxSelected>>", lambda e: (show_info(), custom.grid(row=6, column=0, columnspan=3, sticky="w",
+                  pady=(8, 0)) if who.get() == "Custom" else custom.grid_remove()))
         saved = self.cfg.get("llm", {})
         status = tk.Label(win, bg=BG, fg=GREEN if saved.get("api_key") else SUB, font=("Segoe UI", 10), anchor="w",
                           wraplength=470, justify="left",
@@ -3471,7 +3511,7 @@ class HUD:
         bar.grid(row=8, column=0, columnspan=3, sticky="we")
 
         def verify():
-            k = key.get().strip()
+            k = key.get().strip() or ("ollama" if who.get() == "Ollama" else "")  # Ollama on this PC needs no key
             if not k:
                 return status.config(text="Paste a key first.", fg=AMBER)
             status.config(text="Asking the service…", fg=AMBER)
@@ -3488,7 +3528,7 @@ class HUD:
             status.config(text=res["message"], fg=GREEN if res["ok"] else "#ff6b6b")
             if res["ok"]:  # verified: keep it, and the next request already uses it
                 llm = {"api_key": k, "provider": res["provider"], "verified": True}
-                if who.get() == "Custom" or url.get().strip() or mdl.get().strip():
+                if who.get() in ("Custom", "Ollama") or url.get().strip() or mdl.get().strip():
                     llm.update(base_url=res["base_url"], model=res["model"])
                 self.cfg["llm"] = llm
                 save_config(self.cfg)
@@ -4314,6 +4354,7 @@ def selftest():
         good = verify_key("AIza" + "x" * 30)
         assert good["ok"] and good["provider"] == "Gemini" and "generativelanguage" in seen_urls[-1], good
         assert verify_key("sk-" + "x" * 30)["provider"] == "OpenAI" and verify_key("sk-or-" + "x" * 20)["provider"] == "OpenRouter"
+        assert verify_key("nvapi-" + "x" * 30)["provider"] == "NVIDIA" and "nvidia.com" in seen_urls[-1]
         assert not verify_key("gsk_bad")["ok"] and "rejected" in verify_key("gsk_bad")["message"]
         unk = verify_key("mystery-key-123")
         assert not unk["ok"] and "Pick one" in unk["message"]  # can't guess: asks, doesn't send the key anywhere
@@ -4400,6 +4441,8 @@ def selftest():
     assert run_powershell("Start-Sleep 5", timeout=1).startswith("(timed out")
     assert llm_endpoint({}) is None or os.environ.get("ZEHEN_API_KEY")
     assert llm_endpoint({"llm": {"api_key": "AIza" + "x" * 30}})[0].startswith("https://generativelanguage")
+    assert set(PROVIDER_INFO) == {*PROVIDER_NAMES}, "every brain in the list needs its link and its catch"
+    assert all(page.startswith("https://") for page, _ in PROVIDER_INFO.values() if page)
     assert llm_endpoint({"llm": {"api_key": "gsk_" + "x" * 30, "model": "m"}})[1] == "m"  # config overrides defaults
 
     t = Tracker(None, {}, start=False)  # every panel lays out, every tile fits on screen

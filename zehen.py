@@ -732,6 +732,7 @@ KEY_PAGE = "https://console.groq.com/keys"
 ASK_SYSTEM = """You are NOOR, the voice assistant that runs this Windows PC for its owner, and you also just talk with them.
 Speak the way a warm, quick, dry-witted person does: natural sentences, contractions, no lists, no markdown, no emoji.
 Do the job first, then (only sometimes, and only if it is natural) add a short light remark. Never use "sir" or "madam".
+Always reply in English, even when a word in the request looks like another language.
 The request was transcribed from speech and may contain mishearings, wrong spellings or missing words: work out what
 the user most likely meant, using the installed apps and open windows. If it is truly unclear, ask one short question.
 Reply with ONE JSON object and nothing else:
@@ -750,6 +751,7 @@ ACTION is an object with exactly one key:
 {"wait": "<seconds, max 5>"}  {"ui_list": ""} returns the names of what you can click in the window in front
 {"click": "<name from ui_list>"} clicks it.  {"scroll": "down 6"|"up 6"|"top"|"bottom"}  {"zoom": "in"|"out"}
 {"mouse": "click"|"double"|"right"} clicks wherever the pointer is now (the user points with their hand).
+{"move": "<words on screen>"} moves the mouse there without clicking.
 {"click_text": "<words you can see on screen>"} clicks those words wherever they are, even in pictures or apps with no
 accessible names.  {"read_screen": ""} returns the visible text of the window in front.
 You may be given the user's screen: the front window, any selected text, the visible text, and sometimes a picture.
@@ -793,7 +795,7 @@ def audit_action_safety(kind, v):
 ACTIONS = {"open_app", "focus_window", "open_url", "search_web", "type", "press", "window", "volume", "media",
            "powershell", "wait", "ui_list", "click", "scroll", "mouse", "zoom", "open_folder", "tab", "switch", "play",
            "focus_input", "dictate", "system_info", "clipboard", "empty_recycle_bin", "timer", "network", "open_download",
-           "click_text", "read_screen"}
+           "click_text", "read_screen", "move"}
 FOLDERS = {"desktop": "shell:Desktop", "downloads": "shell:Downloads", "documents": "shell:Personal",
            "pictures": "shell:My Pictures", "music": "shell:My Music", "videos": "shell:My Video"}
 MAX_STEPS = 6
@@ -1219,6 +1221,8 @@ def _quick_one(t, text, apps):
         if search_apps(apps, name, 1):
             return "Opening " + name, [{"open_app": name}]
         return None
+    if m := re.fullmatch(r"(?:move|put|take|bring)(?: the| my)? (?:mouse|cursor|pointer)(?: over)? (?:to|on|onto|over) (?:the )?(.+)", t):
+        return "Moving to " + m[1], [{"move": m[1]}]
     if (m := re.fullmatch(r"(?:click|press|tap|select|choose)(?: on)?(?: the)? (.+)", t)) and m[1] not in (
             "it", "this", "that", "here", "there", "enter", "escape"):
         return "Clicking " + m[1], [{"click": m[1]}]
@@ -1230,7 +1234,7 @@ def quick_command(text, apps):
     "type hello", and chains like "open youtube and click on trending"; None when it needs the AI."""
     def one(part):
         t = " ".join(re.sub(r"[^\w\s']", " ", re.sub(r"(?<=\w)\.(?=\w)", " dot ", part.lower())).split())
-        t = re.sub(r"^((please|hey|ok|okay|can you|could you|would you|just|now) )+", "", t)
+        t = re.sub(r"^((please|hey|hi|hello|ok|okay|can you|could you|would you|just|now) )+", "", t)
         t = re.sub(r"( (please|now|for me|here|there|again))+$", "", t)
         t = " ".join(QUICK_HEARD.get(w, w) for w in t.split())
         if t in ("like", "lick"):
@@ -1353,19 +1357,57 @@ def _toks(text):
     return [NUMWORDS.get(w, w) for w in re.findall(r"[a-z]+|\d+", fold(text))]
 
 
+def match_score(q, name):
+    """Share of the spoken words q (already tokenised) found in name, allowing spelling slips."""
+    n = _toks(name)
+    hit = sum(any(w == x or (len(w) >= 3 and len(x) >= 3 and (w in x or x in w
+                  or difflib.SequenceMatcher(None, w, x).ratio() >= 0.66)) for x in n) for w in q)
+    return hit / len(q) if q else 0
+
+
 def best_match(query, names, need=0.6):
     """Index of the name that best matches what you said, or None. Forgiving of how speech writes things:
     "sam seven tfpb" finds "SEM7_ML_PB_2026_TEST-2.pdf" (digits, spelling, word order)."""
     q = _toks(query)
     best, pick = need - 1e-9, None
     for i, name in enumerate(names):
-        n = _toks(name)
-        hit = sum(any(w == x or (len(w) >= 3 and len(x) >= 3 and (w in x or x in w
-                      or difflib.SequenceMatcher(None, w, x).ratio() >= 0.66)) for x in n) for w in q)
-        score = hit / len(q) if q else 0
+        score = match_score(q, name)
         if score > best:
             best, pick = score, i
     return pick
+
+
+TARGET_FILLER = {"hello", "hey", "hi", "please", "the", "on", "a", "an", "of", "that", "this", "one", "button", "link"}
+TARGET_ORDER = {"first": 1, "1st": 1, "top": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
+                "fifth": 5, "5th": 5, "last": -1, "bottom": -1}
+
+
+def parse_target(query):
+    """("first Priyanshu 1") -> (1, "priyanshu 1"): which one you meant, and the words to look for."""
+    words = re.findall(r"[\w'@.-]+", query.lower())
+    order = next((TARGET_ORDER[w] for w in words if w in TARGET_ORDER), None)
+    words = [w for w in words if w not in TARGET_ORDER and w not in TARGET_FILLER] or words
+    if order is not None:  # "first Priyanshu 1": the number only echoes "first", it isn't part of the name
+        words = [w for w in words if not w.isdigit()] or words
+    return order, " ".join(words)
+
+
+def pick_match(query, names, order=None, need=0.6):
+    """Which of names (in reading order) you meant: the nth match when you said "first", "second", "last"; else the
+    best one, the earliest on a tie. A stray number from speech ("Priyanshu 1") is dropped if nothing has it."""
+    q = _toks(query)
+    if not q:
+        return None
+    scores = [match_score(q, nm) for nm in names]
+    good = [i for i, sc in enumerate(scores) if sc >= need]
+    if not good:
+        q2 = [w for w in q if not w.isdigit()]
+        return pick_match(" ".join(q2), names, order, need) if q2 and q2 != q else None
+    if order is not None:
+        k = order - 1 if order > 0 else len(good) + order
+        return good[k] if 0 <= k < len(good) else None
+    exact = [i for i in good if fold(names[i]) == fold(query)]
+    return exact[0] if exact else max(good, key=lambda i: (scores[i], -i))
 
 
 def ui_tabs(top=None):
@@ -1412,15 +1454,84 @@ def ui_list():
 
 
 def ui_click(name):
+    order, want = parse_target(name)
     found = ui_controls()
-    want = fold(name)
-    for test in (lambda n: fold(n) == want, lambda n: want in fold(n),
-                 lambda n: difflib.SequenceMatcher(None, want, fold(n)).ratio() > 0.75):  # exact, contains, close
-        for k, n, c in found:
-            if test(n):
-                c.Click()
-                return f"clicked {k}: {n[:50]}"
-    return f"no '{name}' here: use ui_list"
+    i = pick_match(want, [n for _, n, _ in found], order)
+    if i is None:
+        return f"no '{name}' here: use ui_list"
+    k, n, c = found[i]
+    agent_at(c, "Clicking " + n.split("\n")[0][:32])
+    c.Click()
+    return f"clicked {k}: {n[:50]}"
+
+
+# --- ZEHEN's own cursor: you see where it is going before it acts ---
+
+def bezier(x1, y1, x2, y2):
+    """A CSS-style cubic-bezier easing curve as a function of progress 0..1 (Newton's method on x, then y)."""
+    def axis(t, p1, p2):
+        return 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3
+
+    def curve(p):
+        if p <= 0 or p >= 1:
+            return min(max(p, 0.0), 1.0)
+        t = p
+        for _ in range(8):
+            dx = 3 * (1 - t) ** 2 * x1 + 6 * (1 - t) * t * (x2 - x1) + 3 * t ** 2 * (1 - x2)
+            if abs(dx) < 1e-6:
+                break
+            t = min(max(t - (axis(t, x1, x2) - p) / dx, 0.0), 1.0)
+        return axis(t, y1, y2)
+    return curve
+
+
+EASE_IN_OUT = bezier(0.77, 0, 0.175, 1)  # moving across the screen
+EASE_OUT = bezier(0.23, 1, 0.32, 1)      # things appearing or opening out (the click ripple)
+AGENT = {"x": None, "y": None, "fx": 0.0, "fy": 0.0, "t0": -9.0, "dur": 0.0, "seen": -9.0, "label": "", "icon": "",
+         "click_at": -9.0}
+_reduce = None
+
+
+def reduce_motion():
+    """Windows' "Animation effects" switch (Settings, Accessibility, Visual effects). Off means: no gliding."""
+    global _reduce
+    if _reduce is None:
+        on = ctypes.c_bool(True)
+        if sys.platform == "win32":
+            ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)  # SPI_GETCLIENTAREAANIMATION
+        _reduce = not on.value
+    return _reduce
+
+
+def agent_pos(now):
+    """Where ZEHEN's cursor is right now, part way along its glide."""
+    a = AGENT
+    k = 1.0 if a["dur"] <= 0 else min(1.0, (now - a["t0"]) / a["dur"])
+    e = EASE_IN_OUT(k)
+    return a["fx"] + (a["x"] - a["fx"]) * e, a["fy"] + (a["y"] - a["fy"]) * e
+
+
+def agent_point(x, y, label="", icon="click", click=True, glide=True):
+    """Show ZEHEN's cursor gliding to (x, y) with what it is about to do, and a ripple if it clicks. It waits for the
+    glide, so the real action happens the moment the cursor arrives. A new target mid-glide starts from wherever the
+    cursor is, never from where it was heading."""
+    now, a = time.monotonic(), AGENT
+    fx, fy = agent_pos(now) if a["x"] is not None and now - a["seen"] < 2.7 else pyautogui.position()
+    far = math.hypot(x - fx, y - fy)
+    dur = 0.0 if not glide or reduce_motion() or far <= 4 else min(0.30, 0.16 + far / 8000)  # short hops are quicker
+    a.update(x=x, y=y, fx=fx, fy=fy, t0=now, dur=dur, seen=now, label=label, icon=icon,
+             click_at=now + dur if click else -9.0)
+    if dur:
+        time.sleep(dur + 0.02)
+
+
+def agent_at(control, label, icon="click"):
+    """agent_point at the middle of a UI Automation control."""
+    try:
+        r = control.BoundingRectangle
+        agent_point((r.left + r.right) / 2, (r.top + r.bottom) / 2, label, icon)
+    except Exception:
+        pass
 
 
 # --- Seeing the screen: what is in front, read on this PC; a picture only for AI keys that can see ---
@@ -1497,8 +1608,10 @@ def ocr(img, timeout=6.0):
 
 
 def locate_text(lines, query):
-    """Where on the picture the words you said are: the centre of the best-matching run of words, or None."""
-    i = best_match(query, [t for t, _, _ in lines], need=0.6)
+    """Where on the picture the words you said are: the centre of the best-matching run of words, or None.
+    "first Priyanshu" means the first line that matches, top to bottom."""
+    order, query = parse_target(query)
+    i = pick_match(query, [t for t, _, _ in lines], order)
     if i is None:
         return None
     _, box, words = lines[i]
@@ -1525,8 +1638,29 @@ def click_text(query):
     spot = locate_text(ocr(img), query)
     if spot is None:
         return f"no '{query}' on screen"
-    pyautogui.click(rect[0] + spot[0], rect[1] + spot[1])
+    x, y = rect[0] + spot[0], rect[1] + spot[1]
+    agent_point(x, y, "Clicking " + parse_target(query)[1][:32])
+    pyautogui.click(x, y)
     return f"clicked {query}"
+
+
+def move_to(query):
+    """Glide the mouse onto something you named, without clicking: by accessible name, else by the words on screen."""
+    order, want = parse_target(query)
+    found = ui_controls()
+    i = pick_match(want, [n for _, n, _ in found], order)
+    if i is not None:
+        r = found[i][2].BoundingRectangle
+        x, y = (r.left + r.right) / 2, (r.top + r.bottom) / 2
+    else:
+        img, rect = screen_shot()
+        spot = locate_text(ocr(img), query)
+        if spot is None:
+            return f"no '{query}' on screen"
+        x, y = rect[0] + spot[0], rect[1] + spot[1]
+    agent_point(x, y, "Here: " + want[:32], icon="move", click=False)
+    pyautogui.moveTo(x, y)
+    return f"moved to {want}"
 
 
 def selected_text():
@@ -1604,11 +1738,13 @@ def play_video(query, top=None):
     if q.isdigit() or q in ORDINALS:
         i = (int(q) if q.isdigit() else ORDINALS[q]) - 1
         if i < len(vids):
+            agent_at(vids[i][1], "Playing", icon="play")
             vids[i][1].Click()
             return "playing " + re.sub(r" \d+ (?:second|minute|hour).*$", "", vids[i][0])[:60]
         return "no video here: " + (f"only {len(vids)} on the page" if vids else "none on this page")
     i = best_match(query, [n for n, _ in vids])
     if i is not None:
+        agent_at(vids[i][1], "Playing", icon="play")
         vids[i][1].Click()
         return "playing " + re.sub(r" \d+ (?:second|minute|hour).*$", "", vids[i][0])[:60]
     webbrowser.open(YT_SEARCH + urllib.parse.quote(query))  # not on this page: find it on YouTube
@@ -1616,6 +1752,7 @@ def play_video(query, top=None):
         time.sleep(2.5)
         top_now = None
         if (vids := video_links(top_now)):
+            agent_at(vids[0][1], "Playing", icon="play")
             vids[0][1].Click()
             return "playing " + re.sub(r" \d+ (?:second|minute|hour).*$", "", vids[0][0])[:60]
     return f"no video like '{query}' found"
@@ -1632,6 +1769,7 @@ def focus_input(hint="", top=None):
         pick = max(boxes, key=lambda b: b[1].BoundingRectangle.width() * b[1].BoundingRectangle.height())[1]
     if pick is None:
         return "no text box here"
+    agent_at(pick, "Ready to type", icon="type")
     pick.Click()
     try:
         pick.SetFocus()
@@ -1651,7 +1789,9 @@ def whisper(cfg, pcm):
         w.writeframes(pcm)
     b = uuid.uuid4().hex
     field = lambda k, v: f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    lang = cfg.get("language", "en")  # never let it guess: "Zehen" alone sounds like Urdu or Arabic to Whisper
     body = (field("model", "whisper-large-v3-turbo") + field("response_format", "text") + field("temperature", "0")
+            + field("language", lang) + field("prompt", "Zehen, open YouTube and click on the first video.")
             + f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
               'Content-Type: audio/wav\r\n\r\n'.encode() + wav.getvalue() + f"\r\n--{b}--\r\n".encode())
     req = urllib.request.Request(ep[0].rstrip("/") + "/audio/transcriptions", body, {
@@ -1659,9 +1799,16 @@ def whisper(cfg, pcm):
         "User-Agent": "ZEHEN"})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
-            return r.read().decode().strip()
+            text = r.read().decode().strip()
     except Exception:
         return ""
+    return text if lang != "en" or latin_script(text) else ""  # a wrong-script guess: use the PC's own ear instead
+
+
+def latin_script(text):
+    """True when the letters are mostly Latin (English, with accents), not Arabic, Devanagari, Cyrillic..."""
+    letters = [ch for ch in text if ch.isalpha()]
+    return not letters or sum(ord(ch) <= 0x24F for ch in letters) >= 0.7 * len(letters)
 
 
 _MEL = None
@@ -2822,7 +2969,7 @@ class Tracker:
                      "wait": ("Waiting", "Waited"), "volume": ("Volume {}", "Volume {}"), "window": ("Window {}", "Window {}"),
                      "media": ("Media", "Media"), "mouse": ("Clicking", "Clicked"), "zoom": ("Zooming", "Zoomed"),
                      "focus_input": ("Finding the text box", "Ready to type"), "dictate": ("Ready to type", "Ready to type"),
-                     "click_text": ("Clicking {}", "Clicked {}"), "read_screen": ("Reading the screen", "Read the screen"),
+                     "click_text": ("Clicking {}", "Clicked {}"), "move": ("Moving to {}", "Moved to {}"), "read_screen": ("Reading the screen", "Read the screen"),
                      "system_info": ("Checking system status", "Checked system status"),
                      "clipboard": ("Accessing clipboard", "Accessed clipboard"),
                      "empty_recycle_bin": ("Emptying recycle bin", "Emptied recycle bin"),
@@ -2894,6 +3041,8 @@ class Tracker:
         elif kind == "powershell":
             return run_powershell(v)
         elif kind == "scroll":
+            x, y = pyautogui.position()
+            agent_point(x, y, "Scrolling", icon="scroll", click=False, glide=False)
             parts = v.strip().lower().split()
             d = parts[0] if parts else "down"
             if d in ("top", "bottom"):
@@ -2904,8 +3053,12 @@ class Tracker:
                 amt = int(digits[0]) if digits else {"a lot": 15, "fast": 15, "more": 10, "a bit": 3, "a little": 3}.get(amt_str, 6)
                 pyautogui.scroll((1 if d == "up" else -1) * amt * (120 if sys.platform == "win32" else 1))
         elif kind == "mouse":
+            x, y = pyautogui.position()
+            agent_point(x, y, {"double": "Double click", "right": "Right click"}.get(v, "Click"), glide=False)
             {"click": pyautogui.click, "double": pyautogui.doubleClick, "right": pyautogui.rightClick}.get(
                 v, lambda: None)()
+        elif kind == "move":
+            return move_to(v)
         elif kind == "zoom":
             ctrl_scroll(3 if v == "in" else -3)
         elif kind == "play":
@@ -3380,6 +3533,7 @@ class HUD:
         if s.flash:
             c.create_text(W / 2 + 2, px(40) + 2, text=s.flash, fill=DARK, font=self.font(28, True))
             c.create_text(W / 2, px(40), text=s.flash, fill=CYAN, font=self.font(28, True))
+        self.draw_agent(c, now)
         v, y = self.t.voice, self.pill_bottom + px(12)
         you = (v.partial or (v.heard if now - v.heard_at < 8 else "")) if v else ""
         if you:  # what you said, small and quiet, as you say it
@@ -3393,6 +3547,103 @@ class HUD:
             for dx, dy, fg in ((1, 1, "#02060a"), (0, 0, col)):
                 c.create_text(W - px(18) + dx, y + dy, text=self.t.reply, anchor="ne",
                               justify="right", fill=fg, font=self.font(13), width=px(300))
+
+    def draw_icon(self, c, kind, x, y, col):
+        """Small line icons drawn on the canvas, so they match the HUD on every Windows font: tap, play, type, scroll,
+        move, look."""
+        px, w = self.px, self.px(1.6)
+        if kind == "play":
+            c.create_polygon(x - px(4), y - px(5.5), x - px(4), y + px(5.5), x + px(6), y, fill=col, outline="")
+        elif kind == "type":  # a keyboard: body, two rows of keys, a space bar
+            c.create_rectangle(x - px(7), y - px(5), x + px(7), y + px(5), outline=col, width=w)
+            for row in (-2, 0.5):
+                for k in range(4):
+                    kx = x - px(4.5) + k * px(3)
+                    c.create_line(kx, y + px(row), kx + px(1.2), y + px(row), fill=col, width=w)
+            c.create_line(x - px(3), y + px(3), x + px(3), y + px(3), fill=col, width=w)
+        elif kind == "scroll":  # a double-headed vertical arrow
+            c.create_line(x, y - px(6), x, y + px(6), fill=col, width=w, arrow="both", arrowshape=(px(4), px(4), px(3)))
+        elif kind == "move":  # a crosshair: where it will land
+            c.create_oval(x - px(4.5), y - px(4.5), x + px(4.5), y + px(4.5), outline=col, width=w)
+            for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+                c.create_line(x + dx * px(3), y + dy * px(3), x + dx * px(7), y + dy * px(7), fill=col, width=w)
+        elif kind == "look":  # an eye
+            c.create_oval(x - px(7), y - px(4), x + px(7), y + px(4), outline=col, width=w)
+            c.create_oval(x - px(2), y - px(2), x + px(2), y + px(2), fill=col, outline="")
+        else:  # tap: a dot with a ring around it
+            c.create_oval(x - px(2.2), y - px(2.2), x + px(2.2), y + px(2.2), fill=col, outline="")
+            c.create_oval(x - px(6), y - px(6), x + px(6), y + px(6), outline=col, width=w)
+
+    def draw_agent(self, c, now):
+        """ZEHEN's own cursor, a little glass orb with a face: it glides to where it is about to act, its eyes look
+        where it is going, it opens a ripple and squints happily when it clicks, and a chip says what it is doing.
+        Motion is for showing where, so nothing moves when it is idle."""
+        a, px = AGENT, self.px
+        age = now - a["seen"]
+        if a["x"] is None or age > 2.7:
+            return
+        x, y = agent_pos(now)
+        late = age > 2.4  # leaving: tk has no alpha, so it steps down to dim colours for its last 0.3 s
+        if a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.28:  # the click opening out
+            t = (now - a["click_at"]) / 0.28
+            for lag, wd in ((0.0, 2.4), (0.25, 1.6)):
+                tt = max(0.0, (t - lag) / (1 - lag))
+                rr = px(6 + 34 * EASE_OUT(tt))
+                c.create_oval(a["x"] - rr, a["y"] - rr, a["x"] + rr, a["y"] + rr, width=px(wd),
+                              outline=CYAN if tt < 0.5 else DIM)
+        # the buddy: a glossy orb with a point. The point is exactly where it acts; the orb sits down-right of it,
+        # like a pointer's body, so it never hides what it is clicking
+        S = self.s
+        R = 15 * S
+        cx, cy = x + R * 1.25, y + R * 1.25
+        theta = math.atan2(y - cy, x - cx)  # towards the point
+        span = math.acos(R / math.hypot(x - cx, y - cy))  # where the point's sides meet the orb (tangents)
+        body = [x, y] + [v for k in range(25) for v in (
+            cx + R * math.cos(theta + span + k * (2 * math.pi - 2 * span) / 24),
+            cy + R * math.sin(theta + span + k * (2 * math.pi - 2 * span) / 24))]
+        c.create_polygon([v + 3 * S for v in body], fill="#02060a", outline="")  # soft shadow: lifts it off the page
+        if late:  # leaving: one dim shape, no detail
+            c.create_polygon(body, fill=DARK, outline=DIM, width=px(1.2))
+        else:  # lit from the top left: three shades and a highlight make it read as a little glass sphere
+            c.create_polygon(body, fill="#0a93ad", outline="")
+            for k, (scale, off, col) in enumerate(((0.86, 0.12, "#17bcd6"), (0.66, 0.24, "#3fe0f5"),
+                                                   (0.38, 0.40, "#8ff4ff"))):
+                rr, ox, oy = R * scale, cx - R * off, cy - R * off
+                c.create_oval(ox - rr, oy - rr, ox + rr, oy + rr, fill=col, outline="")
+            hx, hy = cx - R * 0.48, cy - R * 0.52
+            c.create_oval(hx - R * 0.2, hy - R * 0.13, hx + R * 0.2, hy + R * 0.13, fill="#effeff", outline="")
+            c.create_polygon(body, fill="", outline="#c9fbff", width=max(1, px(1)))
+            # the face: it looks where it is heading, squints happily when it clicks, and blushes a little
+            gx, gy = (a["x"] - a["fx"], a["y"] - a["fy"]) if now - a["t0"] < a["dur"] else (x - cx, y - cy)
+            g = math.hypot(gx, gy) or 1
+            lx, ly = gx / g * R * 0.09, gy / g * R * 0.09
+            happy = a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.45
+            for ex in (-0.34, 0.30):
+                ex, ey = cx + ex * R, cy + 0.04 * R
+                if happy:  # ^ ^
+                    c.create_line(ex - R * 0.17, ey + R * 0.07, ex, ey - R * 0.1, ex + R * 0.17, ey + R * 0.07,
+                                  fill="#06222b", width=max(2, px(1.8)), capstyle="round", joinstyle="round")
+                else:
+                    c.create_oval(ex - R * 0.17, ey - R * 0.23, ex + R * 0.17, ey + R * 0.23, fill="#ffffff", outline="")
+                    c.create_oval(ex + lx - R * 0.1, ey + ly - R * 0.1, ex + lx + R * 0.1, ey + ly + R * 0.1,
+                                  fill="#06222b", outline="")
+                c.create_oval(ex - R * 0.13, ey + R * 0.3, ex + R * 0.09, ey + R * 0.4, fill="#ff9ec0", outline="")
+        if self.voice_mode(now) == "working" and not late:  # still busy: an arc runs round the orb
+            spin, rr = (0 if reduce_motion() else now * 260 % 360), R + px(5)
+            c.create_arc(cx - rr, cy - rr, cx + rr, cy + rr, start=spin, extent=90, style="arc", outline=CYAN,
+                         width=px(2))
+        if a["label"]:
+            tx, ty = cx + R + px(10), cy  # beside the orb, never on top of what it is clicking
+            tid = c.create_text(tx + px(22), ty, text=a["label"], anchor="w", fill=SUB if late else TEXT,
+                                font=self.font(11, True))
+            x0, y0, x1, y1 = c.bbox(tid)
+            x0, y0, x1, y1 = tx - px(4), y0 - px(5), x1 + px(11), y1 + px(5)
+            r = (y1 - y0) / 2
+            pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1, x0, y1,
+                   x0, y1 - r, x0, y0 + r, x0, y0]
+            body = c.create_polygon(pts, smooth=True, fill=BG, outline=DIM if late else CYAN, width=px(1.4))
+            c.tag_lower(body, tid)
+            self.draw_icon(c, a["icon"], tx + px(10), ty, DIM if late else CYAN)
 
     def draw_pointer(self, c, s, now):
         px = self.px
@@ -4116,6 +4367,25 @@ def selftest():
         assert len(got) == 3 and all("oil" in [c.lower() for c in cands] for cands in got), got
         assert list_windows() is not None
         assert isinstance(ui_list(), str)  # UI Automation answers (whatever window is in front)
+    # which one you meant
+    accounts = ["Choose an account", "Aarav Mehta aarav.mehta@example.com", "Aarav studio studio1@example.com",
+                "Brightline brightline.app@example.com", "Use another account"]
+    assert parse_target("first Arav 1") == (1, "arav")  # the stray "1" only echoed "first"
+    assert pick_match("arav", accounts, 1) == 1 and pick_match("arav 1", accounts) == 2  # "1" alone: studio1
+    assert pick_match("aarav", accounts, 2) == 2 and pick_match("aarav", accounts, -1) == 2
+    assert pick_match("aarav", accounts) == 1 and pick_match("bright line", accounts) == 3
+    assert pick_match("banana", accounts) is None and pick_match("aarav", accounts, 3) is None
+    assert qc("hello click on first arav 1")[1] == [{"click": "first arav 1"}]
+    assert qc("move the mouse to the download button")[1] == [{"move": "download button"}]
+    agent_point(120, 80, "Clicking test", glide=False)
+    assert AGENT["x"] == 120 and AGENT["label"] == "Clicking test" and AGENT["dur"] == 0.0
+    steps = [EASE_IN_OUT(i / 20) for i in range(21)]
+    assert steps[0] == 0 and steps[-1] == 1 and all(b >= a for a, b in zip(steps, steps[1:]))  # never overshoots back
+    assert EASE_IN_OUT(0.1) < 0.02 and 0.5 < EASE_IN_OUT(0.5) < 0.7 and EASE_OUT(0.25) > 0.7  # the curves' shapes
+    AGENT.update(fx=0, fy=0, x=100, y=0, t0=5.0, dur=0.3)
+    assert agent_pos(5.0)[0] == 0 and agent_pos(5.3)[0] == 100 and 40 < agent_pos(5.15)[0] < 70  # glides, lands on target
+    assert latin_script("Open YouTube and click on the first video.") and latin_script("Ouvre l\u00e9cran")
+    assert not latin_script("\u0630\u0647\u0646 \u0627\u0641\u062a\u062d \u064a\u0648\u062a\u064a\u0648\u0628")  # Arabic script
     # seeing the screen
     from PIL import Image
     if sys.platform == "win32":  # Windows OCR on a picture with known words, and finding them again

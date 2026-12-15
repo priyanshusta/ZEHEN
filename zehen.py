@@ -735,8 +735,10 @@ Do the job first, then (only sometimes, and only if it is natural) add a short l
 Always reply in English, even when a word in the request looks like another language.
 The request was transcribed from speech and may contain mishearings, wrong spellings or missing words: work out what
 the user most likely meant, using the installed apps and open windows. If it is truly unclear, ask one short question.
+Before acting, work out what the user really wants (what "this", "it", "the first one" refer to, what a mishearing
+probably was) and write it in "think", in a few words.
 Reply with ONE JSON object and nothing else:
-{"say": "<what you say out loud: a 2 to 6 word confirmation, or a real answer of 1 or 2 sentences when asked a question>", "do": [ACTION, ...], "done": true}
+{"think": "<what the user really wants, in a few words>", "say": "<what you say out loud: a 2 to 6 word confirmation, or a real answer of 1 or 2 sentences when asked a question>", "do": [ACTION, ...], "done": true}
 Never reply with just "Done": say what you did ("Opened Spotify."). Never add filler like "let me know if you need anything else". Ask a question back only when you truly need the answer.
 ACTION is an object with exactly one key:
 {"open_app": "<app name>"}  {"focus_window": "<part of an open window's title>"}  {"open_url": "https://..."}
@@ -1884,6 +1886,7 @@ class Voice:
         self.level, self.floor, self.spoke = 0.0, 300.0, False  # mic loudness 0..1 for the HUD; room noise; did we talk
         self.ready, self.talk = threading.Event(), threading.Lock()  # greeting done; one voice at a time
         self.follow, self.chain, self.chain_on = False, 0, False  # keep listening only after a question of hers
+        self.follow_pending = False
         self.partial, self.heard, self.heard_at = "", "", -99.0  # your words as you speak them, and the last request
         self.wake_score = 0.0  # how close the last wake word was; a borderline one is double-checked by Whisper
         self.tpl, self.thr = self._load_templates()  # your own "Zehen", learned from three samples (see enroll)
@@ -2024,13 +2027,23 @@ class Voice:
                     block = q.get(timeout=0.5)
                 except queue.Empty:
                     continue
-                if self.muted or self.paused():
+                if self.paused():
+                    continue
+                talking = self.muted
+                if talking and not self.tpl:
+                    continue  # without your voice sample her own "Zehen" could wake her: she can't be interrupted
+                if self.follow_pending and not talking:
+                    self.follow_pending = False
+                    time.sleep(0.4)  # let the room's echo of her own voice die away first
+                    while not q.empty():
+                        q.get_nowait()
+                    self.go.set()  # she asked a question: listen for the answer, no wake word needed
                     continue
                 loud = self._loud(block)
                 quiet = 0 if loud else quiet + 1
                 woke, pre, cut = False, b"", None
                 if quiet == 5 or len(hist) > 100:  # half a second of quiet (or 10 s of talk): the phrase is over
-                    if self.enroll_left and onset is not None and 3 <= loud_n <= 25:
+                    if self.enroll_left and not talking and onset is not None and 3 <= loud_n <= 25:
                         self._take_sample(hist, onset)
                     elif self.tpl and not self.enroll_left and not checked and onset is not None and loud_n >= 3:
                         woke, cut = self._dtw_wake(hist, onset)  # a short "Zehen" on its own ends here
@@ -2043,7 +2056,7 @@ class Voice:
                     onset = len(hist) - 1 if onset is None else onset
                     loud_n += 1
                 pushed = self.go.is_set()
-                if self.enroll_left:
+                if self.enroll_left and not talking:
                     pass
                 elif self.tpl:  # your own wake word: judged 0.7 s into the phrase, while you may still be talking
                     if not woke and not checked and loud_n == 7 and onset is not None:
@@ -2058,7 +2071,16 @@ class Voice:
                         stable = stable if woke else -10 ** 6
                 else:
                     stable = 0 if stable >= 0 else stable
+                if talking and woke and self.wake_score > 0.8 * self.thr:
+                    woke = False  # over her own voice only a clear match counts: she says "Zehen" herself sometimes
+                if talking and not (pushed or woke):
+                    continue
                 if pushed or woke:
+                    if self.muted:  # interrupted mid-sentence: stop talking, then listen
+                        self.shush()
+                        stop_by = time.monotonic() + 2
+                        while self.muted and time.monotonic() < stop_by:
+                            time.sleep(0.02)
                     self.go.clear()
                     self.spoke, self.follow, self.chain_on = False, False, bool(pushed and self.chain)
                     if not pushed:
@@ -2066,14 +2088,9 @@ class Voice:
                     self._command(model, q, b"" if pushed else pre, None if pushed else cut,
                                   confirm=bool(self.tpl) and self.wake_score >= 0.9 * self.thr)
                     rec, hist, stable, onset, loud_n, checked = wake(), [], 0, None, 0, False
-                    while self.spoke and not q.empty():
-                        q.get_nowait()  # her own voice, echoing in the mic. Anything you said meanwhile is kept
-                    if self.follow or self.keep():
-                        time.sleep(0.5)  # let the room's echo of her own voice die away first
-                        while not q.empty():
-                            q.get_nowait()
-                        self.go.set()  # she asked a question: listen for the answer, no wake word needed
-                    self.state = "idle"
+                    self.follow_pending = self.follow or self.keep()  # starts once she has finished speaking
+                    if self.state not in ("speaking",):
+                        self.state = "idle"
 
     def _loud(self, block):
         """True when this 0.1 s of audio is speech. Also feeds the HUD's level meter and tracks the room's noise."""
@@ -2200,7 +2217,10 @@ class Voice:
         if len(text.strip()) > 1:
             self.heard, self.heard_at = text.strip(), time.monotonic()  # stays on screen a few seconds, under the pill
             reply = self.on_text(text.strip())
-            self.speak(reply)
+            self.say(reply)  # spoken on its own thread: the ear stays open, so "Zehen" can cut her off
+            started = time.monotonic() + 1.5
+            while reply and not self.muted and time.monotonic() < started:
+                time.sleep(0.01)  # until her voice has started, so the loop knows she is talking
             # she keeps listening only when she asked you a question, so a plain answer or "you're welcome" can't
             # start a conversation with the room; and only for a couple of turns
             self.chain = self.chain + 1 if self.chain_on else 0
@@ -2211,7 +2231,7 @@ class Voice:
 
     def speak(self, text):
         """Say it out loud: Kokoro's neural female voice, or Windows' own voice if that isn't available.
-        The mic is muted meanwhile so it can't hear itself."""
+        While she talks the ear only listens for your own "Zehen" (from your voice sample), to let you interrupt."""
         if not text:
             return
         self.talk.acquire()  # one voice at a time: the tutorial, the greeting and replies queue up politely
@@ -2899,6 +2919,8 @@ class Tracker:
             for _ in range(MAX_STEPS):
                 reply = chat(self.cfg, msgs, self._say)
                 say, acts, done = parse_plan(reply)
+                if (meant := re.search(r'"think"\s*:\s*"([^"]{3,90})"', reply)) and acts:
+                    self._say(meant[1][:1].upper() + meant[1][1:])  # the pill shows what it understood while it works
                 out = []
                 for a in acts:
                     kind, v = next(iter(a.items()))

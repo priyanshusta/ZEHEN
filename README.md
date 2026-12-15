@@ -133,10 +133,10 @@ After ZEHEN greets you, say **"Zehen"** at the start of a phrase followed by a p
 
 1. **Wake.** During onboarding, ZEHEN learns three samples of *your* voice saying `"Zehen"` using on-device MFCC + dynamic time warping, paired with Vosk. The wake word only triggers at the start of an utterance, so ordinary conversation (`"that is insane"`) does not wake it.
 2. **Hear.** Your request is transcribed locally by `faster-whisper` (`~0.4 s`, seeded with open window/app names so terms like `"Jupyter"` stay accurate). If you use a Groq key, Groq's Whisper endpoint is used automatically. Vosk serves as a backup transcript to recover common mishearings (`"like"` → `"click"`).
-3. **Plan.** The language model responds with strict JSON actions; anything outside the supported action schema is discarded.
+3. **Plan.** The language model first writes down what you actually mean (what "this" or "the first one" refers to, what a mishearing probably was), shown on the HUD while it works, then responds with strict JSON actions; anything outside the supported action schema is discarded.
 4. **Act.** Opens apps, focuses windows or browser tabs by name, opens URLs, runs web searches, types text, triggers keyboard shortcuts, adjusts volume/media, clicks UI elements by accessible name, and executes PowerShell.
 5. **Look.** PowerShell stdout and accessible UI control lists are fed back to the model so it can verify progress and continue (up to 6 steps per request).
-6. **Answer.** It speaks the outcome aloud via Kokoro 82M, retains recent conversation context, and listens briefly for a follow-up reply without repeating the wake word.
+6. **Answer.** It speaks the outcome aloud via Kokoro 82M, retains recent conversation context, and listens briefly for a follow-up reply without repeating the wake word. Say **"Zehen"** while it is talking to cut it off mid-sentence and give a new request (after voice enrollment, so its own voice never interrupts itself).
 
 ### Screen Awareness (a free, open-source Skydive-style assistant for Windows)
 

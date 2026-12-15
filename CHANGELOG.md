@@ -9,6 +9,9 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   "reply to this"), ZEHEN reads the front window's title, the selected text and all visible text with Windows' built-in
   OCR (offline, about 0.25 s), and attaches a screenshot for vision-capable keys (Gemini, OpenAI). `"screen": false`
   and `"vision": false` turn it off
+- Interrupt by voice: say "Zehen" while she is talking and she stops mid-sentence and listens. Replies are spoken on
+  their own thread so the ear stays open; only your enrolled voice counts over hers
+- Understand first: the planner writes one line of what you actually meant before acting, shown in the pill
 - ZEHEN's own cursor: before it clicks, plays or types, a bevelled arrow glides to the spot (strong ease-in-out,
   at most 0.3 s, retargets mid-glide), opens a ripple where it clicks and carries a chip with a drawn icon saying what
   it is doing. Windows' "Animation effects" off means no gliding

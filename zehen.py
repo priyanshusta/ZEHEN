@@ -750,6 +750,11 @@ ACTION is an object with exactly one key:
 {"wait": "<seconds, max 5>"}  {"ui_list": ""} returns the names of what you can click in the window in front
 {"click": "<name from ui_list>"} clicks it.  {"scroll": "down 6"|"up 6"|"top"|"bottom"}  {"zoom": "in"|"out"}
 {"mouse": "click"|"double"|"right"} clicks wherever the pointer is now (the user points with their hand).
+{"click_text": "<words you can see on screen>"} clicks those words wherever they are, even in pictures or apps with no
+accessible names.  {"read_screen": ""} returns the visible text of the window in front.
+You may be given the user's screen: the front window, any selected text, the visible text, and sometimes a picture.
+Use it to answer "what is this", "summarise this", "explain this error", "reply to this". To rewrite, fix or translate
+selected text, put the new text in a type action: typing replaces the selection.
 To work inside an app: open_app, wait, ui_list, click, type, press enter.
 Set "done": false when you must read an output (powershell, ui_list) before the next step. At most 5 actions per step.
 Chat, questions, advice, jokes and facts: answer in "say" and leave "do" empty. Act, don't ask permission."""
@@ -787,7 +792,8 @@ def audit_action_safety(kind, v):
 
 ACTIONS = {"open_app", "focus_window", "open_url", "search_web", "type", "press", "window", "volume", "media",
            "powershell", "wait", "ui_list", "click", "scroll", "mouse", "zoom", "open_folder", "tab", "switch", "play",
-           "focus_input", "dictate", "system_info", "clipboard", "empty_recycle_bin", "timer", "network", "open_download"}
+           "focus_input", "dictate", "system_info", "clipboard", "empty_recycle_bin", "timer", "network", "open_download",
+           "click_text", "read_screen"}
 FOLDERS = {"desktop": "shell:Desktop", "downloads": "shell:Downloads", "documents": "shell:Personal",
            "pictures": "shell:My Pictures", "music": "shell:My Music", "videos": "shell:My Video"}
 MAX_STEPS = 6
@@ -1284,7 +1290,7 @@ def chat(cfg, messages, note=lambda s, frac=None: None):
     except RuntimeError as cloud_error:
         note(f"{cloud_error}. Using my offline brain.")
         try:
-            return _chat_local(messages, note)
+            return _chat_local(_text_only(messages), note)
         except RuntimeError:
             raise cloud_error  # no offline brain either: say what went wrong with the key
 
@@ -1415,6 +1421,148 @@ def ui_click(name):
                 c.Click()
                 return f"clicked {k}: {n[:50]}"
     return f"no '{name}' here: use ui_list"
+
+
+# --- Seeing the screen: what is in front, read on this PC; a picture only for AI keys that can see ---
+
+_hud_boxes = []  # where ZEHEN's own pill, panel and captions are: blanked out so it never reads itself
+SCREEN_ASK = re.compile(r"\b(?:screen|this|that|these|those|here|selected|selection|highlighted|page|window|article|"
+                        r"email|mail|message|chat|error|code|document|pdf|says?|read|summari[sz]e|explain|translate|"
+                        r"rewrite|reply|respond|answer|look|see|showing|what am i)\b")
+READ_ALOUD = {"read this", "read it", "read that", "read this out", "read it out", "read that out", "read the screen",
+              "read my screen", "read it to me", "read this to me", "read the selection", "read selected text"}
+
+
+def front_window_rect():
+    """(left, top, right, bottom) of the window in front, clamped to the main screen; the whole screen otherwise."""
+    sw, sh = pyautogui.size()
+    if sys.platform == "win32":
+        h = u32.GetForegroundWindow()
+        r = wintypes.RECT()
+        if h and ctypes.windll.user32.GetWindowRect(wintypes.HWND(h), ctypes.byref(r)):
+            box = max(r.left, 0), max(r.top, 0), min(r.right, sw), min(r.bottom, sh)
+            if box[2] - box[0] > 80 and box[3] - box[1] > 60:
+                return box
+    return 0, 0, sw, sh
+
+
+def screen_shot(rect=None):
+    """A picture of the window in front, with ZEHEN's own overlay painted out.
+    ponytail: main monitor only; a window on a second screen is cropped to the first."""
+    from PIL import ImageDraw, ImageGrab
+    rect = rect or front_window_rect()
+    img = ImageGrab.grab(bbox=rect)
+    if _hud_boxes:
+        d = ImageDraw.Draw(img)
+        for x0, y0, x1, y1 in list(_hud_boxes):
+            d.rectangle([x0 - rect[0], y0 - rect[1], x1 - rect[0], y1 - rect[1]], fill="black")
+    return img, rect
+
+
+def ocr(img, timeout=6.0):
+    """Windows' own text recognition (offline, free, about half a second): [(line, (x0, y0, x1, y1), words)] in
+    image pixels, where words is [(word, box)]. Polled like the handwriting recogniser, for the same reason."""
+    from winrt.windows.foundation import AsyncStatus
+    from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap
+    from winrt.windows.media.ocr import OcrEngine
+    from winrt.windows.storage.streams import DataWriter
+    scale = 2.0 if img.width < 1400 else 1.0  # small interface text reads better a little larger
+    limit = OcrEngine.max_image_dimension
+    scale = min(scale, limit / max(img.size))
+    if scale != 1.0:
+        img = img.resize((int(img.width * scale), int(img.height * scale)))
+    writer = DataWriter()
+    writer.write_bytes(img.convert("RGBA").tobytes("raw", "BGRA"))
+    bmp = SoftwareBitmap.create_copy_with_alpha_from_buffer(writer.detach_buffer(), BitmapPixelFormat.BGRA8, img.width,
+                                                            img.height, BitmapAlphaMode.PREMULTIPLIED)
+    engine = OcrEngine.try_create_from_user_profile_languages()
+    if engine is None:
+        raise RuntimeError("Windows has no OCR language installed")
+    op, give_up = engine.recognize_async(bmp), time.monotonic() + timeout
+    while op.status == AsyncStatus.STARTED:
+        if time.monotonic() > give_up:
+            op.cancel()
+            raise RuntimeError("reading the screen took too long")
+        time.sleep(0.01)
+    out = []
+    for line in op.get_results().lines:
+        words = [(w.text, (w.bounding_rect.x / scale, w.bounding_rect.y / scale,
+                           (w.bounding_rect.x + w.bounding_rect.width) / scale,
+                           (w.bounding_rect.y + w.bounding_rect.height) / scale)) for w in line.words]
+        if words:
+            box = (min(b[0] for _, b in words), min(b[1] for _, b in words),
+                   max(b[2] for _, b in words), max(b[3] for _, b in words))
+            out.append((line.text, box, words))
+    return out
+
+
+def locate_text(lines, query):
+    """Where on the picture the words you said are: the centre of the best-matching run of words, or None."""
+    i = best_match(query, [t for t, _, _ in lines], need=0.6)
+    if i is None:
+        return None
+    _, box, words = lines[i]
+    for size in range(1, len(words) + 1):  # the shortest run of words that holds everything you said
+        for start in range(len(words) - size + 1):
+            run = words[start:start + size]
+            if best_match(query, [" ".join(w for w, _ in run)], need=0.99) == 0:
+                box = (min(b[0] for _, b in run), min(b[1] for _, b in run),
+                       max(b[2] for _, b in run), max(b[3] for _, b in run))
+                return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2  # close but not exact: the middle of the line
+
+
+def screen_text(limit=3000):
+    """The visible text of the window in front, top to bottom."""
+    img, _ = screen_shot()
+    return "\n".join(t for t, _, _ in ocr(img))[:limit]
+
+
+def click_text(query):
+    """Click words you can see, anywhere in the window in front: buttons with no accessible name, text in pictures,
+    canvas apps, games' menus."""
+    img, rect = screen_shot()
+    spot = locate_text(ocr(img), query)
+    if spot is None:
+        return f"no '{query}' on screen"
+    pyautogui.click(rect[0] + spot[0], rect[1] + spot[1])
+    return f"clicked {query}"
+
+
+def selected_text():
+    """What you have highlighted in the app in front, read through UI Automation (no clipboard involved)."""
+    try:
+        import uiautomation as auto
+        c = auto.GetFocusedControl()
+        p = c.GetTextPattern() if c else None
+        if p:
+            return "".join(r.GetText(-1) for r in p.GetSelection()).strip()[:4000]
+    except Exception:
+        pass
+    return ""
+
+
+def vision_ok(cfg):
+    """True when the saved key's service can look at pictures. Groq's free model can't; Gemini and OpenAI can."""
+    ep = llm_endpoint(cfg)
+    if not ep or not cfg.get("vision", True):
+        return False
+    return cfg.get("llm", {}).get("vision", provider_of(ep[2], cfg.get("llm", {})) in ("Gemini", "OpenAI"))
+
+
+def jpeg_data_url(img, width=1280):
+    import base64
+    if img.width > width:
+        img = img.resize((width, int(img.height * width / img.width)))
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=70)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _text_only(messages):
+    """The same conversation without pictures, for a brain that can't see."""
+    return [{**m, "content": " ".join(p.get("text", "") for p in m["content"] if p.get("type") == "text")}
+            if isinstance(m["content"], list) else m for m in messages]
 
 
 ORDINALS = {"first": 1, "1st": 1, "top": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
@@ -1986,7 +2134,10 @@ def make_detector():
 # --- First run: one checklist for everything ZEHEN needs. What is already on this PC is skipped. ---
 
 SETUP_MODULES = {"vosk": "vosk", "sounddevice": "sounddevice", "faster_whisper": "faster-whisper",
-                 "kokoro_onnx": "kokoro-onnx", "uiautomation": "uiautomation"}
+                 "kokoro_onnx": "kokoro-onnx", "uiautomation": "uiautomation", "PIL": "pillow",
+                 "winrt.windows.media.ocr": "winrt-Windows.Media.Ocr==3.2.1",
+                 "winrt.windows.graphics.imaging": "winrt-Windows.Graphics.Imaging==3.2.1",
+                 "winrt.windows.storage.streams": "winrt-Windows.Storage.Streams==3.2.1"}
 
 
 def _missing_packages():
@@ -2540,6 +2691,16 @@ class Tracker:
                                     r"\bdownload (?:everything|what you need)\b", fold(text)):
             self.setup.start()
             return "Checking what I need. I'll only fetch what's missing."
+        if t in READ_ALOUD:  # no AI needed: read the selection, else the window's text
+            try:
+                words = selected_text() or screen_text(1200)
+            except Exception:
+                words = ""
+            if not words:
+                return "I can't see any text to read here."
+            words = " ".join(words.split())
+            self._say(words[:200])
+            return words[:700]
         alts = self.voice.alts if self.voice else []
         for heard in [text, *alts]:  # the other ear may have caught it ("click" for "like"): try every version
             quick = quick_command(heard, self.apps)
@@ -2577,11 +2738,13 @@ class Tracker:
             return ("I can't find that here." if bad else "")
         windows = "; ".join(t[:40] for _, t in list_windows()[:10]) or "none"
         earlier = "".join(f"Earlier: {e}\n" for e in self.memory)  # so "now click the first one" makes sense
+        screen, image = self._look(text)
+        ask = (f"Installed apps: {', '.join(n for n, _ in self.apps[:80])}\nOpen windows: {windows}\n{screen}{earlier}"
+               + (f"Another transcript of the same audio: {alts[0]}\n" if alts else "")
+               + f"Request (from speech recognition): {text}")
         msgs = [{"role": "system", "content": ASK_SYSTEM},
-                {"role": "user", "content": f"Installed apps: {', '.join(n for n, _ in self.apps[:80])}\n"
-                                            f"Open windows: {windows}\n{earlier}"
-                                            + (f"Another transcript of the same audio: {alts[0]}\n" if alts else "")
-                                            + f"Request (from speech recognition): {text}"}]
+                {"role": "user", "content": [{"type": "text", "text": ask},
+                                             {"type": "image_url", "image_url": {"url": image}}] if image else ask}]
         self._say("")
         say, acts, failed, worked = "", [], [], []
         self.chatty = False
@@ -2624,6 +2787,27 @@ class Tracker:
         self.memory = (self.memory + [f"{text} => {self.reply}"])[-5:]
         return self.reply
 
+    def _look(self, text):
+        """What the user is looking at, for requests about the screen ("this", "summarise", "what is this error"):
+        the front window's title, the selected text and the visible text, all read on this PC; plus a picture when
+        the saved key's service can see. Everything else gets only the window title. Returns (text, image or None)."""
+        front = ""
+        if sys.platform == "win32" and (h := u32.GetForegroundWindow()):
+            front = window_text(h)[:80]
+        screen = f"Front window: {front}\n" if front else ""
+        if not self.cfg.get("screen", True) or not SCREEN_ASK.search(fold(text)):
+            return screen, None
+        self._say("Looking at your screen")
+        try:
+            sel = selected_text()
+            img, _ = screen_shot()
+            visible = "\n".join(t for t, _, _ in ocr(img))[:2500]
+        except Exception:
+            return screen, None  # no OCR on this PC: the window title still helps
+        screen += (f"Selected text: {sel}\n" if sel else "") + (
+            f"Visible text in that window (read by OCR, top to bottom):\n{visible}\n" if visible else "")
+        return screen, (jpeg_data_url(img) if vision_ok(self.cfg) else None)
+
     @staticmethod
     def _describe(kind, v, past=False):
         """One honest phrase for an action: "Opening Spotify" while it runs, "Opened Spotify" when it has."""
@@ -2638,6 +2822,7 @@ class Tracker:
                      "wait": ("Waiting", "Waited"), "volume": ("Volume {}", "Volume {}"), "window": ("Window {}", "Window {}"),
                      "media": ("Media", "Media"), "mouse": ("Clicking", "Clicked"), "zoom": ("Zooming", "Zoomed"),
                      "focus_input": ("Finding the text box", "Ready to type"), "dictate": ("Ready to type", "Ready to type"),
+                     "click_text": ("Clicking {}", "Clicked {}"), "read_screen": ("Reading the screen", "Read the screen"),
                      "system_info": ("Checking system status", "Checked system status"),
                      "clipboard": ("Accessing clipboard", "Accessed clipboard"),
                      "empty_recycle_bin": ("Emptying recycle bin", "Emptied recycle bin"),
@@ -2742,7 +2927,18 @@ class Tracker:
         elif kind == "ui_list":
             return ui_list()
         elif kind == "click":
-            return ui_click(v)
+            out = ui_click(v)
+            if out.startswith("no '"):  # no accessible name for it: find the words on screen instead
+                try:
+                    out2 = click_text(v)
+                    return out2 if out2.startswith("clicked") else out
+                except Exception:
+                    return out
+            return out
+        elif kind == "click_text":
+            return click_text(v)
+        elif kind == "read_screen":
+            return screen_text(2500) or "(no text found on screen)"
         elif kind == "system_info":
             if v in ("battery", "power"):
                 return system_battery()
@@ -3324,6 +3520,7 @@ class HUD:
         x0, y0 = self.W - w - px(16), px(16)
         self.panel.geometry(f"{w}x{h}+{x0}+{y0}")
         self.pill_bottom = y0 + h
+        _hud_boxes[:] = [(x0, y0, x0 + w, y0 + h), (self.W - px(340), y0 + h, self.W, y0 + h + px(90))]  # pill, captions
         self.dwell(now, w, h, x0, y0)
 
     def dwell(self, now, w, h, x0, y0):
@@ -3919,6 +4116,40 @@ def selftest():
         assert len(got) == 3 and all("oil" in [c.lower() for c in cands] for cands in got), got
         assert list_windows() is not None
         assert isinstance(ui_list(), str)  # UI Automation answers (whatever window is in front)
+    # seeing the screen
+    from PIL import Image
+    if sys.platform == "win32":  # Windows OCR on a picture with known words, and finding them again
+        from PIL import ImageDraw, ImageFont
+        pic = Image.new("RGB", (900, 220), "white")
+        pen = ImageDraw.Draw(pic)
+        font = ImageFont.truetype(r"C:\Windows\Fonts\segoeui.ttf", 30)
+        pen.text((40, 40), "Subscribe to the channel", font=font, fill="black")
+        pen.text((40, 140), "Settings      Help      Sign out", font=font, fill="black")
+        found = ocr(pic)
+        spot = locate_text(found, "sign out")
+        assert spot and 300 < spot[0] < 430 and 140 < spot[1] < 190, (found, spot)
+        assert locate_text(found, "banana") is None
+    assert _text_only([{"role": "user", "content": [{"type": "text", "text": "hi"},
+                                                     {"type": "image_url", "image_url": {"url": "x"}}]}]) == [
+        {"role": "user", "content": "hi"}]
+    gem, groq = {"llm": {"api_key": "AIza" + "x" * 30}}, {"llm": {"api_key": "gsk_" + "x" * 30}}
+    assert vision_ok(gem) and not vision_ok(groq) and not vision_ok({}) and not vision_ok({**gem, "vision": False})
+    fakes = {"screen_shot": lambda rect=None: (Image.new("RGB", (40, 30), "white"), (0, 0, 40, 30)),
+             "ocr": lambda img, timeout=6.0: [("Error 404: page not found", (0, 0, 1, 1), [])],
+             "selected_text": lambda: "the picked words"}
+    real = {k: globals()[k] for k in fakes}
+    globals().update(fakes)
+    try:
+        lt = Tracker(None, gem, start=False)
+        screen, image = lt._look("what does this error mean")
+        assert "Error 404" in screen and "the picked words" in screen and image.startswith("data:image/jpeg;base64,")
+        lt.cfg = groq
+        screen, image = lt._look("summarise this page")
+        assert "Error 404" in screen and image is None  # Groq's free model can't see: words only, no picture
+        screen, image = lt._look("open spotify")
+        assert "Error 404" not in screen and image is None  # not about the screen: nothing is read or sent
+    finally:
+        globals().update(real)
     make_detector()  # model + mediapipe binaries load (catches broken .exe bundles)
     print("selftest ok")
 

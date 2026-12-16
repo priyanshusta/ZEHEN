@@ -360,20 +360,9 @@ if sys.platform == "win32":
     _send_mouse = ctypes.WINFUNCTYPE(wintypes.UINT, wintypes.UINT, ctypes.POINTER(_MINPUT), ctypes.c_int)(
         ("SendInput", ctypes.windll.user32))
 
-
-def pen(x, y, flags=0):
-    """Real mouse input at screen pixel (x, y) through SendInput, the same events a physical mouse makes. Paint's
-    pen loses many of pyautogui's cursor jumps (dashed and missing lines); it never loses these.
-    flags: 0 to move, 0x0002 to press the left button there, 0x0004 to release it."""
-    vx, vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)  # the virtual desktop: every monitor
-    vw, vh = max(2, u32.GetSystemMetrics(78)), max(2, u32.GetSystemMetrics(79))
-    inp = _MINPUT(0, _MOUSEINPUT(round((x - vx) * 65535 / (vw - 1)), round((y - vy) * 65535 / (vh - 1)), 0,
-                                 0x0001 | 0x8000 | 0x4000 | flags, 0, 0))  # MOVE | ABSOLUTE | VIRTUALDESK
-    _send_mouse(1, ctypes.byref(inp), ctypes.sizeof(_MINPUT))
-
     class SYSTEM_POWER_STATUS(ctypes.Structure):
-        _fields_ = [("ACLineStatus", ctypes.c_byte), ("BatteryFlag", ctypes.c_byte),
-                    ("BatteryLifePercent", ctypes.c_byte), ("SystemStatusFlag", ctypes.c_byte),
+        _fields_ = [("ACLineStatus", wintypes.BYTE), ("BatteryFlag", wintypes.BYTE),
+                    ("BatteryLifePercent", wintypes.BYTE), ("SystemStatusFlag", wintypes.BYTE),
                     ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
 
     class MEMORYSTATUSEX(ctypes.Structure):
@@ -385,6 +374,17 @@ def pen(x, y, flags=0):
 
     k32.GetSystemPowerStatus.argtypes = [ctypes.POINTER(SYSTEM_POWER_STATUS)]
     k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(MEMORYSTATUSEX)]
+
+
+def pen(x, y, flags=0):
+    """Real mouse input at screen pixel (x, y) through SendInput, the same events a physical mouse makes. Paint's
+    pen loses many of pyautogui's cursor jumps (dashed and missing lines); it never loses these.
+    flags: 0 to move, 0x0002 to press the left button there, 0x0004 to release it."""
+    vx, vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)  # the virtual desktop: every monitor
+    vw, vh = max(2, u32.GetSystemMetrics(78)), max(2, u32.GetSystemMetrics(79))
+    inp = _MINPUT(0, _MOUSEINPUT(round((x - vx) * 65535 / (vw - 1)), round((y - vy) * 65535 / (vh - 1)), 0,
+                                 0x0001 | 0x8000 | 0x4000 | flags, 0, 0))  # MOVE | ABSOLUTE | VIRTUALDESK
+    _send_mouse(1, ctypes.byref(inp), ctypes.sizeof(_MINPUT))
 
 
 def unicode_events(text):
@@ -8803,7 +8803,7 @@ def selftest():
     assert qc("calculate 100 divided by 4")[0] == "It's 25."
     assert qc("15 percent of 80")[0] == "15% of 80 is 12."
     assert isinstance(qc("battery")[0], str)
-    assert isinstance(qc("memory usage")[0], str)
+    assert qc("memory usage")[0].startswith("Memory usage is at") if sys.platform == "win32" else isinstance(qc("memory usage")[0], str)
     assert isinstance(qc("read clipboard")[0], str)
     assert qc("set timer 10 seconds")[0] == "Timer set for 10 seconds." and qc("set timer 10 seconds")[1] == []
     assert _voice_timer.status().startswith("You have")

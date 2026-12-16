@@ -3238,7 +3238,17 @@ def ag_send_box(h, new_chat=False, chat_title=None):
             items = _ag_controls(h)
     elif chat_title and ag_select_chat(h, chat_title, items):
         items = _ag_controls(h)
-    return next((c for k, n, c in items if k in ("ComboBoxControl", "EditControl") and "message" in n.lower()), None)
+    find = lambda its: next((c for k, n, c in its if k in ("ComboBoxControl", "EditControl") and "message" in n.lower()), None)
+    for _ in range(6):  # a chat that was just opened draws its box a moment later: look again for up to 3 s
+        if box := find(items):
+            return box
+        time.sleep(0.5)
+        items = _ag_controls(h)
+    if not new_chat and any(ui_press(c) for k, n, c in items if n == "New Conversation"):  # still none: a fresh chat
+        trace("message box missing: started a new conversation instead")
+        time.sleep(1.0)
+        return find(_ag_controls(h))
+    return None
 
 
 # Drawing: one shape per line on a 0-1000 canvas, so any brain can write it (ZEHEN's own, Claude or Antigravity) and
@@ -3275,18 +3285,26 @@ BRAIN_MODES = (("off", "Off"), ("asked", "Asked"), ("always", "Always"))  # who 
 
 DRAW_HELP = ("one shape per line, numbers on a 0-1000 canvas (x right, y down): circle cx cy r | ellipse cx cy rx ry | "
              "line x1 y1 x2 y2 | arrow x1 y1 x2 y2 | rect x y w h | poly x1 y1 x2 y2 x3 y3 ... (open path) | "
-             "polygon x1 y1 x2 y2 x3 y3 ... (closed) | text x y words (centred on x y)")
+             "polygon x1 y1 x2 y2 x3 y3 ... (closed) | curve x1 y1 x2 y2 x3 y3 ... (a smooth line through the points) | "
+             "blob x1 y1 x2 y2 x3 y3 ... (a smooth closed shape through the points) | text x y words (centred on x y)")
 DRAW_BRIEF = ("\n\n(ZEHEN, my assistant, will draw your answer for me. Reply with ONLY a drawing script, no other words: "
               + DRAW_HELP + ". Separate shapes with ; or new lines. Draw it like a picture-book illustration: 15 to 40 "
               "shapes with real details (a house: walls, roof, door and knob, windows with panes, chimney, path), using "
-              "the whole canvas.)")
+              "the whole canvas. Sketch like a person: curve and blob for anything natural or soft (clouds, trees, bushes, "
+              "hills, smoke, faces, hair, animals, petals, water), straight lines and rects only for built things. "
+              "It's drawn in outlines with nothing filled, so nothing hides what's behind it: no "
+              "full-canvas sky or ground boxes, and no hill or ground line drawn across the house.)")
 DRAW_SYSTEM = ("You are an illustrator for a drawing robot. Reply with ONLY a drawing script, nothing else: " + DRAW_HELP
                + ". Draw like a picture-book illustration with 20 to 40 shapes and real details, using the whole canvas. "
+               "Outlines only, nothing filled: never draw a shape across another (no full-canvas boxes behind things). "
+               "Sketch like a person: curve and blob for anything natural or soft, straight lines only for built things. "
                "Example, a house:\nline 40 880 960 880\nrect 250 470 500 410\npolygon 200 480 500 220 800 480\n"
-               "rect 620 270 60 130\ncircle 660 230 18\ncircle 690 190 24\ncircle 730 150 30\nrect 450 680 100 200\n"
+               "rect 620 270 60 130\ncurve 650 255 630 215 675 185 650 140 690 95\nrect 450 680 100 200\n"
                "circle 532 780 8\nrect 300 540 110 100\nline 355 540 355 640\nline 300 590 410 590\nrect 590 540 110 100\n"
                "line 645 540 645 640\nline 590 590 700 590\npoly 470 880 430 990\npoly 530 880 570 990\ncircle 150 150 60\n"
-               "line 150 60 150 30\nline 240 150 270 150\nline 215 85 240 60\nrect 855 680 30 200\ncircle 870 620 80")
+               "line 150 60 150 30\nline 240 150 270 150\nline 215 85 240 60\npoly 860 880 865 700\npoly 885 880 880 700\n"
+               "blob 870 520 940 560 960 640 900 700 830 690 790 620 815 550\n"
+               "curve 0 880 120 860 250 875\ncurve 750 875 880 860 1000 880")
 BASIC_SHAPE = re.compile(r"\b(?:circle|circles|square|squares|rectangle|triangle|line|lines|arrow|star|oval|ellipse|"
                          r"box|dot|spiral|hexagon|pentagon)\b")
 DRAW_JOB = re.compile(r"\b(?:draw|drawing|sketch|diagram|illustrat\w*|doodle|paint (?:a|an|me))\b|\bdraw(?!er|n\b|s\b)[a-z]{3,}"
@@ -3295,7 +3313,7 @@ DRAW_JOB = re.compile(r"\b(?:draw|drawing|sketch|diagram|illustrat\w*|doodle|pai
                       r"|\b(?:in|on) (?:paint|painting|excalidraw|the canvas|the whiteboard)\b.*\b(?:make|create|add)\b"
                       r"|\b(?:make|create|add|put)\s+(?:a|an|another|one|two|three|some)?\s*(?:perfect\s+|big\s+|small\s+)?"
                       r"(?:circles?|squares?|triangles?|stars?|rectangles?|ovals?|lines?|arrows?|boxes|box|hearts?)\b")
-_DRAW_NAMES = {"rectangle": "rect", "box": "rect", "square": "rect", "polyline": "poly", "path": "poly", "curve": "poly",
+_DRAW_NAMES = {"rectangle": "rect", "box": "rect", "square": "rect", "polyline": "poly", "path": "poly",
                "label": "text", "write": "text"}
 _DRAW_NEED = {"circle": 3, "ellipse": 4, "line": 4, "arrow": 4, "rect": 4}
 
@@ -3304,11 +3322,11 @@ def parse_draw(script):
     """A drawing script -> [(kind, numbers, words)]. Forgiving: shapes split by new lines or ';', commas and
     brackets ignored, words before the shape name skipped, and O / l read as 0 / 1 in numbers (OCR)."""
     shapes = []
-    script = re.sub(r"\s+(?=(?:circle|ellipse|line|arrow|rect|rectangle|box|square|poly|polyline|path|curve|polygon|"
-                    r"text|label)\s+-?\d)", "\n", str(script or ""), flags=re.I)  # an app's answer read as one line
+    script = re.sub(r"\s+(?=(?:circle|ellipse|line|arrow|rect|rectangle|box|square|poly|polyline|path|curve|blob|"
+                    r"polygon|text|label)\s+-?\d)", "\n", str(script or ""), flags=re.I)  # an app's answer read as one line
     for raw in re.split(r"[\n;]+|\s\|\s", script):  # " | " between shapes, as Groq writes it
-        m = re.search(r"\b(circle|ellipse|line|arrow|rect|rectangle|box|square|poly|polyline|path|curve|polygon|text|"
-                      r"label|write)\b(.*)", raw, re.I)
+        m = re.search(r"\b(circle|ellipse|line|arrow|rect|rectangle|box|square|poly|polyline|path|curve|blob|polygon|"
+                      r"text|label|write)\b(.*)", raw, re.I)
         if not m:
             continue
         kind, rest = _DRAW_NAMES.get(m[1].lower(), m[1].lower()), m[2]
@@ -3322,7 +3340,7 @@ def parse_draw(script):
                                                                         re.sub(r"[Oo]", "0", re.sub(r"[lI|]", "1", rest)))]
         if kind in _DRAW_NEED and len(nums) >= _DRAW_NEED[kind]:
             shapes.append((kind, nums[:_DRAW_NEED[kind]], ""))
-        elif kind in ("poly", "polygon") and len(nums) >= 4:
+        elif kind in ("poly", "polygon", "curve", "blob") and len(nums) >= 4:
             shapes.append((kind, nums[:len(nums) // 2 * 2][:80], ""))
     return shapes[:200]
 
@@ -3358,6 +3376,21 @@ def fit_drawing(shapes, margin=70):
     return out
 
 
+def smooth_path(pts, closed=False, steps=10):
+    """A smooth curve through every point (Catmull-Rom), the way a hand sketches it: no corners."""
+    if len(pts) < 3:
+        return list(pts)
+    ring = [pts[-1]] + pts + pts[:2] if closed else [pts[0]] + pts + [pts[-1]]
+    out = []
+    for i in range(1, len(ring) - 2):
+        (x0, y0), (x1, y1), (x2, y2), (x3, y3) = ring[i - 1:i + 3]
+        for s in range(steps):
+            t = s / steps
+            out.append(tuple(0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t
+                                    + (3 * b - a - 3 * c + d) * t ** 3) for a, b, c, d in ((x0, x1, x2, x3), (y0, y1, y2, y3))))
+    return out + [pts[0] if closed else pts[-1]]
+
+
 def draw_paths(shapes):
     """Every shape as stroke(s) of canvas points, plus the texts: ([[(x, y), ...], ...], [(x, y, words)])."""
     strokes, texts = [], []
@@ -3377,6 +3410,8 @@ def draw_paths(shapes):
                 a, k = math.atan2(y2 - y1, x2 - x1), min(30.0, math.hypot(x2 - x1, y2 - y1) / 3)
                 for d in (2.6, -2.6):
                     strokes.append([(x2, y2), (x2 + k * math.cos(a + d), y2 + k * math.sin(a + d))])
+        elif kind in ("curve", "blob"):
+            strokes.append(smooth_path(list(zip(n[0::2], n[1::2])), kind == "blob"))
         elif kind == "text":
             texts.append((n[0], n[1], words))
     return strokes, texts
@@ -3403,12 +3438,13 @@ def excalidraw_clip(shapes, scale=0.8):
                         "width": w, "height": h, "text": words, "originalText": words, "fontSize": fs, "fontFamily": 5,
                         "textAlign": "center", "verticalAlign": "middle", "lineHeight": 1.25, "autoResize": True})
         else:
-            pts = list(zip(n[0::2], n[1::2])) + ([(n[0], n[1])] if kind == "polygon" else [])
+            pts = list(zip(n[0::2], n[1::2])) + ([(n[0], n[1])] if kind in ("polygon", "blob") else [])
             rel = [[S(x - pts[0][0]), S(y - pts[0][1])] for x, y in pts]
             xs, ys = [p[0] for p in rel], [p[1] for p in rel]
             els.append({**base, "type": "arrow" if kind == "arrow" else "line", "x": S(pts[0][0]), "y": S(pts[0][1]),
                         "width": max(xs) - min(xs), "height": max(ys) - min(ys), "points": rel,
-                        **({"endArrowhead": "arrow", "startArrowhead": None} if kind == "arrow" else {})})
+                        **({"endArrowhead": "arrow", "startArrowhead": None} if kind == "arrow" else {}),
+                        **({"roundness": {"type": 2}} if kind in ("curve", "blob") else {})})
     return json.dumps({"type": "excalidraw/clipboard", "elements": els, "files": {}})
 
 
@@ -3469,7 +3505,7 @@ def ag_pick_model(h, want):
     btn = next((c for k, n, c in _ag_controls(h) if n.startswith("Select model")), None)
     if btn is None:
         return
-    current = (re.search(r"current: (.+?)(?:\.|$)", btn.Name or "") or [None, ""])[1].strip()
+    current = (re.search(r"current: (.+?)(?:\.(?:\s|$)|$)", btn.Name or "") or [None, ""])[1].strip()  # "5.5" keeps its dot
     import uiautomation as auto
     try:  # its menus open from the keyboard (a plain "press" doesn't open them): focus the button, then Enter
         btn.SetFocus()
@@ -3847,6 +3883,20 @@ def ag_box_text(box):
         return ""
 
 
+def ag_clear(h, box=None):
+    """Empty Antigravity's composer: the text and any picture still attached from a message that never left."""
+    pyautogui.hotkey("ctrl", "a")
+    pyautogui.press("backspace")
+    for k, n, c in _ag_controls(h):
+        if k == "ButtonControl" and re.match(r"Remove .+\.(png|jpe?g|gif|webp|bmp)$", n, re.I):
+            ui_press(c)
+    if box is not None:
+        try:
+            box.SetFocus()  # removing a picture moves the keyboard away from the box
+        except Exception:
+            pass
+
+
 def ag_submit(h, box):
     """Send what's in Antigravity's box and make sure it left (the box empties): its own Send button first,
     Enter if that didn't take. False if it's still sitting there."""
@@ -3935,14 +3985,14 @@ def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None
                     ag_pick_model(h, model)
                 except Exception:
                     pass  # its menu changed: the chat keeps the model it has
+                time.sleep(0.4)  # picking a model redraws the composer: the box found before is gone
+                box = ag_send_box(h) or box
             try:
                 box.SetFocus()  # the box takes the keyboard without a click
             except Exception:
                 if not hide:
                     quiet_click(box)
-            if ag_box_text(box):  # an earlier message that never left: not mixed into this one
-                pyautogui.hotkey("ctrl", "a")
-                pyautogui.press("backspace")
+            ag_clear(h, box)  # an earlier message (or picture) that never left: not mixed into this one
         else:  # Claude: start a new session with Ctrl+N inside the alpha=0 window (never open a claude:// link!)
             if new_chat:
                 time.sleep(0.35)
@@ -3960,11 +4010,46 @@ def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.35)
         if key == "antigravity":
+            probe = " ".join(prompt.split())[:24]
+
+            def landed(wait=2.0):  # Antigravity reports what's in its box a moment late: keep looking
+                t_end = time.monotonic() + wait
+                while time.monotonic() < t_end:
+                    if probe in " ".join(ag_box_text(box).split()):
+                        return True
+                    time.sleep(0.2)
+                return False
+            if probe and not landed():  # some builds ignore a paste: find the box and type it instead
+                box = ag_send_box(h) or box
+                try:
+                    box.SetFocus()
+                except Exception:
+                    pass
+                time.sleep(0.2)
+                for attempt in range(2):  # a picture still being attached can swallow the first try
+                    pyautogui.hotkey("ctrl", "a")
+                    pyautogui.press("backspace")
+                    for i, line in enumerate(prompt.split("\n")):
+                        if i:
+                            pyautogui.hotkey("shift", "enter")  # a new line, never an early send
+                        type_text(line)
+                        time.sleep(0.02)
+                    trace("paste ignored: typed the message instead")
+                    if landed(wait=4.0):
+                        break
+                    box = ag_send_box(h) or box
+                    try:
+                        box.SetFocus()
+                    except Exception:
+                        pass
+                else:
+                    ag_clear(h)  # don't leave it half-sent in the box
+                    trace("message never reached the box")
+                    return "it didn't take the message"
             sent = ag_submit(h, box)
             trace("submitted:", sent, "| title:", window_text(h)[:40])
             if not sent:
-                pyautogui.hotkey("ctrl", "a")  # don't leave it half-sent in the box
-                pyautogui.press("backspace")
+                ag_clear(h)  # don't leave it half-sent in the box
                 return "it didn't take the message"
         else:
             pyautogui.press("enter")
@@ -6214,15 +6299,23 @@ class Tracker:
             time.sleep(0.02)
             pen(*pts[-1], 0x0004)  # release
             time.sleep(0.012)
+        def tap(x, y):  # a held press: Paint ignores a click it doesn't see go down
+            pen(x, y)
+            time.sleep(0.05)
+            pen(x, y, 0x0002)
+            time.sleep(0.06)
+            pen(x, y, 0x0004)
+            time.sleep(0.35)
         for x, y, words in texts:
             if self.paused or ui_click("Text").startswith("no '"):
                 break
             px_, py_ = to_px(x, y)
-            pyautogui.click(px_ - 4 * len(words), py_ - 9, _pause=False)
-            time.sleep(0.3)
+            tap(px_ - 4 * len(words), py_ - 9)
             type_text(words)
             time.sleep(0.15)
-            ui_click("Pencil")  # picking a tool commits the text box
+            tap(x0 + 3, y0 + 3)  # a click outside the box keeps the words (picking a tool would throw them away)
+        if texts:
+            ui_click("Pencil")
         return f"drew {len(shapes)} shapes in Paint"
 
     def _hand_off(self, key, request):
@@ -9193,6 +9286,12 @@ def selftest():
     assert [k for k, _, _ in one_line] == ["line", "rect", "polygon", "circle", "text"] and one_line[4][2] == "My house"
     piped = parse_draw("rect 200 300 400 200 | line 200 300 400 300 | poly 1 2 3 4 | text 300 250 House")
     assert piped[0][1] == [200.0, 300.0, 400.0, 200.0] and piped[2][1] == [1.0, 2.0, 3.0, 4.0] and piped[3][2] == "House"
+    soft = parse_draw("curve 0 500 250 400 500 500 750 600 1000 500 blob 400 300 600 300 600 500 400 500")
+    assert [k for k, _, _ in soft] == ["curve", "blob"]
+    wave, ring = draw_paths(soft)[0]
+    assert wave[0] == (0.0, 500.0) and wave[-1] == (1000.0, 500.0) and (250.0, 400.0) in wave and len(wave) > 30
+    assert ring[0] == ring[-1] == (400.0, 300.0) and min(x for x, _ in ring) < 400  # rounded, bulging past the points
+    assert json.loads(excalidraw_clip(soft))["elements"][1]["roundness"] == {"type": 2}
     small = fit_drawing(parse_draw("rect 300 300 200 200; line 300 300 400 200; line 500 300 400 200"))
     xs = [v for _, n, _ in small for v in (n[0::2] if _ != "rect" else [n[0], n[0] + n[2]])]
     assert round(min(xs)) == 213 and round(max(xs)) == 787 and round(small[1][1][3]) == 70  # fills the canvas, centred

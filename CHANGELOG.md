@@ -4,6 +4,18 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+### Added
+- Drawing in curves: the script gains `curve` (a smooth line through points) and `blob` (a smooth closed shape),
+  so clouds, trees, hills, smoke and water come out hand-sketched instead of boxy, in Paint and in Excalidraw
+
+### Fixed
+- Antigravity hand-off: when its message box ignores a paste, ZEHEN types the message instead (new lines never
+  send early), checks it really landed, and says so honestly if it didn't
+- A picture left attached by a message that never left is removed, so it never rides along with the next one
+- The model check read "Claude Sonnet 5.5 Medium" as "Claude Sonnet 5" and reopened the model menu every time
+- Labels in Paint ("HOME" on a drawing) were thrown away when switching back to the pencil: now they stay
+- Drawings no longer put full-canvas sky boxes or hill lines across the house (Paint draws outlines only)
+
 ## [0.5.0] · 2026-12-16 · "Brain and hands"
 
 ### Added

@@ -392,22 +392,22 @@
   .sub-modes > div { padding: 11px 14px; border: 1px solid var(--cyan-deep); background: rgba(8,18,26,.7); font-size: 13.5px; color: var(--muted); }
   .sub-modes b { display: block; font: 600 12px var(--mono); color: var(--text); margin-bottom: 3px; }
   .sub-foot { display: flex; flex-wrap: wrap; gap: 20px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--cyan-deep); font: 500 13px var(--mono); }
-  .alt-grid { display: flex; flex-direction: column; gap: 18px; margin-top: 20px; }
-  .key.alt-free { border: 1px solid var(--cyan-deep); }
+  .alt-grid { display: grid; grid-template-columns: minmax(270px, 1fr) 2.15fr; gap: 18px; margin-top: 20px; align-items: stretch; }
+  .key.alt-free { border: 1px solid var(--cyan-deep); display: flex; flex-direction: column; }
   .alt-keys { margin-top: 8px; border-top: 1px solid var(--cyan-deep); padding-top: 10px; }
   .alt-keys summary { cursor: pointer; font: 500 12.5px var(--mono); color: var(--cyan); list-style: none; }
   .alt-keys summary::-webkit-details-marker { display: none; }
   .alt-keys summary::after { content: " +"; color: var(--muted); }
   .alt-keys[open] summary::after { content: " −"; }
   .alt-key-list { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 10px; font: 500 12.5px var(--mono); }
-  /* full-width Buddy Swing arcade card */
-  .key.game { background: linear-gradient(180deg, rgba(6,16,23,.95), rgba(3,7,10,.98)); border: 1px solid var(--cyan-dim); box-shadow: 0 0 32px rgba(0,229,255,.07); padding: 22px 24px 18px; }
+  /* Buddy Swing arcade card */
+  .key.game { background: linear-gradient(180deg, rgba(6,16,23,.95), rgba(3,7,10,.98)); border: 1px solid var(--cyan-dim); box-shadow: 0 0 32px rgba(0,229,255,.07); padding: 20px 22px 16px; display: flex; flex-direction: column; }
   .key.game h3 { align-items: center; }
   .game-title { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .game-tag { font: 600 10.5px var(--mono); letter-spacing: .12em; color: var(--cyan); border: 1px solid var(--cyan-deep); background: rgba(0,229,255,.06); padding: 3px 8px; border-radius: 99px; }
   #sw-best { border: 1px solid rgba(61,255,154,.4); background: rgba(61,255,154,.08); padding: 4px 10px; border-radius: 99px; }
   .game-stage { position: relative; overflow: hidden; border: 1px solid var(--cyan-deep); border-radius: 6px; background: #03070a; }
-  .key.game canvas { display: block; width: 100%; height: 300px; border: 0; outline: none; }
+  .key.game canvas { display: block; width: 100%; height: 260px; border: 0; outline: none; }
   .key.game canvas:focus-visible { box-shadow: inset 0 0 0 1px var(--cyan); }
   .game-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 18px; text-align: center; background: radial-gradient(circle at 50% 45%, rgba(3,7,10,.28), rgba(3,7,10,.72)); backdrop-filter: blur(2px); transition: opacity .2s ease; z-index: 2; }
   .game-overlay.hidden { opacity: 0; pointer-events: none; }
@@ -464,7 +464,7 @@
     .in, .reveal { opacity: 1; transform: none; }
   }
   @media (max-width: 960px) {
-    .keys, .sub-flow, .sub-modes { grid-template-columns: 1fr; }
+    .keys, .sub-flow, .sub-modes, .alt-grid { grid-template-columns: 1fr; }
     .stage .vids { grid-template-columns: 1fr 1fr; } .stage .vid:nth-child(3) { display: none; }
     .stage .search { width: 60%; }
     .hero, .duo { grid-template-columns: 1fr; }
@@ -474,7 +474,7 @@
     nav .links { display: none; }
   }
   @media (max-width: 640px) {
-    .key.game canvas { height: 240px; }
+    .key.game canvas { height: 230px; }
   }
 </style>
 </head>
@@ -581,6 +581,18 @@
           </div>
         </details>
       </div>
+      <div class="key game" id="swing">
+        <h3><span class="game-title">Buddy swing <span class="game-tag">MINI-GAME</span></span><small id="sw-best">BEST 0 m</small></h3>
+        <div class="game-stage">
+          <canvas tabindex="0" aria-label="Rope-swing game: hold click, touch, or Space to grab the nearest hook and pump momentum, release to fly. Gets harder past 300 meters"></canvas>
+          <div class="game-overlay" id="sw-overlay">
+            <div class="game-over-stat" id="sw-over-stat"></div>
+            <button type="button" class="game-play-btn" id="sw-play" data-say="Play buddy swing">▶ Play</button>
+            <div class="game-hint">Hold click, touch, or Space to swing · Release to fly</div>
+          </div>
+        </div>
+        <div class="bar"><span id="sw-score">Press Play, then hold click or Space to swing from hook to hook.</span><button type="button" id="sw-go" data-say="Play buddy swing">▶ Play</button></div>
+      </div>
     </div>
   </div>
 </section>
@@ -654,25 +666,6 @@
         <div class="g"><div class="e">10</div><div><b>Fist</b><span>Pause</span></div></div>
       </div>
     </details>
-  </div>
-</section>
-
-<section id="play">
-  <div class="wrap reveal">
-    <div class="eyebrow">// Take a break</div>
-    <h2>Play Buddy swing.</h2>
-    <div class="key game" id="swing">
-      <h3><span class="game-title">Buddy swing <span class="game-tag">MINI-GAME</span></span><small id="sw-best">BEST 0 m</small></h3>
-      <div class="game-stage">
-        <canvas tabindex="0" aria-label="Rope-swing game: hold click, touch, or Space to grab the nearest hook and pump momentum, release to fly"></canvas>
-        <div class="game-overlay" id="sw-overlay">
-          <div class="game-over-stat" id="sw-over-stat"></div>
-          <button type="button" class="game-play-btn" id="sw-play" data-say="Play buddy swing">▶ Play</button>
-          <div class="game-hint">Hold click, touch, or Space to swing · Release to fly</div>
-        </div>
-      </div>
-      <div class="bar"><span id="sw-score">Press Play, then hold click or Space to swing from hook to hook.</span><button type="button" id="sw-go" data-say="Play buddy swing">▶ Play</button></div>
-    </div>
   </div>
 </section>
 
@@ -915,51 +908,89 @@ cd ZEHEN
   }
 </script>
 <script>
-(() => {  // Buddy swing: hold to hang from the nearest hook and pump back & forth, let go to fly
+(() => {  // Buddy swing: hold to hang from the nearest hook and pump back & forth, let go to fly (hard mode past 300 m)
   const cv = document.querySelector("#swing canvas"), g = cv.getContext("2d");
   const out = document.getElementById("sw-score"), go = document.getElementById("sw-go"), bestEl = document.getElementById("sw-best");
   const overlay = document.getElementById("sw-overlay"), playBtn = document.getElementById("sw-play"), overStat = document.getElementById("sw-over-stat");
-  const GRAV = 1150, RANGE = 285, STEP = 1 / 240, CYAN = "#00e5ff", GREEN = "#3dff9a", RED = "#ff4d6d", M = 40;  // 40 px = 1 m
+  const GRAV = 1150, RANGE = 285, STEP = 1 / 240, CYAN = "#00e5ff", GREEN = "#3dff9a", AMBER = "#ffb703", VIOLET = "#b388ff", RED = "#ff4d6d", M = 40;
   let W = 0, H = 0, hooks = [], lastX = 0, p = { x: 0, y: 0 }, v = { x: 0, y: 0 }, hook = null, L = 0, held = false;
   let cam = 0, trail = [], sparks = [], rings = [], run = false, dead = 0, last = 0, far = 0, best = 0;
-  let grabAt = 0, happyAt = 0, note = "", noteAt = 0, passedBest = false, pumping = 0;
+  let grabAt = 0, happyAt = 0, note = "", noteCol = GREEN, noteAt = 0, passedBest = false, pumping = 0, simT = 0, hardNotice = 0;
   try { best = +localStorage.zehenSwing || 0; } catch {}  // storage blocked (private mode): no saved best, still playable
   const showBest = () => bestEl.textContent = `BEST ${best} m`;
   showBest();
   const meters = () => Math.max(0, Math.floor((p.x - 60) / M));
+  const hardLevel = m => Math.max(0, Math.min(1, (m - 300) / 500));
   function emit(x, y, col, n, spread) {
     for (let i = 0; i < n && sparks.length < 75; i++) {
       const a = Math.random() * 6.283, s = (spread || 180) * (.35 + Math.random() * .75);
       sparks.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, col, r: 1.5 + Math.random() * 2 });
     }
   }
-  function grow() {  // hooks keep appearing ahead, a little further apart the further you get
+  function grow() {  // hooks appear ahead; past 300 m gaps widen and moving/timed hooks join
     while (lastX < cam + W + 340) {
-      lastX += 130 + Math.random() * (90 + Math.min(120, lastX / 120));
-      hooks.push({ x: lastX, y: 34 + Math.random() * Math.max(40, H * .48 - 34) });
+      const xm = (lastX - 60) / M, hd = hardLevel(xm);
+      const step = xm < 300
+        ? 130 + Math.random() * (90 + Math.min(95, lastX / 140))
+        : 168 + 52 * hd + Math.random() * (90 + 35 * hd);
+      lastX += Math.min(325, step);
+      const maxYFrac = xm < 300 ? .44 : .54 + .08 * hd;
+      const by = (xm < 300 ? 34 : 26) + Math.random() * Math.max(55, H * maxYFrac - 34);
+      const moving = xm >= 300 && Math.random() < .35 + .4 * hd;
+      const fragile = xm >= 420 && Math.random() < .3 + .25 * hd;
+      hooks.push({
+        x: lastX, y: by, bx: lastX, by, moving,
+        amp: moving ? 14 + Math.random() * (14 + 12 * hd) : 0,
+        spd: moving ? 1.7 + Math.random() * (1.2 + hd) : 0,
+        phase: Math.random() * 6.283,
+        axis: Math.random() < .72 ? "y" : "x",
+        fragile, ttl: fragile ? 1.85 - .65 * hd : 0, heldFor: 0, broken: false
+      });
     }
     hooks = hooks.filter(h => h.x > cam - 220);
   }
-  function reach() {  // the hook she'd grab now: the nearest one in range that isn't behind her
-    let pick = null, d0 = RANGE;
-    for (const h of hooks) { const d = Math.hypot(h.x - p.x, h.y - p.y); if (h.x > p.x - 36 && h.y < p.y + 24 && d < d0) { d0 = d; pick = h; } }
+  function reach() {  // nearest unbroken hook in range ahead
+    let pick = null, d0 = RANGE - 38 * hardLevel(far);
+    for (const h of hooks) {
+      if (h.broken) continue;
+      const d = Math.hypot(h.x - p.x, h.y - p.y);
+      if (h.x > p.x - 36 && h.y < p.y + 24 && d < d0) { d0 = d; pick = h; }
+    }
     return pick;
   }
   function physics(dt, now) {
+    simT += dt;
+    for (const h of hooks) {
+      if (!h.moving || h.broken) continue;
+      const off = Math.sin(simT * h.spd + h.phase) * h.amp;
+      if (h.axis === "y") h.y = Math.max(22, Math.min(H * .66, h.by + off));
+      else h.x = h.bx + off;
+    }
+    const hd = hardLevel(far), grav = GRAV * (1 + .16 * hd);
     if (held && !hook && (hook = reach())) {
       L = Math.max(58, Math.hypot(p.x - hook.x, p.y - hook.y));
       grabAt = now; happyAt = now;
       const sp = Math.hypot(v.x, v.y);
       if (sp < 40) v.x += 120;
-      else if (sp < 900) { v.x *= 1.05; v.y *= 1.05; }  // crisp launch kick on every grab
-      emit(hook.x, hook.y, CYAN, 10, 170);
-      rings.push({ x: hook.x, y: hook.y, r: 6, life: 1, col: CYAN });
+      else if (sp < 900) { v.x *= 1.05; v.y *= 1.05; }
+      emit(hook.x, hook.y, hook.fragile ? AMBER : hook.moving ? VIOLET : CYAN, 10, 170);
+      rings.push({ x: hook.x, y: hook.y, r: 6, life: 1, col: hook.fragile ? AMBER : CYAN });
     }
     if (!held) { hook = null; pumping *= .88; }
-    v.y += GRAV * dt; p.x += v.x * dt; p.y += v.y * dt;
+    v.y += grav * dt; p.x += v.x * dt; p.y += v.y * dt;
+    if (hook && hook.fragile) {
+      hook.heldFor += dt;
+      if (hook.heldFor >= hook.ttl) {
+        hook.broken = true;
+        emit(hook.x, hook.y, RED, 14, 210);
+        rings.push({ x: hook.x, y: hook.y, r: 8, life: 1, col: RED });
+        if (!note || now - noteAt >= 1500) { note = "SNAP!"; noteCol = RED; noteAt = now; }
+        hook = null; pumping = 0;
+      }
+    }
     if (hook) {
-      // safe floor-clearance reel-in so a low grab never scrapes the bottom edge
-      if (hook.y + L > H - 28) L = Math.max(58, L - 210 * dt);
+      // safe floor-clearance reel-in below 300 m; past 300 m deep low drops carry real risk
+      if (hd === 0 && hook.y + L > H - 28) L = Math.max(58, L - 210 * dt);
       const dx = p.x - hook.x, dy = p.y - hook.y, d = Math.hypot(dx, dy) || 1;
       if (d > L) {
         const nx = dx / d, ny = dy / d; p.x = hook.x + nx * L; p.y = hook.y + ny * L;
@@ -969,19 +1000,20 @@ cd ZEHEN
         // active back-and-forth pendulum pumping: keeps momentum alive so she never stops dead
         const nx = dx / d, ny = dy / d, tx = ny, ty = -nx;
         const vt = v.x * tx + v.y * ty, theta = Math.atan2(dx, dy);
-        const energy = .5 * vt * vt + GRAV * L * (1 - Math.cos(theta));
-        const targetE = Math.max(95000, GRAV * L * (1 - Math.cos(.98)));
+        const energy = .5 * vt * vt + grav * L * (1 - Math.cos(theta));
+        const targetE = Math.max(95000, grav * L * (1 - Math.cos(.98)));
+        const pumpScale = 1 - .22 * hd;
         if (energy < targetE) {
           const dir = Math.abs(vt) > 18 ? Math.sign(vt) : (theta > .08 ? -1 : 1);
           const pumpWeight = .45 + .55 * Math.max(0, Math.cos(theta));
-          const pumpAcc = (680 + 520 * Math.min(1, (targetE - energy) / targetE)) * pumpWeight;
+          const pumpAcc = (680 + 520 * Math.min(1, (targetE - energy) / targetE)) * pumpWeight * pumpScale;
           v.x += tx * dir * pumpAcc * dt; v.y += ty * dir * pumpAcc * dt;
           pumping = Math.min(1, pumping + 6 * dt);
         } else {
           pumping *= .94;
         }
         if (vt > 0 && theta > -.25 && theta < .85 && energy < targetE * 1.15) {
-          v.x += tx * 300 * dt; v.y += ty * 300 * dt;  // smooth forward up-swing assist
+          v.x += tx * 300 * pumpScale * dt; v.y += ty * 300 * pumpScale * dt;
         }
         const sp = Math.hypot(v.x, v.y);
         if (sp > 980) { const s = 980 / sp; v.x *= s; v.y *= s; }
@@ -1002,13 +1034,11 @@ cd ZEHEN
     const bg = g.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0, "#040b10"); bg.addColorStop(1, "#020609");
     g.fillStyle = bg; g.fillRect(0, 0, W, H);
-    // two-layer parallax starfield
     for (let i = 0; i < 48; i++) {
       const sp = i % 3 ? .22 : .42, x = ((i * 137.5 - cam * sp) % W + W) % W, y = (i * 53.7) % H;
       g.fillStyle = i % 3 ? "rgba(0,229,255,.07)" : "rgba(143,244,255,.13)";
       g.fillRect(x, y, i % 3 ? 1.4 : 2, i % 3 ? 1.4 : 2);
     }
-    // danger floor glow when dropping low
     const danger = run ? Math.max(0, Math.min(1, (p.y - H * .66) / (H * .34))) : 0;
     const floor = g.createLinearGradient(0, H - 26, 0, H);
     floor.addColorStop(0, "transparent");
@@ -1018,8 +1048,16 @@ cd ZEHEN
     g.save(); g.translate(-cam, 0);
     g.font = "500 11px 'IBM Plex Mono', monospace";
     for (let m = Math.ceil(cam / M / 25) * 25; m * M < cam + W; m += 25) {
-      const x = 60 + m * M; g.fillStyle = "rgba(0,229,255,.1)"; g.fillRect(x, 0, 1, H);
-      g.fillStyle = "#007a8a"; g.fillText(m + " m", x + 5, H - 9);
+      const x = 60 + m * M; g.fillStyle = m >= 300 ? "rgba(255,183,3,.13)" : "rgba(0,229,255,.1)";
+      g.fillRect(x, 0, 1, H);
+      g.fillStyle = m >= 300 ? "#b07d02" : "#007a8a"; g.fillText(m + " m", x + 5, H - 9);
+    }
+    const hx300 = 60 + 300 * M;
+    if (hx300 > cam - 60 && hx300 < cam + W + 60) {
+      g.save(); g.strokeStyle = AMBER; g.globalAlpha = .55; g.setLineDash([4, 4]);
+      g.beginPath(); g.moveTo(hx300, 0); g.lineTo(hx300, H); g.stroke(); g.setLineDash([]);
+      g.fillStyle = "rgba(255,183,3,.16)"; g.fillRect(hx300 + 4, 28, 76, 18);
+      g.globalAlpha = .95; g.fillStyle = AMBER; g.fillText("300m HARD", hx300 + 8, 41); g.restore();
     }
     if (best) {
       const x = 60 + best * M; g.save(); g.strokeStyle = GREEN; g.globalAlpha = .55; g.setLineDash([5, 5]);
@@ -1029,23 +1067,43 @@ cd ZEHEN
     }
     const aim = run && !hook ? reach() : null;
     for (const h of hooks) {
+      if (h.broken) {
+        g.strokeStyle = "rgba(255,77,109,.28)"; g.lineWidth = 1.5;
+        g.beginPath(); g.arc(h.x, h.y, 5, .2, 2.5); g.stroke();
+        g.beginPath(); g.arc(h.x, h.y, 5, 3.4, 5.7); g.stroke();
+        continue;
+      }
       const lit = h === aim || h === hook;
-      g.strokeStyle = lit ? CYAN : "#007a8a"; g.lineWidth = lit ? 2.4 : 1.8;
-      g.shadowColor = CYAN; g.shadowBlur = lit ? 16 : 0;
+      const baseCol = lit ? (h.fragile ? AMBER : h.moving ? VIOLET : CYAN) : (h.fragile ? "#b07d02" : h.moving ? "#6d4fc2" : "#007a8a");
+      g.strokeStyle = baseCol; g.lineWidth = lit ? 2.4 : 1.8;
+      g.shadowColor = baseCol; g.shadowBlur = lit ? 16 : 0;
       g.beginPath(); g.arc(h.x, h.y, lit ? 7 : 5, 0, 6.283); g.stroke();
       g.shadowBlur = 0;
-      if (lit) { g.fillStyle = CYAN; g.beginPath(); g.arc(h.x, h.y, 2.3, 0, 6.283); g.fill(); }
+      if (lit) { g.fillStyle = baseCol; g.beginPath(); g.arc(h.x, h.y, 2.3, 0, 6.283); g.fill(); }
+      if (h.moving) {
+        g.fillStyle = "rgba(179,136,255,.55)";
+        if (h.axis === "y") { g.fillRect(h.x - .7, h.y - 11, 1.4, 3); g.fillRect(h.x - .7, h.y + 8, 1.4, 3); }
+        else { g.fillRect(h.x - 11, h.y - .7, 3, 1.4); g.fillRect(h.x + 8, h.y - .7, 3, 1.4); }
+      }
+      if (h.fragile && h === hook) {
+        const frac = Math.max(0, 1 - h.heldFor / h.ttl);
+        g.strokeStyle = frac < .35 ? RED : AMBER; g.lineWidth = 2.4;
+        g.beginPath(); g.arc(h.x, h.y, 11, -1.57, -1.57 + frac * 6.283); g.stroke();
+      }
     }
     if (aim) {
       g.save(); g.translate(aim.x, aim.y); g.rotate(now * .0025);
-      g.strokeStyle = "rgba(0,229,255,.65)"; g.lineWidth = 1.4; g.setLineDash([4, 4]);
+      g.strokeStyle = aim.fragile ? "rgba(255,183,3,.7)" : aim.moving ? "rgba(179,136,255,.7)" : "rgba(0,229,255,.65)";
+      g.lineWidth = 1.4; g.setLineDash([4, 4]);
       g.beginPath(); g.arc(0, 0, 13, 0, 6.283); g.stroke(); g.restore(); g.setLineDash([]);
       g.strokeStyle = "rgba(0,229,255,.22)"; g.setLineDash([4, 6]);
       g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(aim.x, aim.y); g.stroke(); g.setLineDash([]);
     }
     for (const r of rings) {
-      g.strokeStyle = `rgba(0,229,255,${Math.max(0, r.life * .7).toFixed(2)})`; g.lineWidth = 2;
-      g.beginPath(); g.arc(r.x, r.y, r.r, 0, 6.283); g.stroke();
+      g.strokeStyle = r.col === RED ? `rgba(255,77,109,${Math.max(0, r.life * .75).toFixed(2)})`
+        : r.col === AMBER ? `rgba(255,183,3,${Math.max(0, r.life * .7).toFixed(2)})`
+        : `rgba(0,229,255,${Math.max(0, r.life * .7).toFixed(2)})`;
+      g.lineWidth = 2; g.beginPath(); g.arc(r.x, r.y, r.r, 0, 6.283); g.stroke();
     }
     if (hook) {
       const whip = run ? Math.max(0, 1 - (now - grabAt) / 140) : 0;
@@ -1053,9 +1111,9 @@ cd ZEHEN
       const dx = p.x - hook.x, dy = p.y - hook.y, d = Math.hypot(dx, dy) || 1;
       const off = whip ? Math.sin((1 - whip) * 16) * whip * 14 : 0;
       const cx = mx - dy / d * off, cy = my + dx / d * off;
-      g.strokeStyle = "rgba(0,229,255,.32)"; g.lineWidth = 5;
+      g.strokeStyle = hook.fragile ? "rgba(255,183,3,.36)" : "rgba(0,229,255,.32)"; g.lineWidth = 5;
       g.beginPath(); g.moveTo(hook.x, hook.y); g.quadraticCurveTo(cx, cy, p.x, p.y); g.stroke();
-      g.strokeStyle = "#e6fdff"; g.lineWidth = 2;
+      g.strokeStyle = hook.fragile && hook.heldFor / hook.ttl > .65 ? "#ffd166" : "#e6fdff"; g.lineWidth = 2;
       g.beginPath(); g.moveTo(hook.x, hook.y); g.quadraticCurveTo(cx, cy, p.x, p.y); g.stroke();
       if (run && pumping > .2) {
         const u = ((now * .003) % 1), px = (1 - u) * (1 - u) * hook.x + 2 * (1 - u) * u * cx + u * u * p.x;
@@ -1097,14 +1155,17 @@ cd ZEHEN
 
     if (run) {
       g.save();
-      g.fillStyle = "rgba(6,16,23,.72)"; g.strokeStyle = "rgba(0,229,255,.35)"; g.lineWidth = 1;
-      g.fillRect(12, 10, 74, 24); g.strokeRect(12, 10, 74, 24);
+      const badge = far >= 600 ? "EXTREME" : far >= 300 ? "HARD" : "";
+      const pw = badge ? 142 : 76;
+      g.fillStyle = "rgba(6,16,23,.74)"; g.strokeStyle = far >= 600 ? "rgba(255,77,109,.55)" : far >= 300 ? "rgba(255,183,3,.5)" : "rgba(0,229,255,.35)";
+      g.lineWidth = 1; g.fillRect(12, 10, pw, 24); g.strokeRect(12, 10, pw, 24);
       g.font = "600 12px 'IBM Plex Mono', monospace"; g.fillStyle = "#e6fdff";
       g.fillText(`${far} m`, 22, 26);
+      if (badge) { g.fillStyle = far >= 600 ? RED : AMBER; g.fillText(badge, 84, 26); }
       if (note && now - noteAt < 1800) {
         const a = Math.min(1, 1.4 - (now - noteAt) / 1400);
         g.globalAlpha = Math.max(0, a); g.font = "700 14px 'IBM Plex Mono', monospace";
-        g.fillStyle = GREEN; g.textAlign = "center";
+        g.fillStyle = noteCol; g.textAlign = "center";
         g.fillText(note, W * .5, 34);
       } else if (far < 15) {
         g.font = "400 11px 'IBM Plex Mono', monospace"; g.fillStyle = "rgba(215,244,255,.6)";
@@ -1115,8 +1176,9 @@ cd ZEHEN
     }
   }
   function reset() {
-    hooks = []; lastX = W * .3 - 150; cam = 0; trail = []; sparks = []; rings = []; grow();
-    hooks[0] = { x: W * .3, y: Math.min(54, Math.max(36, H * .22)) };
+    hooks = []; lastX = W * .3 - 150; cam = 0; trail = []; sparks = []; rings = []; simT = 0; grow();
+    const y0 = Math.min(54, Math.max(36, H * .22));
+    hooks[0] = { x: W * .3, y: y0, bx: W * .3, by: y0, moving: false, amp: 0, spd: 0, phase: 0, axis: "y", fragile: false, ttl: 0, heldFor: 0, broken: false };
     p = { x: Math.max(40, W * .3 - 85), y: H * .44 }; v = { x: 0, y: 0 }; hook = hooks[0];
     L = Math.min(H * .45, Math.hypot(p.x - hook.x, p.y - hook.y));
   }
@@ -1144,7 +1206,7 @@ cd ZEHEN
   new IntersectionObserver(es => { seen = es[0].isIntersecting; wake(); }).observe(cv);
   function start() {
     reset(); hook = null; v = { x: 310, y: -270 }; held = false;
-    run = true; dead = 0; far = 0; pumping = 0; note = ""; passedBest = best === 0;
+    run = true; dead = 0; far = 0; pumping = 0; hardNotice = 0; note = ""; noteCol = GREEN; passedBest = best === 0;
     last = performance.now();
     overlay.classList.add("hidden");
     overStat.textContent = ""; overStat.classList.remove("best");
@@ -1172,18 +1234,17 @@ cd ZEHEN
     if (!run) return;
     let t = Math.min(.1, (now - last) / 1000); last = now;
     const frameDt = t;
-    for (; t > 0; t -= STEP) physics(Math.min(STEP, t), now);  // same physics at any frame rate
+    for (; t > 0; t -= STEP) physics(Math.min(STEP, t), now);
     if (hook && pumping > .25 && Math.random() < .35) sparks.push({ x: p.x, y: p.y, vx: -v.x * .15, vy: -v.y * .15, life: .65, col: CYAN, r: 1.8 });
     stepFx(frameDt);
     cam += (Math.max(cam, p.x - W * .35) - cam) * .2; grow();
     trail.push({ x: p.x, y: p.y }); if (trail.length > 20) trail.shift();
     far = Math.max(far, meters());
-    if (!passedBest && best > 0 && far > best) {
-      passedBest = true; happyAt = now; note = "NEW BEST!"; noteAt = now;
-      emit(p.x, p.y, GREEN, 20, 240);
-    }
+    if (hardNotice < 1 && far >= 300) { hardNotice = 1; note = "300 m · HARD MODE!"; noteCol = AMBER; noteAt = now; emit(p.x, p.y, AMBER, 18, 230); }
+    else if (hardNotice < 2 && far >= 600) { hardNotice = 2; note = "600 m · EXTREME!"; noteCol = VIOLET; noteAt = now; emit(p.x, p.y, VIOLET, 22, 250); }
+    else if (!passedBest && best > 0 && far > best) { passedBest = true; happyAt = now; note = "NEW BEST!"; noteCol = GREEN; noteAt = now; emit(p.x, p.y, GREEN, 20, 240); }
     if (p.y > H + 40) return die(now);
-    out.textContent = `${far} m${best && far > best ? " · new best!" : ""}`;
+    out.textContent = `${far} m${far >= 600 ? " · extreme!" : far >= 300 ? " · hard mode" : ""}${best && far > best ? " · new best!" : ""}`;
     draw(now); requestAnimationFrame(tick);
   }
   const press = () => { if (!run) start(); else held = true; };

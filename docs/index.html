@@ -414,6 +414,11 @@
   .game-play-btn { font: 700 14px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: #031015; background: var(--cyan); border: 0; border-radius: 99px; padding: 11px 28px; cursor: pointer; box-shadow: 0 0 22px rgba(0,229,255,.35); transition: transform .15s ease, box-shadow .15s ease; }
   .game-play-btn:hover { transform: translateY(-1px); box-shadow: 0 0 30px rgba(0,229,255,.55); }
   .game-hint { font: 400 12px var(--mono); color: rgba(215,244,255,.78); }
+  .cursor.in-game { opacity: 0; pointer-events: none; }
+  html.buddy-on #swing, html.buddy-on #swing * { cursor: auto !important; }
+  html.buddy-on #swing button { cursor: pointer !important; }
+  html.buddy-on #swing canvas { cursor: grab !important; }
+  html.buddy-on #swing canvas.held { cursor: grabbing !important; }
   .key.game .bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 6px; }
   .key.game .bar span { font: 400 13px var(--mono); color: var(--muted); }
   #sw-go { font: 600 12.5px var(--mono); letter-spacing: .06em; color: var(--cyan); background: rgba(0,229,255,.08); border: 1px solid var(--cyan-dim); border-radius: 99px; padding: 6px 14px; cursor: pointer; white-space: nowrap; transition: background .15s ease, border-color .15s ease; }
@@ -581,11 +586,11 @@
           <small id="sw-best">BEST 0 m</small>
           <div class="game-overlay" id="sw-overlay">
             <div class="game-over-stat" id="sw-over-stat"></div>
-            <button type="button" class="game-play-btn" id="sw-play" data-say="Play buddy swing">▶ Play</button>
+            <button type="button" class="game-play-btn" id="sw-play" data-say="Play">▶ Play</button>
             <div class="game-hint">Hold click, touch, or Space to swing · Release to fly</div>
           </div>
         </div>
-        <div class="bar"><span id="sw-score">Press Play, then hold click or Space to swing from hook to hook.</span><button type="button" id="sw-go" data-say="Play buddy swing">▶ Play</button></div>
+        <div class="bar"><span id="sw-score">Press Play, then hold click or Space to swing from hook to hook.</span><button type="button" id="sw-go" data-say="Play">▶ Play</button></div>
       </div>
     </div>
   </div>
@@ -860,6 +865,9 @@ cd ZEHEN
     const pupils = c.querySelector(".pupils"), chip = c.querySelector(".chip");
     let x = -100, y = -100, vx = 0, vy = 0, gx = 0, gy = 0, moved = 0, over = null;
     function hover(target) {
+      const inGame = !!(target && target.closest && target.closest("#swing"));
+      c.classList.toggle("in-game", inGame);
+      if (inGame) { over = null; c.classList.remove("over"); chip.classList.remove("on"); return; }
       const el = target && target.closest("a, button, summary, .tab");
       if (el !== over) {
         over = el; c.classList.toggle("over", !!el);
@@ -877,7 +885,8 @@ cd ZEHEN
     }, { passive: true });
     addEventListener("scroll", () => hover(document.elementFromPoint(x, y)), { passive: true });  // the page moved under it
     document.addEventListener("pointerleave", () => c.classList.remove("live"));
-    addEventListener("pointerdown", () => {  // a click: a ripple, and it squints happily
+    addEventListener("pointerdown", e => {  // a click: a ripple, and it squints happily
+      if (e.target && e.target.closest && e.target.closest("#swing")) return;
       const r = document.createElement("div"); r.className = "ripple"; r.style.left = x + "px"; r.style.top = y + "px";
       document.body.appendChild(r); setTimeout(() => r.remove(), 400);
       c.classList.add("happy"); setTimeout(() => c.classList.remove("happy"), 450);
@@ -1218,7 +1227,7 @@ cd ZEHEN
     overStat.textContent = record ? `NEW BEST · ${far} m` : `Distance · ${far} m`;
     overStat.classList.toggle("best", record);
     playBtn.textContent = "▶ Play again";
-    go.textContent = "▶ Play again"; go.dataset.say = "Play buddy swing"; go.disabled = false;
+    go.textContent = "▶ Play again"; go.dataset.say = "Play"; go.disabled = false;
     overlay.classList.remove("hidden");
     draw(now);
     setTimeout(() => { if (!run) { dead = 0; reset(); draw(performance.now()); wake(); } }, 1200);

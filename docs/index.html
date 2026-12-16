@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ZEHEN · Open-Source Tony Stark &amp; J.A.R.V.I.S. Hand-Gesture &amp; Voice AI Control for Windows</title>
-<meta name="description" content="ZEHEN is an open-source Tony Stark &amp; J.A.R.V.I.S.-style controller for Windows. Turn your laptop webcam into a hand-gesture virtual mouse and say &quot;Zehen&quot; to launch an offline-capable AI desktop agent that sees your screen: a free, open-source Skydive-style assistant for Windows.">
+<meta name="description" content="ZEHEN is an open-source Tony Stark &amp; J.A.R.V.I.S.-style controller for Windows. Turn your laptop webcam into a hand-gesture virtual mouse and say &quot;Zehen&quot; to launch an offline-capable AI desktop agent that sees your screen: a free, open-source Skydive-style assistant for Windows. Works with your Claude or Google Antigravity subscription at no extra cost.">
 <meta name="keywords" content="Tony Stark, Iron Man HUD, open source Jarvis, Jarvis for Windows, hand gesture control, webcam virtual mouse, air mouse, AI desktop agent, computer use Windows, offline voice assistant, local LLM, Ollama, MediaPipe, faster-whisper, Kokoro TTS, Vosk, Windows UI Automation, accessibility, screen-aware AI assistant, AI that sees your screen, ChatGPT Skydive alternative, Skydive for Windows, open source Skydive, ChatGPT desktop alternative, free alternative to ChatGPT Skydive, Skydive alternative Windows, AI cursor, Windows OCR, computer use agent, ZEHEN download, AI assistant installer for Windows">
 <meta name="author" content="priyanshusta">
 <meta name="robots" content="index, follow, max-image-preview:large">
@@ -13,7 +13,7 @@
 <meta property="og:site_name" content="ZEHEN">
 <meta property="og:url" content="https://priyanshusta.github.io/ZEHEN/">
 <meta property="og:title" content="ZEHEN · Open-Source Tony Stark &amp; J.A.R.V.I.S. Control for Windows">
-<meta property="og:description" content="Webcam hand-gesture virtual mouse, air-writing, and an offline-capable AI desktop agent for Windows that sees your screen. A free, open-source alternative to ChatGPT Skydive. No extra hardware.">
+<meta property="og:description" content="Webcam hand-gesture virtual mouse, air-writing, and an offline-capable AI desktop agent for Windows that sees your screen. A free, open-source alternative to ChatGPT Skydive. Works with your Claude or Antigravity subscription. No extra hardware.">
 <meta property="og:image" content="https://priyanshusta.github.io/ZEHEN/media/og.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
@@ -112,6 +112,14 @@
           "acceptedAnswer": {
             "@type": "Answer",
             "text": "Yes, when you ask about it. For requests like \"what's on my screen\", \"summarise this page\" or \"explain this error\", ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini or OpenAI key it also sends a screenshot so the model can see layout and images. \"Click on Download now\" finds the words on screen even in pictures or apps with no accessible names. Turn it off with \"screen\": false, or keep pictures local with \"vision\": false."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does ZEHEN work with my Claude or Google Antigravity subscription?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes, at no extra cost and with no API key. Install the Claude or Antigravity desktop app and sign in once, then say \"Zehen, ask Claude to...\" ZEHEN types the request into the app out of sight, waits for the answer and reads it to you. If you run out of credits, it answers with your API key or its offline brain."
           }
         },
         {
@@ -432,10 +440,10 @@
 
   <header class="hero">
     <div>
-      <div class="tag in d1">System online · Open-source J.A.R.V.I.S. for Windows · v0.3</div>
-      <a class="alt-note in d1" href="#skydive" data-open="skydive"><b>NEW</b> Free, open-source ChatGPT Skydive alternative for Windows ↓</a>
+      <div class="tag in d1">System online · Open-source J.A.R.V.I.S. for Windows · v0.4</div>
+      <a class="alt-note in d1" href="#subscription" data-open="subscription"><b>NEW</b> Works with your Claude or Antigravity plan ↓</a>
       <h1 class="in d2">Control your PC<span>like Tony Stark.</span></h1>
-      <p class="lede in d3">ZEHEN is a free, open-source <b>J.A.R.V.I.S.</b> for Windows. Your <b>laptop webcam</b> becomes a precision hand-gesture virtual mouse; say <b>"Zehen"</b> and an AI desktop agent opens apps, clicks, types, runs PowerShell, and answers out loud. No gloves, no sensors, no paid plan.</p>
+      <p class="lede in d3">ZEHEN is a free, open-source <b>J.A.R.V.I.S.</b> for Windows. Your <b>laptop webcam</b> becomes a precision hand-gesture virtual mouse; say <b>"Zehen"</b> and an AI desktop agent opens apps, clicks, types, runs PowerShell, and answers out loud. Already pay for <b>Claude</b> or <b>Google Antigravity</b>? She hands them the big jobs at no extra cost. No gloves, no sensors, no new plan to buy.</p>
       <div class="cta in d4">
         <a class="btn solid" href="https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe">⬇ Download for Windows</a>
         <a class="btn ghost" href="#demo">▶ Watch 41s Demo</a>
@@ -632,6 +640,7 @@
       <div class="key"><h3>Ollama <small>FREE FOREVER</small></h3><p>Open source, runs on your own PC, private, no key. Install it, run <code>ollama pull qwen3:4b</code>, pick Ollama.</p><a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com/download ↗</a></div>
       <div class="key"><h3>OpenRouter <small>FREE MODELS</small></h3><p>Many free models behind one key, with a limited number of requests a day.</p><a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener">openrouter.ai/settings/keys ↗</a></div>
       <div class="key"><h3>NVIDIA <small>FREE TO TRY</small></h3><p>About 40 requests a minute. Needs a phone number; meant for trying, not business use.</p><a href="https://build.nvidia.com/settings/api-keys" target="_blank" rel="noopener">build.nvidia.com ↗</a></div>
+      <div class="key"><h3>Claude or Antigravity <small>YOUR PLAN · NO KEY</small></h3><p>Have the Claude or Antigravity app? Say &quot;ask Claude to...&quot; and ZEHEN works it out of sight and reads you the answer.</p><a href="#subscription" data-open="subscription">How it works ↓</a></div>
       <div class="key"><h3>No key at all <small>BUILT IN</small></h3><p>ZEHEN downloads Qwen3 1.7B once and thinks fully offline. Slower, but nothing leaves your PC.</p><a href="#faq">How offline works ↓</a></div>
     </div>
     <p class="sub" style="margin-top:18px;font-size:14px">Free tiers belong to each service and can change; if one does, pick another in the same list. Checked December 2026.</p>
@@ -684,6 +693,7 @@ cd ZEHEN
       <details><summary>Can I control my computer as a webcam virtual mouse without gloves or Leap Motion?</summary><p>Yes. ZEHEN uses MediaPipe to track 21 landmarks per hand from any standard laptop or USB webcam and drives the real Windows mouse cursor, clicks, dragging, scrolling, zoom, app switching, and air-writing. No gloves, IR sensors, or depth cameras are required.</p></details>
       <details><summary>Does ZEHEN work offline with a local LLM or Ollama?</summary><p>Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-to-text (<code>faster-whisper</code>), neural TTS (Kokoro 82M), and planning via the built-in 1.1 GB Qwen3 1.7B model all run offline. You can also point the <code>llm</code> config at any local OpenAI-compatible server such as Ollama or LM Studio.</p></details>
       <details><summary>Can ZEHEN see my screen?</summary><p>Yes, when you ask about it. For requests like &quot;what's on my screen&quot;, &quot;summarise this page&quot; or &quot;explain this error&quot;, ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini or OpenAI key it also sends a screenshot so the model can see layout and images. &quot;Click on Download now&quot; finds the words on screen even in pictures or apps with no accessible names. Turn it off with &quot;screen&quot;: false, or keep pictures local with &quot;vision&quot;: false.</p></details>
+      <details id="subscription"><summary>Does ZEHEN work with my Claude or Google Antigravity subscription?</summary><p>Yes, at no extra cost and with no API key. Install the <a href="https://claude.com/download" target="_blank" rel="noopener">Claude</a> or <a href="https://antigravity.google/download" target="_blank" rel="noopener">Antigravity</a> desktop app and sign in once. Then say &quot;Zehen, ask Claude to write a cover letter&quot; or &quot;tell Antigravity to fix the login bug&quot;: ZEHEN types it into the app out of sight, waits for the answer and reads it to you. In Hybrid mode code goes to Antigravity, writing to Claude, and quick PC tasks stay with ZEHEN. Say &quot;use Claude from now on&quot; to send it everything, or &quot;stop&quot; to cancel. Out of credits? ZEHEN tells you and answers with your API key or the offline brain. If the app is open on your screen, ZEHEN leaves your window alone. It works the app through Windows UI Automation, which Anthropic and Google don't officially support, so check their terms before relying on it.</p></details>
       <details id="skydive"><summary>Is there a free, open-source alternative to ChatGPT Skydive for Windows?</summary><p>ZEHEN is a free, open-source assistant for Windows built on the same idea: you speak, it sees your screen and clicks and types in your apps. ChatGPT Skydive, launched by OpenAI on December 14, 2026, runs in the ChatGPT desktop app for macOS for Pro and Business Premium plans, with Windows announced as coming soon. ZEHEN is an independent project, not affiliated with OpenAI: it runs on Windows today, needs no subscription, reads the screen on demand with on-device OCR rather than streaming video, can run fully offline, and adds a webcam hand-gesture mouse.</p></details>
       <details><summary>Is ZEHEN really free and private?</summary><p>Yes. Camera frames are never saved, shown, or uploaded. All telemetry, ads, and accounts are absent. Using the offline Qwen3 model keeps 100% of voice and system context on your device.</p></details>
       <details><summary>It does not wake when I say "Zehen" — how do I fix it?</summary><p>Run voice enrollment (say <code>"learn my voice"</code>) so ZEHEN matches your personal three-sample MFCC profile, and speak "Zehen" at the start of a phrase rather than mid-sentence. Before enrollment, you can add phonetic spellings to <code>wake</code> in <code>.zehen.json</code>.</p></details>

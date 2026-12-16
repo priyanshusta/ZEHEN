@@ -15,6 +15,10 @@ import csv
 import ctypes
 import difflib
 import io
+import atexit
+import contextlib
+import faulthandler
+import gc
 import json
 import math
 import operator
@@ -90,7 +94,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.3.2"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.4.0"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -146,7 +150,15 @@ KEY = "#000102"   # overlay colour that Windows makes see-through; near-black so
 CYAN, DIM, DARK, GREEN, AMBER, BG, TILE, TEXT = ("#00e5ff", "#007a8a", "#003a44", "#3dff9a", "#ffb340",
                                                  "#08121a", "#0d1f2a", "#cfeff4")
 CHIP, HAIR, SUB = "#0b222c", "#1d6674", "#7cc4cf"  # side panel: solid chips on the glass, hairlines, secondary text
+VIOLET, CARD, CARD_HI = "#9d7bff", "#06161d", "#0b2833"  # panel: the hologram's second colour, cards, a lit row
 COLORS = {"cyan": CYAN, "dim": DIM, "green": GREEN, "amber": AMBER, "white": TEXT}
+
+
+def mix(a, b, f):
+    """The colour f of the way from a to b ('#rrggbb'): gradients, for a canvas that has none."""
+    f = min(1.0, max(0.0, f))
+    ca, cb = (tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) for h in (a, b))
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * f) for x, y in zip(ca, cb))
 
 pyautogui.PAUSE = 0  # default 0.1 s sleep per call would cap tracking at ~10 fps
 pyautogui.FAILSAFE = False  # its corner stop fired whenever you used the touchpad near a corner;
@@ -221,6 +233,7 @@ def beautify(points, aspect=16 / 9):
     if len(points) < 5:
         return points  # a tap: the dot on an i
     P = [(x * aspect, y) for x, y in points]
+    back = lambda pts: [(x / aspect, y) for x, y in pts]
     seg = [math.dist(a, b) for a, b in zip(P, P[1:])]
     total = sum(seg)
     if not total:
@@ -235,7 +248,6 @@ def beautify(points, aspect=16 / 9):
                                                            (0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]))] + [P[-1]]
     a, b = P[0], P[-1]
     chord, length = math.dist(a, b), sum(math.dist(p, q) for p, q in zip(P, P[1:]))
-    back = lambda pts: [(x / aspect, y) for x, y in pts]
     if chord and max(abs((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])) for p in P) / chord \
             < INK_STRAIGHT * chord:
         return back([(a[0] + (b[0] - a[0]) * t / 24, a[1] + (b[1] - a[1]) * t / 24) for t in range(25)])
@@ -310,6 +322,22 @@ if sys.platform == "win32":
     k32.GlobalAlloc.argtypes, k32.GlobalAlloc.restype = [wintypes.UINT, ctypes.c_size_t], wintypes.HGLOBAL
     k32.GlobalLock.argtypes, k32.GlobalLock.restype = [wintypes.HGLOBAL], ctypes.c_void_p
     k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    k32.OpenProcess.argtypes, k32.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+    k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes, k32.CloseHandle.restype = [wintypes.HANDLE], wintypes.BOOL
+    u32.IsWindow.argtypes, u32.IsWindow.restype = [wintypes.HWND], wintypes.BOOL
+    u32.IsWindowVisible.argtypes, u32.IsWindowVisible.restype = [wintypes.HWND], wintypes.BOOL
+    u32.IsIconic.argtypes, u32.IsIconic.restype = [wintypes.HWND], wintypes.BOOL
+    u32.ShowWindow.argtypes, u32.ShowWindow.restype = [wintypes.HWND, ctypes.c_int], wintypes.BOOL
+    u32.GetWindowLongW.argtypes, u32.GetWindowLongW.restype = [wintypes.HWND, ctypes.c_int], ctypes.c_long
+    u32.SetWindowLongW.argtypes, u32.SetWindowLongW.restype = [wintypes.HWND, ctypes.c_int, ctypes.c_long], ctypes.c_long
+    u32.SetWindowPos.argtypes, u32.SetWindowPos.restype = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT], wintypes.BOOL
+    u32.SetLayeredWindowAttributes.argtypes, u32.SetLayeredWindowAttributes.restype = [
+        wintypes.HWND, wintypes.COLORREF, ctypes.c_byte, wintypes.DWORD], wintypes.BOOL
+    u32.GetLayeredWindowAttributes.argtypes, u32.GetLayeredWindowAttributes.restype = [
+        wintypes.HWND, ctypes.POINTER(wintypes.COLORREF), ctypes.POINTER(ctypes.c_byte), ctypes.POINTER(wintypes.DWORD)], wintypes.BOOL
     dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
 
     class _KEYBDINPUT(ctypes.Structure):
@@ -630,6 +658,15 @@ def focus_window(h):
     if u32.IsIconic(h):
         u32.ShowWindow(h, 9)  # SW_RESTORE
     u32.SwitchToThisWindow(h, True)  # unlike SetForegroundWindow, works from a background app
+    fg = u32.GetForegroundWindow()
+    if fg != h:  # Windows refused: only the app you're using may hand over the front, so borrow its input queue
+        me, them = k32.GetCurrentThreadId(), u32.GetWindowThreadProcessId(fg, None)
+        if them and them != me and u32.AttachThreadInput(me, them, True):
+            try:
+                u32.BringWindowToTop(h)
+                u32.SetForegroundWindow(h)
+            finally:
+                u32.AttachThreadInput(me, them, False)
 
 
 def window_cmd(cmd):
@@ -718,6 +755,9 @@ VOICE_NAME = "af_heart"  # other female voices in the pack: af_bella, af_nicole,
 VOICE_PRESETS = [("Heart", "af_heart"), ("Heart+Bella", "af_heart:0.7+af_bella:0.3"),
                  ("Bella", "af_bella"), ("Sky", "af_sky"), ("Emma", "bf_emma")]
 SPEED_PRESETS = [0.95, 1.02, 1.10]
+# knowing when you've finished: Smart Turn v3.2 (BSD-2, 8 MB) hears it in how you speak, not only in the silence
+SMART_TURN_URL = "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx"
+SMART_TURN_FILE = DATA / "smart-turn-v3.2-cpu.onnx"
 
 
 def list_input_devices():
@@ -900,9 +940,7 @@ def _unload_when_idle():
                     brain.close()
                 except Exception:
                     pass
-                del brain
-                import gc
-                gc.collect()
+                del brain  # its cycles are collected on the Tk thread (HUD.tick)
                 trim_memory()
             finally:
                 _local_lock.release()
@@ -1083,6 +1121,82 @@ class SileroStreamVAD:
         return float(out.flat[0])
 
 
+_turn = None  # (onnx session, feature extractor) once loaded; False when this PC can't run it
+
+
+def end_of_turn(pcm, load=False):
+    """Have you finished speaking? Smart Turn v3.2 listens to the last 8 s of your turn (16 kHz int16) and hears
+    "open the..." as unfinished and "open Spotify." as done, so she answers after 0.2 s of quiet instead of 0.7 s,
+    yet waits while you think mid-sentence. True / False, or None when the model isn't here (silence decides then).
+    The model is fetched only when load=True (in the background, never in the middle of your sentence)."""
+    global _turn
+    if _turn is None:
+        if not SMART_TURN_FILE.exists() and not load:
+            return None
+        try:
+            import onnxruntime as ort
+            from faster_whisper.feature_extractor import FeatureExtractor
+            if not SMART_TURN_FILE.exists():
+                fetch(SMART_TURN_URL, SMART_TURN_FILE)
+            so = ort.SessionOptions()
+            so.inter_op_num_threads, so.intra_op_num_threads = 1, 2
+            _turn = (ort.InferenceSession(str(SMART_TURN_FILE), so, providers=["CPUExecutionProvider"]),
+                     FeatureExtractor(feature_size=80))
+        except Exception:
+            _turn = False
+    if not _turn or not pcm:
+        return None
+    x = np.frombuffer(pcm, np.int16)[-128000:].astype(np.float32) / 32768
+    x = np.pad(x, (128000 - len(x), 0))  # the model wants exactly 8 s, your words at the end
+    x = (x - x.mean()) / np.sqrt(x.var() + 1e-7)  # what Whisper's extractor does with do_normalize
+    feats = _turn[1](x, padding=0)[None].astype(np.float32)  # 1 x 80 mel x 800 frames
+    return float(_turn[0].run(None, {"input_features": feats})[0].flat[0]) > 0.5
+
+
+class EchoCanceller:
+    """WebRTC's echo canceller (AEC3, through the livekit package): what she plays is subtracted from what the mic
+    hears, so her own voice doesn't wake or interrupt her and you can simply talk over her. Both sides run as
+    16 kHz int16 in 10 ms frames; the mic side comes back the same length, at most 10 ms late."""
+
+    def __init__(self):
+        from livekit import rtc  # 26 MB; without it she still hears you, only talking over her needs "Zehen"
+        self.rtc, self.delay_ms = rtc, 80
+        self.apm = rtc.AudioProcessingModule(echo_cancellation=True)
+        self.far, self.near, self.out = bytearray(), bytearray(), bytearray()
+        self.lock = threading.Lock()  # the speaker and the mic call in from their own audio threads
+
+    def played(self, f32, rate):
+        """The speaker side: every block she is about to play (float32 at the voice's own rate)."""
+        pcm = (np.clip(np.asarray(f32, np.float32), -1, 1) * 32767).astype(np.int16).tobytes()
+        pcm = resample_pcm16(pcm, rate, 16000)
+        with self.lock:
+            self.far.extend(pcm)
+            while len(self.far) >= 320:
+                frame = self.rtc.AudioFrame(bytes(self.far[:320]), 16000, 1, 160)
+                del self.far[:320]
+                self.apm.process_reverse_stream(frame)
+
+    def reset_far(self):
+        """Drop any sub-10 ms speaker tail when playback ends so stale samples don't bleed into the next utterance."""
+        with self.lock:
+            self.far.clear()
+
+    def clean(self, pcm):
+        """The mic side: the same bytes with her voice taken out."""
+        with self.lock:
+            self.near.extend(pcm)
+            while len(self.near) >= 320:
+                frame = self.rtc.AudioFrame(bytes(self.near[:320]), 16000, 1, 160)
+                del self.near[:320]
+                self.apm.set_stream_delay_ms(self.delay_ms)
+                self.apm.process_stream(frame)
+                self.out.extend(bytes(frame.data))
+            n = len(pcm)
+            got = bytes(self.out[:n])
+            del self.out[:n]
+        return bytes(n - len(got)) + got  # only the very first block is short: pad it with silence
+
+
 def strip_wake_prefix(text):
     """Remove leading wake-word forms ('Hey Zehen,', 'Zehenclick', 'the hen', 'He's a hen', etc.). Returns (cleaned, matched_wake)."""
     s = (text or "").strip()
@@ -1098,8 +1212,8 @@ def strip_wake_prefix(text):
                      s, flags=re.I)
     if m_hom:
         return (m_hom.group(1) or "").strip(), True
-    # Optional greeting word before wake word
-    greetings = {"hey", "hi", "ok", "okay"}
+    # Optional greeting or conjunction word before wake word (e.g. "Hey Zehen", "and Zehen.")
+    greetings = {"hey", "hi", "ok", "okay", "and", "so", "uh", "um", "oh", "well"}
     exact_wake = set(WAKE_SPELLINGS)
     fuzzy_wake = [w for w in WAKE_SPELLINGS if len(w) >= 4]
     def is_wake_tok(tok):
@@ -1195,7 +1309,8 @@ def hear_local(cfg, pcm, hints=()):
     x = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768
     if len(x) < 3200:
         return ""
-    prompt = "Zehen, voice commands for a PC assistant. " + ", ".join(h for h in list(hints)[:14] if h)[:260]
+    prompt = ("Zehen, Claude, Antigravity, voice commands for a PC assistant. "
+              + ", ".join(h for h in list(hints)[:14] if h)[:240])
     segs, _ = stt_engine(cfg).transcribe(
         x, language=cfg.get("language", "en"), beam_size=2, temperature=0, without_timestamps=True,
         vad_filter=False, initial_prompt=prompt, condition_on_previous_text=False)
@@ -1216,20 +1331,17 @@ def memory_keeper():
     """Runs for the life of the app: Noor's voice and ear (about 300 MB between them) are dropped after two idle minutes
     and reload in 1 to 2 s, which is hidden behind you speaking; after a quiet minute the working set is trimmed."""
     global _tts, _stt
-    import gc
     while True:
         time.sleep(20)
         now = time.monotonic()
         if _tts is not None and now - _tts_used > 900 and _tts_lock.acquire(blocking=False):
             try:
                 _tts = None
-                gc.collect()
             finally:
                 _tts_lock.release()
         if _stt is not None and now - _stt_used > 900 and _stt_lock.acquire(blocking=False):
             try:
                 _stt = None
-                gc.collect()
             finally:
                 _stt_lock.release()
         if now - max(_tts_used, _stt_used, _local_used) > 60:
@@ -1469,6 +1581,8 @@ def _quick_one(t, text, apps):
             f"-ArgumentList '-m','{tool}'; 'started' }} else {{ 'NOTFOUND' }} }}")}]
     if t in ("install jupyter", "install jupiter", "install jupyter notebook"):
         return "Installing Jupyter", [{"powershell": "python -m pip install notebook 2>&1 | Select-Object -Last 1"}]
+    if re.fullmatch(r"(?:please |can you |now )?skip(?: the| this| that)? (?:ad|ads|advert|advertisement)s?", t):
+        return "Skipping the ad", [{"click": "Skip"}]  # YouTube's "Skip" / "Skip Ad" button
     if m := re.fullmatch(r"(?:play|open|watch|click|start)(?: on)?(?: the)? (first|second|third|fourth|fifth|top|1st|2nd|3rd|4th|5th|\d)"
                          r"(?: video| one| result| link| song)?", t):
         return "Playing video " + m[1], [{"play": m[1]}]
@@ -1619,6 +1733,25 @@ UI_KINDS = {"ButtonControl": "button", "EditControl": "text box", "ListItemContr
             "ComboBoxControl": "dropdown", "TreeItemControl": "item", "RadioButtonControl": "option"}
 
 
+_UIA = threading.local()
+
+
+def uia_thread():
+    """COM for UI Automation in this thread: started once and left on for the thread's life. Controls outlive the walk
+    that found them (callers click and read them later), and touching one after COM shut down in its thread writes
+    into freed memory: that was the random 'alloc: invalid block' crash. A `with` block, like the library's own."""
+    if not getattr(_UIA, "on", False):
+        import comtypes
+        import uiautomation
+        uiautomation.Logger.SetLogFile(str(DATA / "uia.log"))  # not "@AutomationLog.txt" in whatever folder ZEHEN runs in
+        try:
+            comtypes.CoInitializeEx()
+        except OSError:
+            pass  # already on in this thread
+        _UIA.on = True
+    return contextlib.nullcontext()
+
+
 def _uia_top(auto, top=None):
     if top is not None:
         return top
@@ -1636,7 +1769,7 @@ def ui_controls(limit=400, top=None):
     import uiautomation as auto
     out, t0 = [], time.monotonic()
     try:
-        with auto.UIAutomationInitializerInThread():
+        with uia_thread():
             top = _uia_top(auto, top)
             for c, _ in auto.WalkControl(top, maxDepth=45) if top else []:  # web pages sit 25+ levels deep
                 if time.monotonic() - t0 > 4 or len(out) >= limit:
@@ -1718,7 +1851,7 @@ def ui_tabs(top=None):
     import uiautomation as auto
     out = []
     try:
-        with auto.UIAutomationInitializerInThread():
+        with uia_thread():
             top = _uia_top(auto, top)
             for c, _ in (auto.WalkControl(top, maxDepth=12) if top else []):
                 try:
@@ -1731,13 +1864,72 @@ def ui_tabs(top=None):
     return out
 
 
+BROWSERS = {"msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe"}
+
+
+def site_word(url):
+    """The name a site's tabs carry in their titles: 'https://www.youtube.com/...' -> 'youtube',
+    'en.wikipedia.org' -> 'wikipedia'. ponytail: a site whose tab titles don't say its name gets a new tab."""
+    parts = urllib.parse.urlparse(url).netloc.lower().split(":")[0].split(".")
+    parts = [x for x in parts if x not in ("www", "m", "com", "org", "net", "co", "gov", "edu", "ac", "in", "uk", "io")]
+    return parts[-1] if parts else ""
+
+
+def select_tab(c):
+    """Bring a browser tab to the front through UI Automation (no pointer); a click if that's refused."""
+    try:
+        c.GetSelectionItemPattern().Select()
+        return
+    except Exception:
+        pass
+    if not ui_press(c):
+        c.Click()
+
+
+def go_url(url, load=True):
+    """Open a page in the browser you use, in the tab already on that site if there is one: no second YouTube tab
+    for every request. load=False only switches to it (a video there keeps playing). Else a new tab."""
+    import uiautomation as auto
+    word = site_word(url)
+    for h, title in list_windows() if word else []:
+        if process_exe(h) not in BROWSERS:
+            continue
+        uia_thread()
+        tab = next((c for t, c in ui_tabs(auto.ControlFromHandle(h)) if re.search(rf"\b{word}\b", fold(t))), None)
+        if tab is None:
+            continue
+        focus_window(h)
+        select_tab(tab)
+        trace("tab reused:", word, "| load:", load)
+        if not load:
+            return "reused"
+        for _ in range(10):  # typing goes to the window in front: make sure it's this one
+            if u32.GetForegroundWindow() == h:
+                break
+            time.sleep(0.05)
+        else:
+            break  # Windows wouldn't hand it over: a new tab rather than typing into the wrong window
+        old = clipboard_text()
+        set_clipboard_text(url)
+        pyautogui.hotkey("ctrl", "l")
+        time.sleep(0.12)
+        pyautogui.hotkey("ctrl", "v")
+        pyautogui.press("enter")
+        time.sleep(0.2)
+        set_clipboard_text(old or "")
+        return "reused"
+    trace("new tab:", url[:60])
+    webbrowser.open(url)
+    return "new"
+
+
 def switch_tab(query, top=None):
     tabs = ui_tabs(top)
     i = best_match(query, [n for n, _ in tabs])
     if i is None:
         seen = ", ".join(n[:25] for n, _ in tabs[:4])
         return f"no tab like '{query}'." + (f" I can see: {seen}" if seen else " I don't see any tabs here.")
-    tabs[i][1].Click()
+    select_tab(tabs[i][1])
     return "switched to " + re.sub(r" - (?:Memory usage|Audio playing|Camera|Microphone).*$", "", tabs[i][0])[:40]
 
 
@@ -1780,7 +1972,7 @@ def ui_elements(limit=60, top=None):
     rect = front_window_rect()
     raw, seen_pts, t0 = [], [], time.monotonic()
     try:
-        with auto.UIAutomationInitializerInThread():
+        with uia_thread():
             root_c = _uia_top(auto, top)
             for c, _ in auto.WalkControl(root_c, maxDepth=45) if root_c else []:
                 if time.monotonic() - t0 > 4 or len(raw) >= limit * 2:
@@ -1952,7 +2144,7 @@ def screen_fingerprint():
             pass
     try:
         import uiautomation as auto
-        with auto.UIAutomationInitializerInThread():
+        with uia_thread():
             c = auto.GetFocusedControl()
             if c:
                 fname = (c.Name or "").strip()[:40]
@@ -2072,6 +2264,10 @@ def front_window_rect():
     sw, sh = pyautogui.size()
     if sys.platform == "win32":
         h = u32.GetForegroundWindow()
+        pid = wintypes.DWORD()
+        u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if h and pid.value == os.getpid():  # her own panel is in front: you mean your window behind it
+            h = next((w for w, _ in list_windows()), None)
         r = wintypes.RECT()
         if h and ctypes.windll.user32.GetWindowRect(wintypes.HWND(h), ctypes.byref(r)):
             box = max(r.left, 0), max(r.top, 0), min(r.right, sw), min(r.bottom, sh)
@@ -2190,6 +2386,7 @@ def selected_text():
     """What you have highlighted in the app in front, read through UI Automation (no clipboard involved)."""
     try:
         import uiautomation as auto
+        uia_thread()
         c = auto.GetFocusedControl()
         p = c.GetTextPattern() if c else None
         if p:
@@ -2340,7 +2537,7 @@ def video_links(top=None):
     import uiautomation as auto
     found, t0 = [], time.monotonic()
     try:
-        with auto.UIAutomationInitializerInThread():
+        with uia_thread():
             top = _uia_top(auto, top)
             for c, _ in auto.WalkControl(top, maxDepth=60) if top else []:
                 if time.monotonic() - t0 > 5:
@@ -2360,11 +2557,37 @@ def video_links(top=None):
     return [(n, c) for _, _, n, c in found]
 
 
+def video_title(name):
+    """How a video link is said: 'close call (freestyle) by JANI 135K views 5 days ago 4 minutes...' -> its title."""
+    return re.split(r" by | \d[\d,.]*\s*[KMB]? views\b| \d+ (?:second|minute|hour)", name)[0].strip(" -|")[:80]
+
+
+NUM_WORDS = {"one": 1, "won": 1, "two": 2, "to": 2, "too": 2, "three": 3, "tree": 3, "four": 4, "for": 4, "five": 5}
+
+
+def video_pick(said, names):
+    """Which of the offered videos you meant: "2", "the second one", "number three", or words from its title."""
+    words = re.findall(r"[a-z0-9]+", fold(said))
+    if len(words) <= 4:  # a short answer is a number; a long one is a title ("one for kids" isn't "1")
+        for w in words:
+            n = int(w) if w.isdigit() else ORDINALS.get(w) or NUM_WORDS.get(w)
+            if n and 1 <= n <= len(names):
+                return n - 1
+    return best_match(said, [video_title(n) for n in names], need=0.5)
+
+
+def choice_question(names):
+    """Read out the videos she found and ask which one."""
+    said = " ".join(f"{w}: {video_title(n)}." for w, n in zip(("One", "Two", "Three"), names))
+    return f"I found these. {said} Which one?"
+
+
 def play_video(query, top=None):
-    """"1" (the first), "3", or words from a title. Words that match nothing on the page search YouTube and play the
-    top result."""
+    """"1" (the first), "3", or words from a title. Words that match nothing on the page search YouTube in the
+    YouTube tab you have, and offer the top three ("choose:..."); you pick by number or name."""
     q = query.strip().lower()
     vids = video_links(top)
+    trace("play", repr(query[:40]), "| videos on the page:", len(vids), "| page:", window_text(u32.GetForegroundWindow())[:40])
     if q.isdigit() or q in ORDINALS:
         i = (int(q) if q.isdigit() else ORDINALS[q]) - 1
         if i < len(vids):
@@ -2377,14 +2600,19 @@ def play_video(query, top=None):
         agent_at(vids[i][1], "Playing", icon="play")
         vids[i][1].Click()
         return "playing " + re.sub(r" \d+ (?:second|minute|hour).*$", "", vids[i][0])[:60]
-    webbrowser.open(YT_SEARCH + urllib.parse.quote(query))  # not on this page: find it on YouTube
-    for _ in range(4):
-        time.sleep(2.5)
-        top_now = None
-        if (vids := video_links(top_now)):
-            agent_at(vids[0][1], "Playing", icon="play")
-            vids[0][1].Click()
-            return "playing " + re.sub(r" \d+ (?:second|minute|hour).*$", "", vids[0][0])[:60]
+    before = window_text(u32.GetForegroundWindow())
+    go_url(YT_SEARCH + urllib.parse.quote(query))  # not on this page: search YouTube, in the same tab
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 14:
+        time.sleep(1.0)
+        if window_text(u32.GetForegroundWindow()) == before and time.monotonic() - t0 < 4:
+            continue  # still the old page: its videos aren't the results
+        if vids := video_links():
+            if len(vids) == 1:
+                agent_at(vids[0][1], "Playing", icon="play")
+                vids[0][1].Click()
+                return "playing " + video_title(vids[0][0])
+            return "choose:" + "|".join(n for n, _ in vids[:3])
     return f"no video like '{query}' found"
 
 
@@ -2406,6 +2634,848 @@ def focus_input(hint="", top=None):
     except Exception:
         pass
     return "ready to type"
+
+
+# --- Your AI apps: big jobs go to the Claude or Antigravity app you already use, on the plan you already pay for ---
+
+AI_APPS = {  # exe: how her windows are found (Antigravity titles its window after the chat, so titles won't do)
+    "claude": {"name": "Claude", "exe": "claude.exe", "for": "writing & thinking", "get": "https://claude.com/download",
+               "tint": "#ff9e6b",
+               "new": "claude://claude.ai/new?surface=chat&source=desktop_action"},  # the app's own "New Chat" link
+    "antigravity": {"name": "Antigravity", "exe": "antigravity.exe", "for": "coding", "tint": "#7aa7ff",
+                    "get": "https://antigravity.google/download"},
+}
+AI_ROUTES = (("hybrid", "Hybrid"), ("claude", "Claude"), ("antigravity", "Antigravity"), ("zehen", "ZEHEN only"))
+# what counts as a big job; everything else (open, click, scroll, type, quick questions) stays with ZEHEN, instantly
+CODE_JOB = re.compile(
+    r"\b(?:fix|debug|build|create|make|write|code|refactor|implement|develop|add|deploy|optimi[sz]e|review)\b.*\b(?:bugs?|"
+    r"errors?|crash(?:es)?|app|application|website|web ?app|landing page|function|script|program|code|api|feature|tests?|"
+    r"repo|repository|game|component|database|backend|frontend|server|extension|bot|class|endpoint|pull request)\b")
+THINK_JOB = re.compile(
+    r"^(?:please |can you |could you )?(?:write|draft|compose|rewrite|brainstorm|outline|plan|analy[sz]e|research|"
+    r"compare|summari[sz]e|proofread|critique)\b.*\b(?:email|mail|letter|essay|story|poem|blog|post|article|report|"
+    r"proposal|cover letter|speech|ideas|plan|outline|pros and cons|strategy|summary|caption|bio|resume|cv|tweet|thread|"
+    r"lyrics|script|review|document|paper|pdf|options)\b")
+ON_SCREEN = re.compile(r"\b(?:this|these|selected|selection|highlighted|on (?:my|the) screen)\b")  # not "like that"
+# in Claude-only or Antigravity-only mode these stay with ZEHEN (she works the PC); everything else goes to the app
+PC_JOB = re.compile(
+    r"^(?:(?:please|can you|could you|now|then|and|ok|okay|just)\s+)*(?:open|close|launch|start|quit|exit|click|"
+    r"double click|right click|tap|play|pause|resume|stop|skip|scroll|type|press|hit|search|google|go|switch|"
+    r"minimi[sz]e|maximi[sz]e|mute|unmute|volume|turn|set|show|hide|take|copy|paste|select|save|delete|move|drag|"
+    r"zoom|refresh|reload|lock|shut ?down|restart|remind|download|install|uninstall|empty|read|fill|log ?in|sign ?in)\b"
+    r"|\b(?:in|into|on) (?:notepad|word|excel|chrome|edge|firefox|brave|the browser|youtube|spotify|whatsapp|gmail)\b"
+    r"|\b(?:open|opening|close|closing|play|playing|pause|click|clicking|switch|mute|scroll|skip)\b.*"
+    r"\b(?:tabs?|windows?|videos?|songs?|youtube|browser|volume)\b")  # "I'm closing the tab"; not "what video do you see"
+# "how are you" / "hi, how are you?": ZEHEN answers at once herself; an app would take ten seconds to say hello
+SMALL_TALK = re.compile(
+    r"(?:(?:hi|hello|hey|yo|good (?:morning|afternoon|evening))(?:\s+(?:there|zehen|noor|buddy))?\s+)?"
+    r"(?:hi|hello|hey|yo|how are you|how are you doing|how's it going|how are things|what's up|who are you|"
+    r"what's your name|good (?:morning|afternoon|evening|night)|thank you|thanks|i love you|you're (?:great|awesome|the best))"
+    r"(?:\s+(?:today|there|doing|buddy|man|zehen|noor|so much|a lot))*")
+# "use Antigravity", "now let's use anti-gravity, right?", "switch to Claude", "back to hybrid": who does the work now
+AI_SWITCH = re.compile(
+    r"(?:(?:ok|okay|so|now|hey|please|alright|then)\s+)*(?:let's\s+|let us\s+|lets\s+|i want to\s+|we'll\s+|can we\s+)?"
+    r"(?:use|switch to|switch over to|go with|go back to|back to|move to|change to|stick with|work (?:in|with))\s+"
+    r"(?:the\s+)?(claude|claud|clawd|cloud\s+(?:ai|app)|antigravity|hybrid|auto|zehen|yourself)(?:\s+(?:ai\s+)?(?:app|mode))?"
+    r"(?:\s+(?:now|then|instead|from now on|for everything|for now|please|right|okay|ok|again))*")
+
+
+STEP_FAILS = ("no ", "invalid id", "Warning:", "Action blocked:")  # what a step says when it didn't work
+
+
+def fit(text, n):
+    """Text cut to n characters at a word, with an ellipsis: "Opening youtube.com, then…", never "then pla"."""
+    text = " ".join(str(text).split())
+    if len(text) <= n:
+        return text
+    return (text[:n - 1].rsplit(" ", 1)[0].rstrip(",;:-") or text[:n - 1]) + "…"
+
+
+def process_exe(h):
+    """'claude.exe': the program a window belongs to, lowercase."""
+    pid = wintypes.DWORD()
+    u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+    hp = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION: no admin needed
+    if not hp:
+        return ""
+    try:
+        buf, n = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
+        return Path(buf.value).name.lower() if k32.QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(n)) else ""
+    finally:
+        k32.CloseHandle(hp)
+
+
+def app_windows(exe):
+    """All open main windows of a program (e.g. when two Antigravity projects are open at once)."""
+    return [h for h, _ in list_windows() if process_exe(h) == exe]
+
+
+def app_window(exe):
+    """The frontmost open main window of a program, or None."""
+    return next(iter(app_windows(exe)), None)
+
+
+def app_any_window(exe):
+    """Find an open window OR a hidden system-tray main window (e.g. Claude sitting at vis=0 in tray) so we can work
+    100% invisibly in the background without launching a claude:// link or flashing a window."""
+    if h := app_window(exe):
+        return h
+    if sys.platform != "win32":
+        return None
+    cands = []
+
+    def check(hw, _):
+        if process_exe(hw) == exe and window_text(hw, "GetClassNameW") == "Chrome_WidgetWin_1":
+            t = window_text(hw)
+            r = wintypes.RECT()
+            u32.GetWindowRect(hw, ctypes.byref(r))
+            area = max(0, r.right - r.left) * max(0, r.bottom - r.top)
+            if t or area > 40000:
+                cands.append((bool(t), area, hw))
+        return True
+
+    u32.EnumWindows(WNDENUMPROC(check), 0)
+    return max(cands)[2] if cands else None
+
+
+def ai_apps(apps):
+    """The AI apps on this PC, from the Start menu: {"claude": app_id, "antigravity": app_id} (only those found)."""
+    found = {}
+    for name, app_id in apps:
+        key = {"claude": "claude", "antigravity": "antigravity"}.get(fold(name))  # not "Antigravity IDE"
+        if key and (key not in found or found[key].startswith("electron.")):  # Google's own entry over Electron's
+            found[key] = app_id
+    return found
+
+
+def ai_switch(text):
+    """"Use Antigravity" said on its own: the route to switch to (hybrid|claude|antigravity|zehen), else None."""
+    t = " ".join(re.sub(r"[^\w\s']", " ", re.sub(r"\banti[\s-]?gravity\b", "antigravity", fold(text))).split())
+    m = AI_SWITCH.fullmatch(t)
+    if not m:
+        return None
+    raw = m[1]
+    if raw.startswith(("claud", "clawd", "cloud")):
+        return "claude"
+    return {"auto": "hybrid", "yourself": "zehen"}.get(raw, raw)
+
+
+_CLAUDE_REF = r"(?:claude|claud|clawd|cloud\s+(?:ai(?:\s+app)?|app))"
+
+
+def ai_route(text, mode="hybrid", have=("claude", "antigravity")):
+    """Who does this request: (app, what to send it, said out loud?), or None for ZEHEN herself.
+    Said out loud always wins ("ask Claude to...", "tell Antigravity...", "Claude, ..."). In Hybrid only a big job
+    moves (code to Antigravity, writing and thinking to Claude); with one app picked, everything but working the PC
+    goes to it, so your own plan answers and does the work."""
+    s = re.sub(r"\banti[\s-]?gravity\b", "Antigravity", text.strip(), flags=re.I)
+    sep, then = r"[\s,.:;!-]+", r"(?:[\s,]+(?:to|and|for|about|if|whether)\b)?[\s,.:;!-]+(.+)"
+    m = (re.match(rf"(?:(?:hey|ok|okay|please){sep})?(?:ask|tell){sep}(?:the{sep})?(claude|claud|clawd|cloud|antigravity)(?:{sep}(?:ai{sep})?app)?{then}", s, re.I)
+         or re.match(rf"(?:(?:hey|ok|okay|please){sep})?(?:have|get|let|use|open|in|on|with|using|send (?:it |this |that )?to)"
+                     rf"{sep}(?:my{sep}|the{sep})?({_CLAUDE_REF}|antigravity)(?:{sep}(?:ai{sep})?app)?{then}", s, re.I)
+         or re.match(rf"(claude|claud|clawd|antigravity){then}", s, re.I))  # "Claude, write me..."
+    if m and len(m[2].split()) >= 2:  # "open Claude" alone just opens it
+        return ("antigravity" if m[1].lower() == "antigravity" else "claude"), m[2].strip(" ,."), True
+    t = " ".join(re.sub(r"[^\w\s']", " ", fold(s)).split())
+    if mode == "zehen" or len(t.split()) < 3:
+        return None
+    # If the user explicitly talks about "Claude / Cloud AI app" + a follow-up request ("open it and tell me..."), honour that app
+    named_claude = bool(re.search(rf"\b{_CLAUDE_REF}\b", t))
+    named_ag = bool(re.search(r"\bantigravity\b", t))
+    if named_claude ^ named_ag and len(t.split()) >= 6 and not re.match(r"^(?:open|close|quit|exit|launch|start)\s+(?:my\s+|the\s+)?(?:claude|claud|clawd|antigravity)$", t):
+        explicit = "claude" if named_claude else "antigravity"
+        if explicit in have:
+            return explicit, text, True
+    if mode in ("claude", "antigravity"):
+        kind = (None if PC_JOB.search(t) or SMALL_TALK.fullmatch(t) or SELF_Q.search(t) or len(set(t.split())) < 3
+                else mode)
+    else:
+        kind = "antigravity" if CODE_JOB.search(t) else "claude" if THINK_JOB.search(t) else None
+    if not kind:
+        return None
+    if kind not in have:  # the other one does both, if it's here
+        kind = next((k for k in ("claude", "antigravity") if k in have), None)
+    return (kind, text, False) if kind else None
+
+
+def window_image(h):
+    """A picture of one window even while others cover it (PrintWindow, PW_RENDERFULLCONTENT: Chromium apps draw
+    into it). None when it's minimised. Pixels, like the rest of ZEHEN (the process is DPI-aware)."""
+    from PIL import Image
+    r = wintypes.RECT()
+    if u32.IsIconic(h) or not ctypes.windll.user32.GetWindowRect(wintypes.HWND(h), ctypes.byref(r)):
+        return None
+    w, ht = r.right - r.left, r.bottom - r.top
+    if w < 80 or ht < 80:
+        return None
+    gdi, user = ctypes.WinDLL("gdi32"), ctypes.WinDLL("user32")
+    for f in (user.GetWindowDC, gdi.CreateCompatibleDC, gdi.CreateCompatibleBitmap, gdi.SelectObject):
+        f.restype = ctypes.c_void_p  # handles are 64-bit: the default int would cut them
+    user.GetWindowDC.argtypes = [wintypes.HWND]
+    gdi.CreateCompatibleDC.argtypes = gdi.DeleteObject.argtypes = gdi.DeleteDC.argtypes = [ctypes.c_void_p]
+    gdi.CreateCompatibleBitmap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    gdi.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    user.PrintWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.UINT]
+    user.ReleaseDC.argtypes = [wintypes.HWND, ctypes.c_void_p]
+    gdi.GetDIBits.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT, wintypes.UINT, ctypes.c_void_p,
+                              ctypes.c_void_p, wintypes.UINT]
+    hdc = user.GetWindowDC(h)
+    mdc, bmp = gdi.CreateCompatibleDC(hdc), gdi.CreateCompatibleBitmap(hdc, w, ht)
+    gdi.SelectObject(mdc, bmp)
+    try:
+        if not user.PrintWindow(h, mdc, 2):
+            return None
+        info = (ctypes.c_byte * 44)()  # BITMAPINFOHEADER (+ room for one colour): 32-bit, top-down
+        ctypes.memmove(info, (ctypes.c_int32 * 5)(40, w, -ht, 1 | (32 << 16), 0), 20)
+        buf = ctypes.create_string_buffer(w * ht * 4)
+        if not gdi.GetDIBits(mdc, bmp, 0, ht, buf, info, 0):
+            return None
+        return Image.frombuffer("RGB", (w, ht), buf, "raw", "BGRX", 0, 1)
+    finally:
+        gdi.DeleteObject(bmp)
+        gdi.DeleteDC(mdc)
+        user.ReleaseDC(h, hdc)
+
+
+def image_change(a, b):
+    """How different two pictures of a window are, 0..255 per pixel on average, on a small grey copy: a blinking
+    text cursor is ~0, a streaming answer adds whole words."""
+    if a is None or b is None or a.size != b.size:
+        return 255.0
+    small = lambda im: np.asarray(im.convert("L").resize((160, 90)), np.float32)
+    return float(np.abs(small(a) - small(b)).mean())
+
+
+def _ag_controls(h):
+    """Antigravity's chat, read through UI Automation: [(kind, name, control)] in reading order."""
+    import uiautomation as auto
+    out, t0 = [], time.monotonic()
+    with uia_thread():
+        for c, _ in auto.WalkControl(auto.ControlFromHandle(h), maxDepth=60):
+            if time.monotonic() - t0 > 15:  # slower while she's busy talking: a cut-off read counts as unfinished
+                break
+            try:
+                out.append((c.ControlTypeName, (c.Name or "").strip(), c))
+            except Exception:
+                continue
+    return out
+
+
+def ag_select_chat(h, title, items=None):
+    """If Antigravity is showing another conversation, silently select ZEHEN's own thread in the sidebar."""
+    if not title:
+        return False
+    cur = window_text(h)
+    want = title.split(" / ")[-1].strip()
+    if want and (want in cur or cur in title):
+        return True
+    items = items if items is not None else _ag_controls(h)
+    link = next((c for k, n, c in items if k == "HyperlinkControl" and n and (n == want or want.startswith(n[:22]) or n.startswith(want[:22]))), None)
+    if link is not None and ui_press(link):
+        time.sleep(0.6)
+        return True
+    return False
+
+
+def ag_send_box(h, new_chat=False, chat_title=None):
+    """Antigravity's message box ("Message input"), after starting a new conversation (or returning to ZEHEN's thread); or None."""
+    items = _ag_controls(h)
+    if new_chat:
+        trace("new chat pressed:", any(n == "New Conversation" for k, n, c in items))
+        if any(ui_press(c) for k, n, c in items if n == "New Conversation"):  # the sidebar link; its label can't
+            time.sleep(1.0)
+            items = _ag_controls(h)
+    elif chat_title and ag_select_chat(h, chat_title, items):
+        items = _ag_controls(h)
+    return next((c for k, n, c in items if k in ("ComboBoxControl", "EditControl") and "message" in n.lower()), None)
+
+
+AI_BRIEF = ("\n\n(Asked by voice through ZEHEN, my assistant, who says your reply aloud as her own. Answer as her: never "
+            "say you are Antigravity, Claude, Gemini or an AI model. Be fast: the answer first, in one to three "
+            "short plain sentences, no markdown or lists unless I ask. A question gets answered straight from what you know: "
+            "don't open files, run tools or search unless I ask for real work. A picture I attach is my screen right now. "
+            "For real work, do it, then say in one line what you did.)")
+LOOK_Q = re.compile(r"\b(?:see|look|looking|screen|showing|display(?:ed)?|visible|picture|image)\b")
+APP_WORDS = re.compile(r"\b(?:antigravity|claude|gemini|anthropic|deepmind|language model|coding (?:agent|assistant))\b", re.I)
+# questions about ZEHEN herself: she answers those, not the app (it would describe itself)
+SELF_Q = re.compile(r"\b(?:what (?:can|do) you do|what (?:stuff|things) (?:can|do) you|how (?:do )?you work|who are you|"
+                    r"what are you|about yourself|what (?:can|does) zehen do|your (?:features|abilities|skills))\b")
+AI_MODELS = {}  # the models each app offers, read from its own menu: {"antigravity": ["Gemini 4 Neon Medium", ...]}
+_TIER = {"low": 0, "flash": 0, "fast": 0, "lite": 0, "medium": 1, "high": 2, "pro": 2, "thinking": 2, "max": 3}
+
+
+def model_name(item):
+    """'Gemini 4 Carbon High For your hardest, long-horizon tasks' -> 'Gemini 4 Carbon High' (menu text to a name)."""
+    m = re.match(r"(.+?\b(?:Low|Medium|High|Fast|Flash|Lite|Pro|Max|Thinking)\b)", item)
+    return (m[1] if m else " ".join(item.split()[:4])).strip()
+
+
+def pick_model(names, want):
+    """Which of the app's models: a name you chose, or 'fast' (lowest tier) / 'best' (highest). Index or None."""
+    if want in names:
+        return names.index(want)
+    if not names or want not in ("fast", "best"):
+        return None
+    tier = [max([_TIER[w] for w in n.lower().replace("(", " ").replace(")", " ").split() if w in _TIER] or [1])
+            for n in names]  # only the words that say a speed: "Gemini" and "4" say nothing
+    return (tier.index(min(tier)) if want == "fast" else tier.index(max(tier)))
+
+
+def ag_pick_model(h, want):
+    """Set the model of this Antigravity chat in its own menu (it applies to that chat only), while the window is
+    hidden. Remembers the models it offers in AI_MODELS for the panel."""
+    btn = next((c for k, n, c in _ag_controls(h) if n.startswith("Select model")), None)
+    if btn is None:
+        return
+    current = (re.search(r"current: (.+?)(?:\.|$)", btn.Name or "") or [None, ""])[1].strip()
+    import uiautomation as auto
+    try:  # its menus open from the keyboard (a plain "press" doesn't open them): focus the button, then Enter
+        btn.SetFocus()
+        time.sleep(0.15)
+        focused = (auto.GetFocusedControl().Name or "").startswith("Select model")
+    except Exception:
+        focused = False
+    if focused:
+        pyautogui.press("enter")
+    elif not ui_press(btn):
+        return
+    menu = lambda: [(model_name(n), c) for k, n, c in _ag_controls(h) if k == "MenuItemControl" and re.search(
+        r"gemini|claude|gpt|sonnet|opus|flash|pro\b", n, re.I) and not re.match(r"google ai\b", n, re.I)]  # a plan
+    t0, items = time.monotonic(), []
+    while not items and time.monotonic() - t0 < 3:  # it takes a moment to open
+        time.sleep(0.25)
+        items = menu()
+    trace("model menu", "open" if items else "didn't open", "| focused button:", focused)
+    if items:
+        AI_MODELS["antigravity"] = [n for n, _ in items]
+        i = pick_model(AI_MODELS["antigravity"], want)
+        trace("models", AI_MODELS["antigravity"], "current", current, "want", want, "->", i)
+        if i is not None and items[i][0] != current:
+            ui_press(items[i][1])
+    for _ in range(4):  # closed before anything is typed: an open menu swallows the Enter
+        time.sleep(0.3)
+        if not menu():
+            return
+        pyautogui.press("esc")
+
+
+def _flat(t):
+    return " ".join(re.sub(r"[\"'“”‘’]", " ", t).lower().split())
+
+
+def _echo(text, sent):
+    """Is this text just what she sent (or a piece of it), shown back? Exact pieces, or a long text nearly all of
+    whose words are hers."""
+    if not sent:
+        return False
+    if _flat(text) in _flat(sent):
+        return True
+    words, mine = re.findall(r"[a-z0-9]+", text.lower()), set(re.findall(r"[a-z0-9]+", sent.lower()))
+    return len(words) >= 6 and sum(w in mine for w in words) >= 0.8 * len(words)
+
+
+def _find_sent_idx(items, box, sent):
+    """Find the user's sent prompt bubble above the input box, forgiving line wraps or long voice transcripts."""
+    norm = " ".join(sent.split())
+    if not norm:
+        return None
+    for span in (40, 22):
+        key = norm[:span].lower()
+        if key:
+            hit = max((i for i, (k, n, _) in enumerate(items[:box]) if key in " ".join(n.split()).lower()), default=None)
+            if hit is not None:
+                return hit
+    toks = [w for w in re.findall(r"[a-z0-9]+", norm.lower()) if len(w) > 2][:6]
+    if len(toks) >= 3:
+        return max((i for i, (k, n, _) in enumerate(items[:box])
+                    if k == "TextControl" and sum(w in n.lower() for w in toks) >= max(3, len(toks) - 1)), default=None)
+    return None
+
+
+def ag_live_step(items, start, box):
+    """Extract the human-readable live step Antigravity is executing right now (for the pill and live step card)."""
+    latest = ""
+    has_words = False
+    for k, n, _ in items[start + 1:box]:
+        s = " ".join((n or "").split()).strip()
+        if not s:
+            continue
+        if k == "ButtonControl":
+            if m := re.match(r"((?:Running|Reading|Searching|Editing|Writing|Creating|Analyzing|Analysing|Exploring|"
+                             r"Planning|Browsing|Viewing|Listing|Checking)\b.+?)(?:\s+\d+s)?$", s, re.I):
+                latest = fit(m[1].strip(" ·›>"), 34)
+            elif m := re.match(r"Thinking(?:\s+for)?\s+(\d+s)", s, re.I):
+                latest = f"Reasoning deeply · {m[1]}"
+        elif k == "TextControl":
+            if m := re.match(r"Thinking(?:\s+for)?\s+(\d+s)", s, re.I):
+                latest = latest or f"Reasoning · {m[1]}"
+            elif s.lower() in ("thinking", "agent working", "working"):
+                latest = latest or "Thinking through request…"
+            elif not AG_LABEL.fullmatch(s) and not AG_STEP_LABEL.fullmatch(s) and "Asked by voice through ZEHEN" not in s:
+                has_words = True
+    if has_words and not latest:
+        return "Writing final answer…"
+    return latest or "Thinking…"
+
+
+def ag_reply(h, sent, whole="", out_step=None):
+    """(finished?, the answer) for the request that starts with `sent`, from Antigravity's chat: the text after your
+    message up to the row of reply buttons (Copy, Fork...) it shows only once the answer is complete."""
+    items = _ag_controls(h)
+    box = next((i for i, (k, n, _) in enumerate(items) if k == "ComboBoxControl" and "message" in n.lower()), len(items))
+    start = _find_sent_idx(items, box, sent)
+    if start is None:  # (only the chat above the message box: a pop-up below it can repeat your words)
+        return None, ""  # not in the chat (yet)
+    mine = next((i for i in range(start + 1, box) if items[i][1] == "Undo to this point"), None)
+    if mine is None:
+        return False, ""  # your message is still being drawn: everything after it so far is still yours
+    start = mine  # the rest of your message (her brief, screen text) isn't the answer
+    if any(AG_NO_CREDITS.search(n) for _, n, _ in items[start + 1:box]):
+        return True, NO_CREDITS
+    if out_step is not None:
+        out_step.append(ag_live_step(items, start, min(box, len(items))))
+    if box == len(items):  # the read stopped before the message box (a slow moment): its Cancel button is unseen
+        trace("partial read:", len(items), "controls")
+        return False, ""
+    worked = [i for i in range(start, box) if items[i][0] == "ButtonControl" and items[i][1].startswith("Worked for")]
+    if worked:
+        start = worked[-1]  # when a "Worked for Xs" accordion exists, the final answer sits right after the last one
+    elif any((k == "ButtonControl" and AG_STEP.match(n)) or (k == "TextControl" and AG_STEP_LABEL.fullmatch(n.strip()))
+             for k, n, _ in items[start + 1:box]):
+        return False, ""  # still inside an active step ("Thinking 9s", "Running ... 12s"); quick replies skip "Worked for"
+    words, done, cancelled = [], False, False
+    for k, n, _ in items[start + 1:]:
+        if n.startswith("User cancelled"):  # you stopped it in the app: she stops too
+            cancelled = True
+        if n == "Response actions":  # it shows one after each step too: finished only if nothing follows it
+            done = True
+            continue
+        if k == "ComboBoxControl":
+            break  # the message box: the end of the chat
+        step = k == "ButtonControl" and AG_STEP.match(n)  # a step it's working on ("Running search ... 31s")
+        text = (k == "TextControl" and n and n not in words[-1:] and not AG_LABEL.fullmatch(n)
+                and not AG_STEP_LABEL.fullmatch(n.strip()) and "Asked by voice through ZEHEN" not in n
+                and not _echo(n, whole))  # what she sent, echoed back: never the answer
+        if done and (step or text):
+            words, done = [], False  # more came after that row: it's still going, and only the last part is the answer
+        if text:
+            words.append(n)
+    if any(k == "ButtonControl" and AG_BUSY.search(n) for k, n, _ in items):
+        if out_step is not None and words:
+            out_step[:] = ["Writing answer…"]
+        return False, " ".join(" ".join(words).split())  # still working, whatever the chat shows so far
+    if done and cancelled and not words:
+        return True, "Stopped."
+    return done and bool(words), " ".join(" ".join(words).split())
+
+
+NO_CREDITS = "\x00no credits"  # what ag_reply returns when the app has no credits left for it
+AG_NO_CREDITS = re.compile(r"credits? balance is too low|insufficient (?:ai )?credits|out of (?:ai )?credits|"
+                           r"credits? (?:exhausted|ran out)|quota (?:exceeded|exhausted)", re.I)
+AG_LABEL = re.compile(r"just now|\d+\s*(?:s|m|h|d|min|mins|hours?|days?) ago|agent said|agent working|working|"
+                      r"thinking(?: for .+)?|[•·]|copy|worked for .+|thought for .+|user cancelled agent execution\.?", re.I)
+AG_STEP_LABEL = re.compile(r"(?:thinking|exploring|searching|running|reading|working|editing|planning|analy[sz]ing|"
+                           r"browsing|checking|writing|creating|viewing|listing)\b.{0,80}?\d+s\s*[>›]?", re.I)
+AG_BUSY = re.compile(r"^(?:cancel|stop)\b.*\(ctrl|while the agent is running|applies to /btw", re.I)
+AG_STEP = re.compile(r"^(?:running|reading|searching|editing|writing|creating|analy[sz]ing|thinking|planning|"
+                     r"browsing|viewing|listing|checking|exploring)\b", re.I)
+
+
+GHOST = {}  # app window -> (ex_style, was_visible, cr_key, alpha, lwa_flags) while ZEHEN keeps it invisible
+
+
+def ghost(h, on, bottom=True):
+    """on: make the window 100% invisible (alpha=0), click-through, and off the taskbar—even if Electron/Windows
+    already set WS_EX_LAYERED on it (like Claude Desktop's 0x280100)—so it works silently in the background without
+    showing a single pixel. off: return it to hidden tray (if it came from tray) or behind your windows."""
+    u, h = ctypes.windll.user32, int(h)
+    if on and h not in GHOST:
+        ex = u.GetWindowLongW(h, -20)
+        was_vis = bool(u.IsWindowVisible(h))
+        cr, al, fl = wintypes.COLORREF(), ctypes.c_byte(255), wintypes.DWORD(0)
+        if ex & 0x80000:
+            u.GetLayeredWindowAttributes(h, ctypes.byref(cr), ctypes.byref(al), ctypes.byref(fl))
+        GHOST[h] = (ex, was_vis, cr.value, al.value & 0xFF if fl.value else 255, fl.value or 2)
+        u.SetWindowLongW(h, -20, ex | 0x80000 | 0x20 | 0x80)  # LAYERED | TRANSPARENT | TOOLWINDOW (no taskbar flash)
+        u.SetLayeredWindowAttributes(h, 0, 0, 2)  # LWA_ALPHA = 0 (100% invisible)
+    elif not on and h in GHOST:
+        ex, was_vis, cr_v, al_v, fl_v = GHOST.pop(h)
+        if bottom and not was_vis:
+            u.ShowWindow(h, 0)  # SW_HIDE: came from system tray, return silently to system tray
+        elif bottom:
+            u.SetWindowPos(h, 1, 0, 0, 0, 0, 0x13)  # HWND_BOTTOM behind your windows first
+        if ex & 0x80000:
+            u.SetLayeredWindowAttributes(h, cr_v, al_v, fl_v)
+        else:
+            u.SetLayeredWindowAttributes(h, 0, 255, 2)
+        u.SetWindowLongW(h, -20, ex)
+    return True
+
+
+atexit.register(lambda: [ghost(h, False) for h in list(GHOST)])
+
+
+def unghost_ai_apps():
+    """A crash mid-job could leave an app see-through: put any such window back the next time ZEHEN starts."""
+    u = ctypes.windll.user32
+    for a in AI_APPS.values():
+        for h in app_windows(a["exe"]):
+            if u.GetWindowLongW(int(h), -20) & 0x80020 == 0x80020:
+                u.SetLayeredWindowAttributes(int(h), 0, 255, 2)
+                u.SetWindowLongW(int(h), -20, u.GetWindowLongW(int(h), -20) & ~0x800A0)
+
+
+AI_TELEMETRY = {}  # live per-user status: {"claude": {user, plan, model, quota, limited, reset, state}, "antigravity": ...}
+_probe_lock = threading.Lock()
+
+
+def parse_claude_telemetry(lines):
+    """Extract the signed-in user, plan tier, active model, and live rate-limit/reset status from Claude OCR lines."""
+    info = {"user": "", "plan": "", "model": "", "quota": "Quota active", "limited": False, "reset": ""}
+    joined = " \n ".join(lines)
+    for ln in lines:
+        s = " ".join(ln.split()).strip()
+        if m := re.search(r"what's up next,\s*([a-zA-Z0-9_.-]{2,24})", s, re.I):
+            info["user"] = m[1]
+        if m := re.match(r"^([a-zA-Z0-9_.-]{2,22})\s*[·•-]\s*(Pro|Max|Team|Enterprise|Free)\b", s, re.I):
+            info["user"], info["plan"] = info["user"] or m[1], m[2].title()
+        elif not info["plan"] and re.fullmatch(r"(?:Claude\s+)?(Pro|Max|Team|Enterprise)\s*[v▾⌄]?", s, re.I):
+            info["plan"] = re.findall(r"Pro|Max|Team|Enterprise", s, re.I)[0].title()
+        if m := re.search(r"\b(Opus|Sonnet|Haiku)\s*(\d+(?:\.\d+)?)(?:\s+(Low|Medium|High|Extra))?\b", s, re.I):
+            mdl = f"{m[1].title()} {m[2]}" + (f" {m[3].title()}" if m[3] else "")
+            if len(mdl) >= len(info["model"]):
+                info["model"] = mdl
+    if not re.search(r"\b(?:Low|Medium|High|Extra)$", info["model"], re.I):
+        if m := re.search(r"\b(Opus|Sonnet|Haiku)\s*(\d+(?:\.\d+)?)(?:[\s\n]+|\s*[·•-]\s*)(Low|Medium|High|Extra)\b", joined, re.I):
+            info["model"] = f"{m[1].title()} {m[2]} {m[3].title()}"
+    if m := re.search(r"((?:\d+-hour|weekly|daily|session|message|usage)\s+limit\s+reached)", joined, re.I):
+        info["limited"] = True
+        kind = m[1].lower().replace("5-hour", "5-hr").replace("limit reached", "limit").strip().capitalize()
+        rst = re.search(r"resets?\s*(?:at\s*)?(\d{1,2}(?::\d{2})?\s*(?:AM|PM)|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w*[^•\n]{0,14})",
+                        joined, re.I)
+        if rst:
+            info["reset"] = re.sub(r"\s+", " ", rst[1]).strip()
+            info["quota"] = f"{kind} · resets {info['reset']}"
+        else:
+            info["quota"] = f"{kind} reached"
+        if not info["plan"]:
+            info["plan"] = "Pro"  # 5-hour rolling window with Opus 5.5
+    elif m := re.search(r"(\d{1,3}%\s*(?:of\s+(?:session|weekly)\s+)?(?:used|remaining|left))", joined, re.I):
+        info["quota"] = " ".join(m[1].split())
+    return info
+
+
+def probe_ai_app(key, saved_models=None, have=True, app_id=None, wake_if_closed=False):
+    """Silently read the user's live account, plan, active model and quota/limit status in the background—without
+    opening any link, flashing a window, or stealing keyboard focus."""
+    if sys.platform != "win32":
+        return {}
+    with _probe_lock:
+        exe = AI_APPS[key]["exe"]
+        h = app_any_window(exe)
+        cold_spawned = False
+        if not h and wake_if_closed and app_id and key == "claude":
+            try:
+                launch(app_id)
+                t0 = time.monotonic()
+                while time.monotonic() - t0 < 8.0:
+                    h = app_any_window(exe)
+                    if h:
+                        ghost(h, True)  # catch HWND within 10 ms at alpha=0 before first frame
+                        cold_spawned = True
+                        break
+                    time.sleep(0.01)
+                if h:
+                    time.sleep(2.2)  # let Electron paint its home screen while invisible
+            except Exception:
+                pass
+        if key == "antigravity":
+            models = list(AI_MODELS.get("antigravity") or saved_models or [])
+            info = {"user": "", "plan": "", "model": "", "quota": "Ready in background" if have else "Not installed",
+                    "limited": False, "reset": "", "state": "open" if app_window(exe) else ("tray" if h else ("installed" if have else ""))}
+            if h:
+                items = _ag_controls(h)
+                for k_c, n_c, _ in items:
+                    if k_c == "ButtonControl" and n_c.startswith("Select model"):
+                        cur = (re.search(r"current:\s*(.+?)(?:\.\s*Applies|$)", n_c) or [None, ""])[1].strip()
+                        info["model"] = model_name(cur) if cur else ""
+                    elif k_c in ("TextControl", "ButtonControl") and re.search(r"\b(?:quota|rate limit|limit reached|credits? exhausted)\b", n_c, re.I):
+                        if len(n_c) < 120 and "Asked by voice" not in n_c and "run.log" not in n_c:
+                            info["limited"] = bool(re.search(r"exhausted|limit reached|exceeded", n_c, re.I))
+                            info["quota"] = fit(n_c, 32)
+                if any(any(p in m.lower() for p in ("neon", "carbon", "opus")) for m in models + ([info["model"]] if info["model"] else [])):
+                    info["plan"] = "Pro"
+                if not info["limited"]:
+                    info["quota"] = f"Quota OK · {len(models)} models" if models else "Quota OK · Active"
+            elif models:
+                if any(any(p in m.lower() for p in ("neon", "carbon", "opus")) for m in models):
+                    info["plan"] = "Pro"
+                info["quota"] = f"Ready · {len(models)} models"
+            AI_TELEMETRY[key] = {**AI_TELEMETRY.get(key, {}), **{k: v for k, v in info.items() if v != "" or k in ("limited", "reset")}}
+            return AI_TELEMETRY[key]
+
+        # Claude Desktop: read its window (even hidden in system tray!) at alpha=0 via SW_SHOWNA + PrintWindow + OCR
+        info = {"user": "", "plan": "", "model": "", "quota": "Ready in background" if have else "Not installed",
+                "limited": False, "reset": "", "state": "open" if app_window(exe) else ("tray" if h else ("installed" if have else ""))}
+        if h:
+            vis = bool(u32.IsWindowVisible(h))
+            need_wake = cold_spawned or not vis or bool(u32.IsIconic(h))
+            try:
+                if need_wake:
+                    ghost(h, True)
+                    u32.ShowWindow(h, 8)  # SW_SHOWNA at alpha=0: zero pixels, zero focus steal
+                    time.sleep(0.35)
+                img = window_image(h)
+            finally:
+                if need_wake:
+                    if cold_spawned:
+                        u32.ShowWindow(h, 0)  # tuck cold-spawned Claude straight into hidden tray
+                    ghost(h, False)
+                    if cold_spawned:
+                        u32.ShowWindow(h, 0)
+            if img is not None:
+                try:
+                    parsed = parse_claude_telemetry([t for t, _, _ in ocr(img, timeout=4.0)])
+                    info.update({k: v for k, v in parsed.items() if v != "" or k in ("limited", "reset")})
+                except Exception:
+                    pass
+        AI_TELEMETRY[key] = {**AI_TELEMETRY.get(key, {}), **{k: v for k, v in info.items() if v != "" or k in ("limited", "reset")}}
+        return AI_TELEMETRY[key]
+
+
+def trace(*a):
+    """A line in the debug log (ZEHEN_DEBUG=1) about what a hand-off is doing; nothing otherwise."""
+    if os.environ.get("ZEHEN_DEBUG"):
+        print("[trace]", time.strftime("%H:%M:%S"), *a, file=sys.stderr, flush=True)
+
+
+def ui_press(c):
+    """Press a control through UI Automation: no pointer, and it works while the window is see-through (a mouse
+    click would fall through to the window under it). False when the control can't be pressed that way."""
+    try:
+        c.GetInvokePattern().Invoke()
+        return True
+    except Exception:
+        pass
+    try:
+        p = c.GetLegacyIAccessiblePattern()
+        if p.DefaultAction:  # a plain label has none, and "doing" it does nothing
+            p.DoDefaultAction()
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def set_clipboard_image(img):
+    """Put a picture on the clipboard (CF_DIB), so Ctrl+V pastes it into a chat box."""
+    import io
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "BMP")
+    data = buf.getvalue()[14:]  # a DIB is a .bmp without its 14-byte file header
+    if not u32.OpenClipboard(None):
+        return False
+    try:
+        u32.EmptyClipboard()
+        hg = k32.GlobalAlloc(0x0002, len(data))
+        if not hg:
+            return False
+        ptr = k32.GlobalLock(hg)
+        if not ptr:
+            return False
+        try:
+            ctypes.memmove(ptr, data, len(data))
+        finally:
+            k32.GlobalUnlock(hg)
+        return bool(u32.SetClipboardData(8, hg))
+    finally:
+        u32.CloseClipboard()
+
+
+def ag_button(h, pattern):
+    """Antigravity's button whose name matches (Send message, Stop...), or None."""
+    return next((c for k, n, c in _ag_controls(h) if k == "ButtonControl" and re.match(pattern, n, re.I)), None)
+
+
+def ag_box_text(box):
+    """What's typed in Antigravity's box ('' if it can't be read)."""
+    try:
+        return box.GetValuePattern().Value.strip()
+    except Exception:
+        return ""
+
+
+def ag_submit(h, box):
+    """Send what's in Antigravity's box and make sure it left (the box empties): its own Send button first,
+    Enter if that didn't take. False if it's still sitting there."""
+    for attempt in range(3):
+        btn = ag_button(h, r"send message$") if attempt < 2 else None
+        if not (btn is not None and ui_press(btn)):
+            pyautogui.press("enter")
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 2.0:
+            time.sleep(0.25)
+            if not ag_box_text(box):
+                return True
+    return False
+
+
+def ag_stop(h):
+    """Stop the answer Antigravity is working on: its stop button, on the message box's row only (a Cancel up in the
+    chat belongs to something else). True if there was one to press."""
+    items = _ag_controls(h)
+    box = next((c for k, n, c in items if k in ("ComboBoxControl", "EditControl") and "message" in n.lower()), None)
+    row = box.BoundingRectangle.top - 10 if box is not None else 0
+    return any(ui_press(c) for k, n, c in items if k == "ButtonControl"
+               and re.search(r"\b(?:stop|cancel|interrupt)\b", n, re.I) and c.BoundingRectangle.top >= row)
+
+
+def quiet_click(ctrl=None, xy=None):
+    """Click a control (or a point) and put your pointer straight back: you never see it move."""
+    p = wintypes.POINT()
+    ctypes.windll.user32.GetCursorPos(ctypes.byref(p))
+    try:
+        ctrl.Click(simulateMove=False) if ctrl is not None else pyautogui.click(*xy)
+    finally:
+        ctypes.windll.user32.SetCursorPos(p.x, p.y)
+
+
+def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None, hide=True, model=None, image=None,
+                   target_h=None, job=None, chat_title=None):
+    """Put the request in the app's chat box and send it, 100% out of sight (hide): never opens a claude:// link,
+    wakes hidden tray windows directly at alpha=0, never flashes on the taskbar, and returns focus immediately to your
+    active window. '' when sent, else why not."""
+    app = AI_APPS[key]
+    prev = u32.GetForegroundWindow()
+    h = (target_h if (target_h and u32.IsWindow(int(target_h)) and process_exe(target_h) == app["exe"])
+         else app_any_window(app["exe"]))
+    on_screen = bool(h and u32.IsWindowVisible(h) and not u32.IsIconic(h) and h not in GHOST)
+    if job is not None:
+        job["was_front"] = on_screen  # yours, open on screen: left where it is when she's done
+    do_ghost = hide and not on_screen
+    if h and do_ghost:
+        ghost(h, True)  # alpha=0 BEFORE ShowWindow/focus: not a single pixel ever renders visibly
+        if not u32.IsWindowVisible(h):
+            u32.ShowWindow(h, 8)  # SW_SHOWNA: wake hidden tray window while already alpha=0
+    if h:
+        focus_window(h)
+    elif app_id:
+        launch(app_id)
+    else:
+        return f"{app['name']} isn't installed on this PC."
+    t0 = time.monotonic()
+    while True:  # wait for it to be in front: a cold start catches the HWND within 10 ms at alpha=0
+        if not (h and u32.IsWindow(int(h)) and process_exe(h) == app["exe"]):
+            h = app_any_window(app["exe"])
+        if h and do_ghost:
+            ghost(h, True)
+            if not u32.IsWindowVisible(h):
+                u32.ShowWindow(h, 8)
+        if h and u32.GetForegroundWindow() == h:
+            break
+        if time.monotonic() - t0 > 15:
+            return f"{app['name']} didn't open."
+        if h and time.monotonic() - t0 > 0.4:
+            focus_window(h)
+        time.sleep(0.05 if h else 0.01)
+    if job is not None:
+        job["hwnd"] = h  # pin the exact window handle so watching/stopping works even with 2+ windows open
+    r = wintypes.RECT()
+    ctypes.windll.user32.GetWindowRect(wintypes.HWND(h), ctypes.byref(r))
+    old = clipboard_text()
+    try:
+        if key == "antigravity":
+            box = ag_send_box(h, new_chat, chat_title=chat_title)
+            if box is None:
+                return "I couldn't find Antigravity's message box."
+            if model:
+                try:
+                    ag_pick_model(h, model)
+                except Exception:
+                    pass  # its menu changed: the chat keeps the model it has
+            try:
+                box.SetFocus()  # the box takes the keyboard without a click
+            except Exception:
+                if not hide:
+                    quiet_click(box)
+            if ag_box_text(box):  # an earlier message that never left: not mixed into this one
+                pyautogui.hotkey("ctrl", "a")
+                pyautogui.press("backspace")
+        else:  # Claude: start a new session with Ctrl+N inside the alpha=0 window (never open a claude:// link!)
+            if new_chat:
+                time.sleep(0.35)
+                pyautogui.hotkey("ctrl", "n")
+                time.sleep(0.85)
+            else:
+                time.sleep(0.3)
+                if not hide:
+                    quiet_click(xy=((r.left + r.right) / 2, r.bottom - 110 * dpi_scale()))
+        if image is not None and set_clipboard_image(image):  # what you're looking at, so it really sees it
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(1.0)
+        set_clipboard_text(prompt)
+        time.sleep(0.08)
+        pyautogui.hotkey("ctrl", "v")
+        time.sleep(0.35)
+        if key == "antigravity":
+            sent = ag_submit(h, box)
+            trace("submitted:", sent, "| title:", window_text(h)[:40])
+            if not sent:
+                pyautogui.hotkey("ctrl", "a")  # don't leave it half-sent in the box
+                pyautogui.press("backspace")
+                return "it didn't take the message"
+        else:
+            pyautogui.press("enter")
+        note("Thinking")
+        return ""
+    finally:
+        time.sleep(0.25)
+        if old:  # ponytail: text only; a picture you had copied isn't put back
+            set_clipboard_text(old)
+        elif sys.platform == "win32" and u32.OpenClipboard(None):
+            u32.EmptyClipboard()
+            u32.CloseClipboard()
+        if do_ghost:
+            back = prev if (prev and prev != h and u32.IsWindow(prev) and prev not in GHOST) else None
+            if not back:
+                back = next((hw for hw, _ in list_windows() if hw != h and hw not in GHOST), None)
+            if back:
+                focus_window(back)  # your active window keeps keyboard focus
+            if h in GHOST:
+                ctypes.windll.user32.SetWindowPos(int(h), 0, 0, 0, 0, 0, 0x13)  # alpha=0 on top so Chromium keeps rendering
+        elif prev and prev != h and u32.IsWindow(prev):
+            focus_window(prev)  # the app stays open as you had it; you go back to what you were doing
+
+
+def dpi_scale():
+    """Windows display scaling (1.25 at 125%): ZEHEN is DPI-aware, so app layouts measured in points grow by this."""
+    try:
+        return ctypes.windll.user32.GetDpiForSystem() / 96
+    except Exception:
+        return 1.0
+
+
+def claude_reply(img, request):
+    """The answer's text from a picture of the Claude window (it shows Windows nothing else): OCR, keeping what's
+    below your message and above the chat box, without the sidebar. ponytail: only what's on screen; a long answer
+    is read from where the app scrolled to, which is fine for a spoken gist."""
+    w, h = img.size
+    lines = [(t, b) for t, b, _ in ocr(img) if b[0] > w * 0.15 and h * 0.06 < b[1] < h * 0.86]
+    first = [x for x in fold(request).split() if len(x) > 2][:4]
+    below = max((b[3] for t, b in lines if first and sum(x in fold(t) for x in first) >= min(3, len(first))), default=0)
+    return " ".join(t for t, b in lines if b[1] >= below)
+
+
+def spoken_summary(answer, sent=""):
+    """What she says: the app's own answer, which its brief already asks for in one to three short plain sentences
+    in her voice. Code blocks and unprompted app self-mentions are left out (kept when you specifically asked about
+    Claude/Antigravity/Gemini); a long answer is cut to its first three sentences."""
+    answer = re.sub(r"```.*?```", " ", answer, flags=re.S)
+    user_q = (sent or "").split("(Asked by voice through ZEHEN")[0]
+    ask_app = bool(re.search(r"\b(?:antigravity|claude|claud|clawd|cloud|gemini)\b", user_q, re.I))
+    keep = [x for x in split_sentences(clean_for_speech(answer)) if (ask_app or not APP_WORDS.search(x))
+            and not _echo(x, sent) and "asked by voice through zehen" not in x.lower()]  # never her own message
+    return " ".join(keep[:3])[:500] or "Done."
 
 
 def whisper(cfg, pcm):
@@ -2430,7 +3500,7 @@ def whisper(cfg, pcm):
     lang = cfg.get("language", "en")  # never let it guess: "Zehen" alone sounds like Urdu or Arabic to Whisper
     stt_model = "whisper-large-v3-turbo" if is_groq else "gpt-4o-mini-transcribe"
     body = (field("model", stt_model) + field("response_format", "text") + field("temperature", "0")
-            + field("language", lang) + field("prompt", "Zehen, open YouTube and click on the first video.")
+            + field("language", lang) + field("prompt", "Zehen, Claude, Antigravity, open YouTube and click on the first video.")
             + f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
               'Content-Type: audio/wav\r\n\r\n'.encode() + wav.getvalue() + f"\r\n--{b}--\r\n".encode())
     req = urllib.request.Request(url.rstrip("/") + "/audio/transcriptions", body, {
@@ -2532,6 +3602,7 @@ class Voice:
         self.enroll_left, self.samples, self.enrolled_now = 0, [], False
         self.go, self._stop_speak = threading.Event(), threading.Event()
         self._vad, self._hpf = None, HighPassFilter()
+        self.aec, self._in_latency = None, 0.03  # her voice taken out of the mic (see EchoCanceller)
         self.words, self.tts_ok = cfg.get("wake", WAKE_WORDS), True
 
     def start(self):
@@ -2542,7 +3613,9 @@ class Voice:
         try:
             import numpy as np
             z = np.load(DATA / "wake.npz")
-            return [z[k] for k in sorted(z.files) if k.startswith("t")], float(z["thr"])
+            if int(z["ver"]) < 2 if "ver" in z.files else True:  # pre-AEC/HPF templates fail against the new mic spectrum
+                return None, 0.0
+            return [z[k] for k in sorted(z.files) if k[:1] == "t" and k[1:].isdigit()], float(z["thr"])  # not "thr"
         except (OSError, ValueError, ImportError):
             return None, 0.0
 
@@ -2564,7 +3637,7 @@ class Voice:
         intra = [dtw(tpl[i], tpl[j])[0] for i in range(3) for j in range(3) if i != j]
         self.tpl, self.thr = tpl, min(max(intra) * 2.6, 19.0)
         DATA.mkdir(exist_ok=True)
-        np.savez(DATA / "wake.npz", thr=self.thr, **{f"t{i}": t for i, t in enumerate(tpl)})
+        np.savez(DATA / "wake.npz", ver=2, thr=self.thr, **{f"t{i}": t for i, t in enumerate(tpl)})
         self.enrolled_now = True
         self.say("Got it. I'll know you by your voice now.")
 
@@ -2617,6 +3690,7 @@ class Voice:
             self.note("")
         except Exception:
             pass  # the small model still hears; she tries again next launch
+        end_of_turn(b"\0\0" * 1600, load=True)  # fetches Smart Turn once (8 MB); without it, silence decides
 
     def _warm_voice(self):
         try:
@@ -2642,12 +3716,25 @@ class Voice:
                 self.say("I couldn't finish setting up my brain. You can add a free key from the panel instead.")
 
     def _run(self):
-        try:
-            self._loop()
-        except ImportError:
-            self.state, self.error = "off", "Voice needs: pip install vosk sounddevice"
-        except Exception as e:
-            self.state, self.error = "off", str(e) if isinstance(e, RuntimeError) else f"Voice: {e}"[:90]
+        """Her ears. One bad moment (a broken file, a driver hiccup) must not leave her deaf: the loop starts again on
+        its own, and only gives up after three failures inside a minute."""
+        fails = []
+        while True:
+            try:
+                return self._loop()
+            except ImportError:
+                self.state, self.error = "off", "Voice needs: pip install vosk sounddevice"
+                return
+            except Exception as e:
+                if sys.stderr:  # why, for the log (pythonw has no stderr)
+                    import traceback
+                    traceback.print_exc()
+                fails = [t for t in fails if time.monotonic() - t < 60] + [time.monotonic()]
+                if len(fails) >= 3:
+                    self.state, self.error = "off", str(e) if isinstance(e, RuntimeError) else f"Voice: {e}"[:90]
+                    return
+                self.state = "loading"
+                time.sleep(1.0)
 
     @staticmethod
     def _drain(q):
@@ -2697,6 +3784,7 @@ class Voice:
         stream = sd.RawInputStream(device=dev, samplerate=rate, blocksize=block_samples,
                                    dtype="int16", channels=1, callback=cb)
         stream.start()
+        self._in_latency = float(stream.latency or 0.03)
         return stream, rate
 
     def _loop(self):
@@ -2710,6 +3798,10 @@ class Voice:
             fetch(VOSK_URL, VOSK_DIR, unzip=True)
         model = vosk.Model(str(VOSK_DIR))
         self._vad = SileroStreamVAD()
+        try:
+            self.aec = EchoCanceller()
+        except Exception:
+            self.aec = None  # no livekit: interrupting her takes "Zehen" or "stop", as before
         threading.Thread(target=self._warm_voice, daemon=True).start()
         threading.Thread(target=self._warm_ears, daemon=True).start()
         q = queue.Queue(maxsize=64)
@@ -2720,7 +3812,7 @@ class Voice:
         speech_buf, vosk_acc, barge_acc = [], bytearray(), bytearray()
         in_speech, speech_frames, vad_on_n, vad_off_n = False, 0, 0, 0
         stable, bstable, checked_18, checked_28 = 0, 0, False, False
-        empty_n, reopen_fails = 0, 0
+        empty_n, reopen_fails, talk_n = 0, 0, 0
         stream, _ = self._open_input_stream(q)
         try:
             self.state = "idle"
@@ -2772,6 +3864,8 @@ class Voice:
                     self._hpf.reset()
                     preroll.clear()
                     self.go.set()
+                if self.aec is not None:
+                    block = self.aec.clean(block)
                 raw_f32 = np.frombuffer(block, np.int16).astype(np.float32) / 32768.0
                 filt_f32 = self._hpf.process(raw_f32)
                 filt_pcm = (np.clip(filt_f32, -0.999, 0.999) * 32767.0).astype(np.int16).tobytes()
@@ -2831,6 +3925,23 @@ class Voice:
 
                 if talking:
                     woke, pre, cut = False, b"", None
+                    # her voice is already taken out of the mic: real speech left for ~0.25 s is you, talking over her
+                    talk_n = talk_n + 1 if (self.aec is not None and in_speech and p >= 0.6 and rms > 200) else 0
+                    if talk_n >= 8 and self.cfg.get("talk_over", True):
+                        self.shush()  # no draining here: every word you're saying is still in the queue
+                        pre = b"".join(speech_buf) or b"".join(list(preroll)[-10:])
+                        in_speech = False
+                        speech_frames = vad_on_n = vad_off_n = stable = bstable = talk_n = 0
+                        self.spoke, self.follow, self.chain_on, self.chain = False, False, False, 0
+                        self._command(model, q, pre, 0.0, confirm=False, manual=False)
+                        rec, brec = wake(), barge_wake()
+                        self._vad.reset()
+                        preroll.clear()
+                        speech_buf.clear()
+                        self.follow_pending = self.follow or self.keep()
+                        if self.state != "speaking":
+                            self.state = "idle"
+                        continue
                     if self.tpl and rms > max(550.0, self.speak_rms * 1.6) and p >= 0.60 and in_speech:
                         if speech_frames in (18, 28):
                             woke, cut = self._dtw_wake_pcm(b"".join(speech_buf))
@@ -2878,6 +3989,7 @@ class Voice:
                             self.state = "idle"
                     continue
 
+                talk_n = 0  # she's quiet: the next time she talks, talking over her counts from zero
                 if self.enroll_left:
                     if prev_in and not in_speech:
                         if 7 <= speech_frames <= 75:
@@ -2987,7 +4099,7 @@ class Voice:
         frames, words, vosk_acc = [], [], bytearray()
         feed = [phrase[i:i + 1024] for i in range(0, len(phrase), 1024)]
         cut_frames = int(round((cut or 0.0) / 0.032)) if cut is not None else None
-        n_pre, cmd_speech, silence_n = 0, 0, 0
+        n_pre, cmd_speech, silence_n, turn = 0, 0, 0, None
         in_sp, vad_on, vad_off = False, 0, 0
         t0 = time.monotonic()
         max_wait_s = 10.0 if self.keep() else (7.0 if manual else 6.0)
@@ -3007,6 +4119,8 @@ class Voice:
                         self.partial = ""
                         return
                     continue
+                if self.aec is not None:
+                    block = self.aec.clean(block)
                 raw_f32 = np.frombuffer(block, np.int16).astype(np.float32) / 32768.0
                 f32 = self._hpf.process(raw_f32)
                 filt_pcm = (np.clip(f32, -0.999, 0.999) * 32767.0).astype(np.int16).tobytes()
@@ -3058,7 +4172,16 @@ class Voice:
                 else:
                     ptoks = self.partial.split()
                     last_w = ptoks[-1].lower() if ptoks else ""
-                    need_silence = 39 if last_w in DANGLING_WORDS else 20  # ~1.25 s if mid-clause, else ~0.64 s
+                    if silence_n == 0:
+                        turn = None  # you spoke again: ask afresh at the next pause
+                    elif silence_n == 8:  # 0.26 s of quiet: did that sound finished?
+                        turn = end_of_turn(b"".join(b for b, _ in frames))
+                    if not ptoks:
+                        need_silence = 60  # only her name so far ("Zehen... "): ~2 s for you to say what you want
+                    elif last_w in DANGLING_WORDS:
+                        need_silence = 39  # "open the": ~1.25 s, you're still choosing the word
+                    else:  # finished-sounding: go now; unfinished: give you ~1.4 s; no model: ~0.64 s
+                        need_silence = 8 if turn else 45 if turn is False else 20
                     if silence_n >= need_silence:
                         break
 
@@ -3227,6 +4350,8 @@ class Voice:
                                 if attempt == 0:
                                     time.sleep(0.05)
                         if stream is not None:
+                            if self.aec is not None:  # how late her voice reaches the mic: speaker + mic buffers
+                                self.aec.delay_ms = int(min(400, 1000 * (float(stream.latency) + self._in_latency)))
                             try:
                                 item = first
                                 while item is not None and not self._stop_speak.is_set():
@@ -3242,6 +4367,8 @@ class Voice:
                                         rms = float(np.sqrt(np.mean(blk * blk)))
                                         self.speak_rms = rms * 32768.0
                                         self.speak_level = self.speak_level * 0.4 + 0.6 * min(1.0, math.sqrt(rms / 0.12))
+                                        if self.aec is not None:
+                                            self.aec.played(blk, rate)
                                         stream.write(blk[:, None])
                                     if self._stop_speak.is_set():
                                         break
@@ -3271,6 +4398,8 @@ class Voice:
         except (OSError, subprocess.TimeoutExpired):
             pass
         finally:
+            if self.aec is not None:
+                self.aec.reset_far()
             self.speak_level = 0.0
             self.speak_rms = 0.0
             self.muted = False
@@ -3346,7 +4475,7 @@ def make_detector():
 # --- First run: one checklist for everything ZEHEN needs. What is already on this PC is skipped. ---
 
 SETUP_MODULES = {"vosk": "vosk", "sounddevice": "sounddevice", "faster_whisper": "faster-whisper",
-                 "kokoro_onnx": "kokoro-onnx", "uiautomation": "uiautomation", "PIL": "pillow",
+                 "kokoro_onnx": "kokoro-onnx", "uiautomation": "uiautomation", "PIL": "pillow", "livekit": "livekit",
                  "winrt.windows.media.ocr": "winrt-Windows.Media.Ocr==3.2.1",
                  "winrt.windows.graphics.imaging": "winrt-Windows.Graphics.Imaging==3.2.1",
                  "winrt.windows.storage.streams": "winrt-Windows.Storage.Streams==3.2.1"}
@@ -3490,8 +4619,16 @@ class Tracker:
         self.setup = Setup(cfg) if start else None  # first run: fetch whatever is missing, skip what is here
         if start:
             threading.Thread(target=memory_keeper, daemon=True).start()
-        self.memory, self.camera_on = [], cfg.get("camera_on", True)  # memory: the last few things you asked
+        self.memory, self.camera_on = self._load_memory() if start else [], cfg.get("camera_on", True)
         self.last_acts, self._som_img = [], None
+        self.ai_job = None  # the job Claude or Antigravity is doing for her right now
+        self.ai_syncing = False
+        if isinstance(cfg.get("ai_telemetry"), dict):
+            AI_TELEMETRY.update(cfg["ai_telemetry"])
+        self.vid_choice = None  # (when, [video names]) she just offered: your next words pick one
+        saved_threads = cfg.get("ai_threads", {}) if isinstance(cfg.get("ai_threads"), dict) else {}
+        self.ai_chats = {k: {"at": time.monotonic(), "title": v, "hwnd": None} for k, v in saved_threads.items() if v}
+        self.steps, self.steps_at = [], -99.0  # the task list under the pill: [{text, state}], state todo|doing|done|fail
         self.chatty = False  # the last request was a conversation (no actions): she keeps listening for your reply
         self.dict_until, self.last_typed = 0.0, ""  # dictation: what you say is typed, until you say stop
         self.voice = (Voice(cfg, self._agent, lambda: self.paused, self._say, lambda: self.chatty, self._hints,
@@ -3502,7 +4639,46 @@ class Tracker:
             if self.voice and sys.platform == "win32":
                 self.voice.start()
             threading.Thread(target=self._load_apps, daemon=True).start()
+            threading.Thread(target=lambda: (time.sleep(2.0), self.sync_ai_telemetry()), daemon=True).start()
             threading.Thread(target=self._run, daemon=True).start()
+
+    @staticmethod
+    def _load_memory():
+        try:
+            items = json.loads((DATA / "memory.json").read_text(encoding="utf-8"))
+            return [str(x) for x in items if x][-8:] if isinstance(items, list) else []
+        except Exception:
+            return []
+
+    def _remember(self, ask, ans):
+        ask_s, ans_s = " ".join(str(ask or "").split())[:180], " ".join(str(ans or "").split())[:240]
+        if not ask_s or not ans_s:
+            return
+        self.memory = (self.memory + [f"{ask_s} => {ans_s}"])[-8:]
+        try:
+            DATA.mkdir(exist_ok=True)
+            (DATA / "memory.json").write_text(json.dumps(self.memory, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
+    def sync_ai_telemetry(self, only=None, wake_closed=False):
+        """Silently refresh live user plan, active model and quota/limit status for Claude & Antigravity in background."""
+        if self.ai_syncing:
+            return AI_TELEMETRY
+        self.ai_syncing = True
+        try:
+            found_ids = ai_apps(self.apps)
+            have = self.ai_have()
+            saved = self.cfg.get("ai_models", {})
+            keys = [only] if only in AI_APPS else list(AI_APPS)
+            for k in keys:
+                if not (self.ai_job and self.ai_job["app"] == k):  # don't probe an app mid-submission
+                    probe_ai_app(k, saved.get(k), have=(k in have), app_id=found_ids.get(k), wake_if_closed=wake_closed)
+            self.cfg["ai_telemetry"] = {k: dict(v) for k, v in AI_TELEMETRY.items()}
+            save_config(self.cfg)
+        finally:
+            self.ai_syncing = False
+        return AI_TELEMETRY
 
     def _load_apps(self):
         cache = DATA / "apps.json"  # last time's list is there at once; today's replaces it a few seconds later
@@ -3872,6 +5048,14 @@ class Tracker:
                 self.pending_action = None
                 return "Cancelled. No files or system settings were modified."
         self.pending_action = None
+        if (vc := self.vid_choice) and time.monotonic() - vc[0] < 120:  # "two", "the second one", or its name
+            self.vid_choice = None
+            if (i := video_pick(text, vc[1])) is not None:
+                self._say("Playing " + video_title(vc[1][i]))
+                out = self._run_steps([{"play": vc[1][i]}])
+                if not any(o.startswith(("playing", "choose:")) for o in out):
+                    return "That video isn't on the page any more."
+                return choice_question(self.vid_choice[1]) if self.vid_choice else ""
 
         if m := re.search(r"\b(?:(?:turn|switch) (on|off) (?:the )?camera|camera (on|off)|(voice only|no camera))\b",
                           fold(text)):
@@ -3891,10 +5075,15 @@ class Tracker:
             self.cfg.pop("llm", None)
             save_config(self.cfg)
             return "Key removed. I'm using my offline brain now."
-        if t in ("stop", "shut up", "be quiet", "quiet", "silence", "stop talking", "enough", "that's enough", "hush",
-                 "never mind", "nevermind", "cancel that", "cancel"):
+        t_stop = re.sub(r"^(?:(?:okay|ok|now|please|hey|alright|just|zehen|noor)\s+)+", "", t)
+        if t_stop in ("stop", "shut up", "be quiet", "quiet", "silence", "stop talking", "enough", "that's enough", "hush",
+                      "never mind", "nevermind", "cancel that", "cancel", "stop waiting", "stop watching", "stop thinking",
+                      "stop it", "stop that", "cancel it") and not (t_stop == "cancel" and self.pending_action is not None):
             if self.voice:
                 self.voice.shush()
+            if self.ai_job:
+                self._stop_ai_job()
+                return "Okay, stopped."
             return ""
         if t in PLEASANT:  # "thanks", "okay", "cool": no reply, and certainly no chat
             return ""
@@ -3936,6 +5125,37 @@ class Tracker:
             words = " ".join(words.split())
             self._say(words[:200])
             return words[:700]
+        if switch := ai_switch(text):  # "use Antigravity": from now on it does the work, not just opens
+            return self._switch_route(switch)
+        # Live silent account/model/limit check ("what limits do I have on Claude?", "check my AI limits")
+        if re.search(r"\b(?:limits?|quota|usage|credits?|plan)\b", t) and re.search(
+                r"\b(?:claude|claud|clawd|cloud|antigravity|my ai|ai apps?|i have|remaining|left)\b", t):
+            ask_c = bool(re.search(r"\b(?:claude|claud|clawd|cloud)\b", t))
+            ask_a = "antigravity" in t
+            self._say("Checking your AI plan & limits…")
+            self.sync_ai_telemetry("claude" if (ask_c and not ask_a) else ("antigravity" if (ask_a and not ask_c) else None),
+                                   wake_closed=True)
+            parts = []
+            for k in (("claude",) if (ask_c and not ask_a) else ("antigravity",) if (ask_a and not ask_c) else ("claude", "antigravity")):
+                inf = AI_TELEMETRY.get(k, {})
+                nm = AI_APPS[k]["name"]
+                if k not in self.ai_have():
+                    parts.append(f"{nm} isn't installed on this PC.")
+                    continue
+                who = " ".join(x for x in (inf.get("user"), inf.get("plan")) if x)
+                mdl = inf.get("model", "")
+                q_txt = inf.get("quota", "Quota active")
+                head = f"On {nm}" + (f" ({who})" if who else "") + (f" using {mdl}" if mdl else "")
+                parts.append(f"{head}: {q_txt}.")
+            ans = " ".join(parts)
+            self._say(ans)
+            self._remember(text, ans)
+            return ans
+        route = ai_route(text, self.cfg.get("ai_route", "hybrid"), self.ai_have())
+        if route and time.monotonic() - AI_TELEMETRY.get(route[0], {}).get("no_credits_at", -1e9) < 1800:
+            route = None  # no credits left there (checked again after 30 min): your key or the offline brain does it
+        if route and route[2]:  # "ask Claude to...", "tell Antigravity...": you said who
+            return self._hand_off(*route[:2])
         alts = self.voice.alts if self.voice else []
         for heard in [text, *alts]:  # the other ear may have caught it ("click" for "like"): try every version
             quick = quick_command(heard, self.apps)
@@ -3950,8 +5170,8 @@ class Tracker:
         if quick:  # no model, no wait: scroll, click, go back... happen at once and quietly
             self._say(quick[0])
             self.last_acts = list(quick[1])
-            out = [o for o in (self._do(*next(iter(a.items()))) for a in quick[1]) if o]
-            self.memory = (self.memory + [f"{text} => {quick[0]}"])[-5:]
+            out = self._run_steps(quick[1])
+            self._remember(text, quick[0])
             if warn := next((o for o in out if o.startswith(("Warning:", "Action blocked:"))), ""):
                 return warn
             lost = next((o for o in out if o.startswith(("no tab", "no window"))), "")
@@ -3960,18 +5180,27 @@ class Tracker:
             if any(o.startswith(("ready", "clicked text box")) for o in out):  # a text box has the cursor: speak now
                 self.dict_until = time.monotonic() + 25
                 return "Ready to type."
+            if choose := next((o for o in out if o.startswith("choose:")), ""):
+                self.chatty = True  # she keeps listening for your pick, no wake word needed
+                return choice_question(choose[7:].split("|"))
             playing = next((o for o in out if o.startswith("playing")), "")
             if playing:
                 self._say(playing.capitalize() + ".")
                 return ""
+            if nf := next((o for o in out if o.startswith("no video like")), ""):
+                return f"I couldn't find {nf.split(chr(39))[1]} on YouTube."
             if any(o.startswith("no video") for o in out):
                 return "I can't find that video here."
             if any(o.startswith("no text box") for o in out):
                 return "I can't find a text box here."
             bad = next((o for o in out if o.startswith("no '")), "")
+            if bad.lower().startswith("no 'skip'"):
+                return "There's no skip button yet."
             if any("NOTFOUND" in o for o in out):
                 return "Jupyter isn't installed on this PC. Say: install Jupyter, and I'll add it."
             return ("I can't find that here." if bad else "")
+        if route:  # a big job (code, an email, an essay): the app you picked does it, on the plan you already have
+            return self._hand_off(*route[:2])
         windows = "; ".join(t[:40] for _, t in list_windows()[:10]) or "none"
         earlier = "".join(f"Earlier: {e}\n" for e in self.memory)  # so "now click the first one" makes sense
         screen, image = self._look(text)
@@ -3982,7 +5211,9 @@ class Tracker:
                 {"role": "user", "content": [{"type": "text", "text": ask},
                                              {"type": "image_url", "image_url": {"url": image}}] if image else ask}]
         self._say("")
+        began = time.monotonic()
         say, acts, failed, worked, executed, recoveries = "", [], [], [], [], 0
+        self.steps = []
         self.chatty = False
         self._som_img = None
         try:
@@ -3997,7 +5228,13 @@ class Tracker:
                     executed.append(a)
                     kind, v = next(iter(a.items()))
                     self._say(self._describe(kind, v))  # shows in the pill while it works: what she is doing right now
-                    if (o := self._do(kind, v)):
+                    if kind != "wait":
+                        self.steps.append({"text": self._describe(kind, v), "state": "doing"})
+                        self.steps_at = time.monotonic()
+                    o = self._do(kind, v)
+                    if kind != "wait":
+                        self.steps[-1]["state"] = "fail" if str(o or "").startswith(STEP_FAILS) else "done"
+                    if o:
                         out.append(o)
                         if o.startswith(("Warning:", "Action blocked:")):
                             return o
@@ -4017,8 +5254,8 @@ class Tracker:
                     failed.clear()
                     done = False
                     out.append("Hint: element missed. Call ui_map or click_text to locate it accurately.")
-                if done or not out or self.paused:
-                    break
+                if done or not out or self.paused or any(o.startswith("choose:") for o in out):
+                    break  # (several videos found: you choose, not the model)
                 state_note = ""
                 if before is not None and after is not None:
                     state_note = f"\nScreen state: window='{after[1]}', focus='{after[2]}' ({'changed' if after != before else 'unchanged'})"
@@ -4049,8 +5286,10 @@ class Tracker:
         elif not acts and say.lower().strip(" .!") in ("", "done", "ok", "okay", "sure", "alright"):
             say = ""  # nothing to do and nothing to say: stay quiet rather than make something up
         self.chatty = not acts and bool(say)
+        if self.vid_choice and self.vid_choice[0] >= began:  # it found several videos: ask which, and listen
+            say, self.chatty = choice_question(self.vid_choice[1]), True
         self._say(say)  # also clears any download bar
-        self.memory = (self.memory + [f"{text} => {self.reply}"])[-5:]
+        self._remember(text, self.reply)
         return self.reply
 
     def _look(self, text):
@@ -4074,6 +5313,274 @@ class Tracker:
             f"Visible text in that window (read by OCR, top to bottom):\n{visible}\n" if visible else "")
         return screen, (jpeg_data_url(img) if vision_ok(self.cfg) else None)
 
+    def _run_steps(self, acts):
+        """Do the actions in order, keeping the task list under the pill true: each step shows as waiting, doing,
+        done or failed while it happens. Returns their outputs, like calling _do for each."""
+        shown = [a for a in acts if "wait" not in a]
+        self.steps = [{"text": self._describe(*next(iter(a.items()))), "state": "todo"} for a in shown]
+        self.steps_at, out, i = time.monotonic(), [], -1
+        for a in acts:
+            kind, v = next(iter(a.items()))
+            if kind != "wait":
+                i += 1
+                self.steps[i]["state"] = "doing"
+                if len(shown) > 1:
+                    self._say(self.steps[i]["text"])
+            o = self._do(kind, v)
+            if kind != "wait":
+                self.steps[i]["state"] = "fail" if str(o or "").startswith(STEP_FAILS) else "done"
+            if o:
+                out.append(o)
+        self.steps_at = time.monotonic()
+        return out
+
+    def _stop_ai_job(self):
+        """Stop the job she handed off: the app stops thinking, and she stops waiting for it."""
+        job, self.ai_job = self.ai_job, None
+        if job:
+            job["cancel"].set()
+            pinned = job.get("hwnd")
+            h = (pinned if (pinned and u32.IsWindow(int(pinned))) else None) or app_window(AI_APPS[job["app"]]["exe"])
+            if job["app"] == "antigravity" and h:
+                try:
+                    ag_stop(h)
+                except Exception:
+                    pass
+            if h:
+                ghost(h, False)
+
+    def _switch_route(self, route):
+        """Who does the work from now on, by voice, the same as the AI APPS tab."""
+        if route in AI_APPS and route not in self.ai_have():
+            return f"{AI_APPS[route]['name']} isn't on this PC. Get it from my AI APPS tab, then say that again."
+        self.cfg["ai_route"] = route
+        save_config(self.cfg)
+        if route in AI_APPS:
+            return (f"Okay. {AI_APPS[route]['name']} does the work from now on, on your own plan."
+                    + (" I'll read you the answers." if self.cfg.get("ai_reply", "speak") == "speak" else ""))
+        return ("Okay. Code goes to Antigravity, writing to Claude, and I do the rest." if route == "hybrid"
+                else "Okay. I'll do everything myself.")
+
+    def ai_have(self):
+        """Which AI apps this PC has: installed, open, or sitting in the system tray."""
+        have = set(ai_apps(self.apps))
+        return have | {k for k, a in AI_APPS.items() if k not in have and app_any_window(a["exe"])}
+
+    @staticmethod
+    def _push_job_step(job, text):
+        """Record a live human-readable step on the active AI job so the pill and holographic live card stay alive."""
+        text = " ".join(str(text or "").split()).strip()
+        if not text:
+            return
+        job["phase"] = text
+        trail = job.setdefault("trail", [])
+        base = re.sub(r"\s*[·•]\s*\d+s$", "", text)
+        if trail and re.sub(r"\s*[·•]\s*\d+s$", "", trail[-1]["text"]) == base:
+            trail[-1]["text"] = text
+            return
+        for item in trail:
+            if item["state"] == "doing":
+                item["state"] = "done"
+        trail.append({"text": text, "state": "doing"})
+        if len(trail) > 4:
+            del trail[:-4]
+
+    def _hand_off(self, key, request):
+        """Send a big job to Claude or Antigravity, 100% silently in the background on the plan you already have—with
+        persistent memory across turns and smart fallback if Claude hit its 5-hour limit."""
+        if self.ai_job:  # a new request takes over: the last one stops, in the app too
+            self._stop_ai_job()
+        have = self.ai_have()
+        if key not in have:
+            name = AI_APPS[key]["name"]
+            return f"{name} isn't on this PC. Install it, or say: use ZEHEN only."
+        # Smart rate-limit check: if Claude was at its 5-hour limit, re-probe silently and reroute to Antigravity if still blocked
+        if key == "claude" and AI_TELEMETRY.get("claude", {}).get("limited"):
+            inf = probe_ai_app("claude", have=True)
+            if inf.get("limited"):
+                rst = f" (resets {inf['reset']})" if inf.get("reset") else ""
+                if "antigravity" in have:
+                    key = "antigravity"
+                else:
+                    msg = f"Your Claude limit is reached{rst}. Try again after it resets, or install Antigravity."
+                    self._say(msg)
+                    return msg
+        name = AI_APPS[key]["name"]
+        prompt = request
+        if ON_SCREEN.search(fold(request)) and self.cfg.get("screen", True):  # read it now, before the app takes the front
+            self._say("Reading what you're looking at")
+            try:
+                front = window_text(u32.GetForegroundWindow())[:80]
+                seen = selected_text() or screen_text(3000)
+            except Exception:
+                front, seen = "", ""
+            if seen:
+                prompt += f'\n\nWhat\'s on my screen ({front}):\n"""\n{seen}\n"""'
+        speak = self.cfg.get("ai_reply", "speak") == "speak"
+        mine = self.ai_chats.get(key)
+        mine_h = mine.get("hwnd") if mine else None
+        h = (mine_h if (mine_h and u32.IsWindow(int(mine_h)) and process_exe(mine_h) == AI_APPS[key]["exe"])
+             else app_any_window(AI_APPS[key]["exe"]))
+        chat_title = mine.get("title") if mine else None
+        has_thread = bool(mine and (chat_title or (key == "claude" and time.monotonic() - mine["at"] < 6 * 3600)))
+        # Default to "continue" (New chat each time = OFF) so ZEHEN keeps a persistent conversation with full memory!
+        new_chat = self.cfg.get("ai_chat", "continue") == "new" or not has_thread
+        # Inject ZEHEN's recent persistent Q&A memory whenever starting a fresh thread or referencing earlier context
+        ref_earlier = bool(re.search(r"\b(?:that|it|this|same|also|earlier|previous|before|compare|like that|those)\b", fold(request)))
+        if self.memory and (new_chat or ref_earlier):
+            hist = "\n".join(f"- {m}" for m in self.memory[-4:])
+            prompt = f"Recent conversation memory with me:\n{hist}\n\nCurrent request: {prompt}"
+        if new_chat:  # her own chat starts by telling the app how to answer: fast, short, said out loud
+            prompt += AI_BRIEF
+        image = None
+        if self.cfg.get("screen", True) and (ON_SCREEN.search(fold(request)) or LOOK_Q.search(fold(request))):
+            try:
+                image = screen_shot()[0]  # taken now, before the app is in front
+            except Exception:
+                pass
+        want = self.cfg.get("ai_model", "auto")  # auto: the quickest model for questions, the strongest for code
+        want = ("best" if CODE_JOB.search(fold(request)) else "fast") if want == "auto" else want
+        mdl_disp = AI_TELEMETRY.get(key, {}).get("model") or (want if want not in ("fast", "best") else "")
+        job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": prompt, "hwnd": h,
+               "chat_title": None if new_chat else chat_title, "model": mdl_disp,
+               "phase": "Getting ready…", "trail": []}
+        self._push_job_step(job, "Starting fresh…" if new_chat else "Picking up where we left off…")
+        self.ai_job = job  # already, while sending: the last job's watcher then leaves the app hidden for this one
+        self._say(job["phase"])
+        err = send_to_ai_app(key, prompt, new_chat, ai_apps(self.apps).get(key), self._say, hide=speak, model=want,
+                             image=image, target_h=h, job=job, chat_title=chat_title)
+        h = job.get("hwnd") or app_any_window(AI_APPS[key]["exe"])
+        if (err or not speak) and self.ai_job is job:
+            self.ai_job = None
+        if err and h:
+            ghost(h, False)  # it failed half way: never leave the app invisible on top of your windows
+        if err:  # what went wrong stays in the log; out loud she keeps it simple
+            print(f"[hand-off] {name}: {err}", file=sys.stderr or open(os.devnull, "w"), flush=True)
+            return "I couldn't get to that just now. Try again in a moment."
+        if AI_MODELS.get(key) and self.cfg.get("ai_models", {}).get(key) != AI_MODELS[key]:
+            self.cfg["ai_models"] = {**self.cfg.get("ai_models", {}), key: AI_MODELS[key]}  # for the panel, next run too
+            save_config(self.cfg)
+        cur_title = window_text(h) if (h and key == "antigravity") else None
+        keep_title = (chat_title if (chat_title and not new_chat) else cur_title)
+        self.ai_chats[key] = {"at": time.monotonic(), "title": keep_title, "hwnd": h}
+        job["chat_title"] = keep_title
+        self._push_job_step(job, "Thinking…")
+        if not speak:
+            return f"Sent to {name}."
+        if job["cancel"].is_set():
+            return ""  # stopped while it was being sent
+        threading.Thread(target=self._watch_ai, args=(key, request, job), daemon=True).start()
+        return ""  # she works silently in the background; the pill + holographic card stream her live progress
+
+    def _watch_ai(self, key, request, job):
+        """Wait silently in the background for the app to finish (never unhiding or popping up any window), streaming
+        each live step into the pill and holographic step card, then speak the answer and save it to persistent memory."""
+        app = AI_APPS[key]
+        last, still, moved, answer, done, h = None, time.monotonic(), False, "", False, job.get("hwnd")
+        try:
+            told, settled, reselected = False, None, False
+            while not job["cancel"].is_set():
+                time.sleep(0.8)
+                elapsed = time.monotonic() - job["t0"]
+                pinned = job.get("hwnd")
+                h = (pinned if (pinned and u32.IsWindow(int(pinned)) and process_exe(pinned) == app["exe"])
+                     else app_any_window(app["exe"]))
+                if not h:
+                    break  # you closed it
+                if key == "antigravity":
+                    step_out = []
+                    done, answer = ag_reply(h, request, job.get("sent", ""), out_step=step_out)
+                    if done is None:  # check other open Antigravity windows first
+                        for cand in app_windows(app["exe"]):
+                            if cand != h:
+                                s2 = []
+                                cd, ca = ag_reply(cand, request, job.get("sent", ""), out_step=s2)
+                                if cd is not None:
+                                    h = job["hwnd"] = cand
+                                    done, answer, step_out = cd, ca, s2
+                                    break
+                    if done is None and job.get("chat_title") and not reselected:
+                        if ag_select_chat(h, job["chat_title"]):
+                            reselected = True
+                            step_out = []
+                            done, answer = ag_reply(h, request, job.get("sent", ""), out_step=step_out)
+                    if step_out:
+                        self._push_job_step(job, step_out[-1])
+                    if done and answer != settled:  # the same finished answer twice in a row: really finished
+                        settled, done = answer, False
+                        self._push_job_step(job, "Finalizing reply…")
+                    if done is None and elapsed > 45:
+                        if not told:
+                            told = True
+                            trace("not in the chat yet; title", window_text(h)[:40], "| texts:",
+                                  [n[:50] for k, n, _ in _ag_controls(h) if k == "TextControl" and len(n) > 12][:25])
+                        break  # message never landed in any window: release THINKING cleanly instead of hanging
+                else:  # Claude: watched silently at alpha=0 via PrintWindow
+                    img = window_image(h)
+                    if img is None:
+                        continue  # minimised: it keeps working, we keep waiting
+                    if image_change(img, last) > 0.03:
+                        moved, still = True, time.monotonic()
+                        if elapsed > 2.0:
+                            self._push_job_step(job, "Writing response…")
+                    elif moved and time.monotonic() - still > 1.4 and elapsed > 3.5:
+                        self._push_job_step(job, "Reading reply…")
+                    if moved and time.monotonic() - still > 3.2 and elapsed > 5.5:
+                        lines = [t for t, _, _ in ocr(img, timeout=4.0)]
+                        c_info = parse_claude_telemetry(lines)
+                        AI_TELEMETRY["claude"] = {**AI_TELEMETRY.get("claude", {}), **{k: v for k, v in c_info.items() if v != "" or k in ("limited", "reset")}}
+                        if c_info.get("limited") and not answer:
+                            rst = f" and resets at {c_info['reset']}" if c_info.get("reset") else ""
+                            done, answer = True, f"Your Claude limit was just reached{rst}."
+                        else:
+                            done, answer = True, claude_reply(img, request)
+                    last = img
+                if done:
+                    break
+            if job["cancel"].is_set():
+                return
+            if h and key in self.ai_chats:  # remember ZEHEN's dedicated thread title across turns & restarts
+                t_now = window_text(h)
+                if t_now:
+                    self.ai_chats[key]["title"] = t_now
+                    if key == "antigravity":
+                        self.cfg["ai_threads"] = {**self.cfg.get("ai_threads", {}), key: t_now}
+                        save_config(self.cfg)
+                self.ai_chats[key]["hwnd"] = h
+            if not done:  # the app was closed before it answered
+                print(f"[hand-off] {app['name']}: closed before answering", file=sys.stderr or open(os.devnull, "w"))
+                return self.voice and self.voice.say("I lost track of that one. Ask me again?")
+            trace("done in %.0fs" % (time.monotonic() - job["t0"]), "| title:", window_text(h)[:40], "| answer:", answer[:80])
+            if answer == NO_CREDITS:  # her plan is used up: she says so once, then answers it herself
+                AI_TELEMETRY[key] = {**AI_TELEMETRY.get(key, {}), "no_credits_at": time.monotonic()}
+                if self.ai_job is job:
+                    self.ai_job = None
+                if self.voice:
+                    self.voice.say("You're out of AI credits for now, so I'll answer this one myself.")
+                out = self._agent(request)
+                if out:
+                    self._say(out)
+                    if self.voice:
+                        self.voice.say(out)
+                return
+            for item in job.get("trail", []):
+                item["state"] = "done"
+            job["done_at"] = time.monotonic()
+            summary = spoken_summary(answer, job.get("sent", ""))
+            self._remember(request, summary)
+            self._say(summary)
+            if self.voice:
+                self.voice.say(summary)
+            threading.Thread(target=lambda: probe_ai_app(key, self.cfg.get("ai_models", {}).get(key), True), daemon=True).start()
+        except Exception:
+            pass  # the answer is still there in the app; ZEHEN just doesn't read it out
+        finally:
+            nxt = self.ai_job
+            if h and not (nxt and nxt is not job and nxt["app"] == key):  # unless a new job is using it right now
+                ghost(h, False, bottom=not job.get("was_front", False))
+            if self.ai_job is job:
+                self.ai_job = None
+
     @staticmethod
     def _describe(kind, v, past=False):
         """One honest phrase for an action: "Opening Spotify" while it runs, "Opened Spotify" when it has."""
@@ -4082,7 +5589,7 @@ class Tracker:
                      "open_url": ("Opening {}", "Opened {}"), "search_web": ("Searching for {}", "Searched for {}"),
                      "type": ("Typing", "Typed it"), "press": ("Pressing {}", "Pressed {}"),
                      "powershell": ("Running a command", "Ran the command"), "click": ("Clicking {}", "Clicked {}"),
-                     "play": ("Finding the video", "Playing it"), "tab": ("Switching tabs", "Switched tabs"),
+                     "play": ("Playing the {} video", "Played the {} video"), "tab": ("Switching tabs", "Switched tabs"),
                      "switch": ("Switching to {}", "Switched to {}"), "scroll": ("Scrolling", "Scrolled"),
                      "open_folder": ("Opening {}", "Opened {}"), "ui_list": ("Looking at the screen", "Looked"),
                      "ui_map": ("Mapping controls", "Mapped controls"), "click_id": ("Clicking #{}", "Clicked #{}"),
@@ -4135,11 +5642,12 @@ class Tracker:
         elif kind == "open_url":
             target = v if v.startswith(("http://", "https://")) else f"https://{v}" if "." in v else None
             if target:
-                webbrowser.open(target)
-                return "opened " + urllib.parse.urlparse(target).netloc
+                u = urllib.parse.urlparse(target)
+                go_url(target, load=bool(u.path.strip("/") or u.query))  # "open youtube": the YouTube tab you have
+                return "opened " + u.netloc
             return f"no link like '{v}'"
         elif kind == "search_web":
-            webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote(v))
+            go_url("https://www.google.com/search?q=" + urllib.parse.quote(v))
         elif kind == "type":
             self._type(v)
         elif kind == "press":
@@ -4184,7 +5692,10 @@ class Tracker:
         elif kind == "zoom":
             ctrl_scroll(3 if v == "in" else -3)
         elif kind == "play":
-            return play_video(v)
+            out = play_video(v)
+            if out.startswith("choose:"):  # she asks which one, and listens for your pick
+                self.vid_choice = (time.monotonic(), out[7:].split("|"))
+            return out
         elif kind == "focus_input":
             return focus_input(v)
         elif kind == "dictate":
@@ -4659,8 +6170,11 @@ class HUD:
         self.tut = None if cfg.get("tutorial_done") else 0
         self.great_until = self.step_start = 0.0
         self.open, self.armed, self.over_since, self.left_at = False, True, None, None  # side panel: pill or full
-        self.tab = "home"  # home | settings | workflows
+        self.tab = "home"  # home | ai | settings | workflows
         self._mics, self._wfs_cache, self._wfs_at = None, [], 0.0
+        self._ai_cache, self._ai_at = {}, -9.0  # AI APPS tab: which apps are open / installed, refreshed every 1.5 s
+        self._ease, self._easing, self.panel_xy = {}, False, (0, 0)  # gliding knobs; where the panel is
+        self.steps_box = None  # where the task list is drawn, if it is
         self.cw = self.ch = None  # the panel's current (eased) size
         self.bars, self.pill_bottom = [3.0] * 5, 0  # the wave's bar heights; where the pill ends (captions go below)
         self.spoken, self.praise = None, False  # which tutorial step she last spoke
@@ -4707,7 +6221,21 @@ class HUD:
             ("set_enroll", self._retrain_wake),
             ("set_screen", self._toggle_screen),
             ("set_followup", self._toggle_followup),
+            ("tab_ai", lambda: self.set_tab("ai")),
+            ("set_talkover", lambda: self._set_cfg("talk_over", not self.cfg.get("talk_over", True))),
+            *[(f"set_speed_{i}", lambda v=v: self._set_cfg("voice_speed", v)) for i, v in enumerate(SPEED_PRESETS)],
+            ("ai_stop", self._stop_ai),
+            ("ai_sync_all", lambda: self._sync_ai()),
+            ("ai_reply", lambda: self._set_cfg("ai_reply", "handoff" if self.cfg.get("ai_reply", "speak") == "speak" else "speak")),
+            ("ai_model", self._cycle_model),
+            ("ai_chat", lambda: self._set_cfg("ai_chat", "new" if self.cfg.get("ai_chat", "continue") == "continue" else "continue")),
         ]
+        for k, a in AI_APPS.items():
+            bindings += [(f"ai_sync_{k}", lambda k=k: self._sync_ai(k)),
+                         (f"ai_open_{k}", lambda k=k: self._open_ai(k)),
+                         (f"ai_get_{k}", lambda a=a: webbrowser.open(a["get"]))]
+        for rid, _ in AI_ROUTES:
+            bindings.append((f"ai_route_{rid}", lambda r=rid: self._set_cfg("ai_route", r)))
         for idx in range(7):
             bindings.append((f"wf_run_{idx}", lambda i=idx: self._run_wf_idx(i)))
             bindings.append((f"wf_del_{idx}", lambda i=idx: self._del_wf_idx(i)))
@@ -4722,6 +6250,11 @@ class HUD:
         self.aura_boot_until = time.monotonic() + 4.5
         self.aura_preview_until = 0.0
         self.aura = EdgeAura(root, self.W, self.H)
+        self.show_ev = None  # set by a second start of ZEHEN: open the panel
+        self._gc_at, self._gc_n = 0.0, 0
+        if sys.platform == "win32":
+            k32.CreateEventW.restype = ctypes.c_void_p
+            self.show_ev = k32.CreateEventW(None, False, False, SHOW_EVENT)
         self.tick()
 
     def px(self, v):
@@ -4976,7 +6509,7 @@ class HUD:
             self.aura.intensity > 0.006 or now < self.aura_boot_until or now < self.aura_preview_until))
         return (self.held is not None or (a["x"] is not None and now - a["seen"] < ACTIVE_S + HOME_S)
                 or self.voice_mode(now) in ("listening", "speaking", "working")
-                or glow_live
+                or glow_live or self._easing
                 or self.cw is None or abs(self.cw - self.px(316 if (self.tut is not None or self.open) else 248)) > 1)
 
     # --- frame loop ---
@@ -4985,6 +6518,12 @@ class HUD:
             messagebox.showerror("ZEHEN", self.t.error)
             return self.quit()
         now, s = time.monotonic(), self.t.state
+        if now - self._gc_at > 1.0:  # the only place Python collects garbage (see main)
+            self._gc_n += 1
+            gc.collect(2 if self._gc_n % 120 == 0 else 1 if self._gc_n % 10 == 0 else 0)
+            self._gc_at = now
+        if self.show_ev and k32.WaitForSingleObject(ctypes.c_void_p(self.show_ev), 0) == 0:
+            self.open_panel()  # you started her again: here she is
         if self.tut is not None and now > self.great_until:
             if self.tut == len(TUTORIAL):
                 self.tut = None
@@ -5005,6 +6544,7 @@ class HUD:
                     self.step_start = self.great_until
         if self.tut is not None:
             self.narrate(now)
+        self._easing = False  # set again by anything still gliding this frame
         self.draw_overlay(s, now)
         self.draw_panel(s, now)
         if getattr(self, "aura", None):
@@ -5076,12 +6616,63 @@ class HUD:
                 c.create_text(W - px(18) + dx, y + dy, text="\u201c" + you + "\u201d", anchor="ne", justify="right",
                               fill=fg, font=("Segoe UI", -px(11), "italic"), width=px(300))
             y += px(20) * (1 + len(you) // 48)
+        self.steps_box = None
+        y = self.draw_steps(c, y, now)
         age = now - self.t.reply_at
         if self.t.reply and age < 7 and self.voice_mode(now) != "working":  # what she said: small, below the pill
             col = TEXT if age < 5.5 else SUB if age < 6.3 else DIM  # fades out
             for dx, dy, fg in ((1, 1, "#02060a"), (0, 0, col)):
                 c.create_text(W - px(18) + dx, y + dy, text=self.t.reply, anchor="ne",
                               justify="right", fill=fg, font=self.font(13), width=px(300))
+
+    def draw_steps(self, c, y, now):
+        """The task list under the pill for anything with two or more steps: a spinner on the step she's doing,
+        a tick when it worked, a cross when it didn't. It stays 4 s after the last step, then goes."""
+        st, px = self.t.steps, self.px
+        running = any(x["state"] in ("todo", "doing") for x in st)
+        if len(st) < 2 or not (running or now - self.t.steps_at < 4.0):
+            return y
+        x1 = self.W - px(16)
+        x0, n, rh = x1 - px(270), px(9), px(24)
+        h = px(30) + len(st[:6]) * rh + px(8)
+        c.create_polygon([x0 + n, y, x1, y, x1, y + h - n, x1 - n, y + h, x0, y + h, x0, y + n],
+                         fill=BG, outline=HAIR)
+        c.create_line(x0, y + n, x0 + n, y, fill=CYAN, width=px(2))
+        c.create_line(x1 - n, y + h, x1, y + h - n, fill=CYAN, width=px(2))
+        done = sum(x["state"] == "done" for x in st)
+        c.create_text(x0 + px(14), y + px(15), text="TASK", anchor="w", fill=CYAN, font=self.mono(8, True))
+        c.create_text(x1 - px(12), y + px(15), text=f"{done}/{len(st)} DONE", anchor="e",
+                      fill=GREEN if done == len(st) else SUB, font=self.mono(8, True))
+        bar0, bar1 = x0 + px(56), x1 - px(84)  # progress, easing toward the share of steps done
+        fill = self.ease("steps_bar", (bar1 - bar0) * done / len(st))
+        c.create_line(bar0, y + px(15), bar1, y + px(15), fill=DARK, width=px(3))
+        if fill > 1:
+            c.create_line(bar0, y + px(15), bar0 + fill, y + px(15), fill=GREEN, width=px(3))
+        for i, x in enumerate(st[:6]):
+            cy, cx, r = y + px(30) + i * rh + rh / 2, x0 + px(22), px(6)
+            stt = x["state"]
+            if stt == "doing":  # a turning arc: she's on it
+                ang = 0 if reduce_motion() else (now * 420) % 360
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=DARK, width=px(2))
+                c.create_arc(cx - r, cy - r, cx + r, cy + r, start=-ang, extent=110, style="arc", outline=AMBER,
+                             width=px(2))
+            elif stt == "done":
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#0b3527", outline=GREEN)
+                c.create_line(cx - r * 0.45, cy, cx - r * 0.1, cy + r * 0.38, cx + r * 0.5, cy - r * 0.4,
+                              fill=GREEN, width=px(2))
+            elif stt == "fail":
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#3a1015", outline="#ff6b7a")
+                c.create_line(cx - r * 0.4, cy - r * 0.4, cx + r * 0.4, cy + r * 0.4, fill="#ff6b7a", width=px(2))
+                c.create_line(cx - r * 0.4, cy + r * 0.4, cx + r * 0.4, cy - r * 0.4, fill="#ff6b7a", width=px(2))
+            else:
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=HAIR, width=px(1.5))
+            if i < len(st[:6]) - 1:  # the thread between steps
+                c.create_line(cx, cy + r + px(2), cx, cy + rh - r - px(2), fill=GREEN if stt == "done" else HAIR)
+            col = {"doing": TEXT, "done": SUB, "fail": "#ff6b7a"}.get(stt, DIM)
+            c.create_text(cx + px(16), cy, text=fit(x["text"], 34), anchor="w", fill=col,
+                          font=self.font(10, stt == "doing"))
+        self.steps_box = (x0, y, x1, y + h)
+        return y + h + px(10)
 
     def draw_icon(self, c, kind, x, y, col):
         """Small line icons drawn on the canvas, so they match the HUD on every Windows font: tap, play, type, scroll,
@@ -5244,6 +6835,8 @@ class HUD:
         state = v.state if v else "off"
         if state == "thinking" or (self.t.dl is not None and now - self.t.reply_at < 30):
             return "working"
+        if self.t.ai_job and state in ("idle", "off", "loading"):
+            return "working"  # Claude or Antigravity is on it: the wave keeps rippling until she reads the answer
         if self.t.setup is not None and self.t.setup.running and state in ("loading", "idle", "off"):
             return "working"  # fetching what's missing: the wave ripples
         return state
@@ -5257,8 +6850,19 @@ class HUD:
         if mode == "working" and st is not None and st.running and not (v and v.state == "thinking"):
             done, total, cur = st.progress()
             return "SETTING UP", f"{done}/{total}  {cur['name'] if cur else ''}"[:30], AMBER
-        if mode == "working":  # never blank: show live step or "WORKING"
+        job = self.t.ai_job
+        if mode == "working" and job and not (v and v.state == "thinking"):
+            secs = int(now - job["t0"])
+            return f"THINKING · {secs // 60}:{secs % 60:02d}", fit(job.get("phase") or "Thinking…", 25), AMBER
+        st = self.t.steps
+        live = [x for x in st if x["state"] in ("todo", "doing")]
+        if mode == "working" and len(st) >= 2 and live:  # a chain: which step, and what it is, in full words
+            i = next((k for k, x in enumerate(st) if x["state"] == "doing"), st.index(live[0]))
+            return f"STEP {i + 1}/{len(st)}", fit(st[i]["text"], 24), AMBER
+        if mode == "working":  # never blank: short news big, longer news on the line below, cut at a word
             msg = (self.t.reply or "").strip()
+            if len(msg) > 17:
+                return "WORKING", fit(msg, 24), AMBER
             return (msg[:26] if msg else "WORKING"), ("thinking…" if not msg else ""), AMBER
         if mode == "enrolling":
             return "SAY ZEHEN", f"{4 - v.enroll_left} of 3", CYAN
@@ -5325,12 +6929,21 @@ class HUD:
                 c.create_rectangle(px(58), target_h - px(8), w - px(40), target_h - px(6), fill=DARK, outline="")
                 c.create_rectangle(px(58), target_h - px(8), px(58) + (w - px(98)) * frac, target_h - px(6),
                                    fill=AMBER, outline="")
+            elif mode == "working":  # animated shimmer beam across the pill while she or your AI app works
+                bx0, bx1 = px(58), w - px(40)
+                c.create_rectangle(bx0, target_h - px(5), bx1, target_h - px(3), fill=DARK, outline="")
+                span = max(10, bx1 - bx0)
+                pos = 0.5 if reduce_motion() else (0.5 + 0.36 * math.sin(now * 3.4))
+                seg_w = span * 0.30
+                c.create_rectangle(max(bx0, bx0 + span * pos - seg_w / 2), target_h - px(5),
+                                   min(bx1, bx0 + span * pos + seg_w / 2), target_h - px(3), fill=CYAN, outline="")
         self.ch += (target_h - self.ch) * 0.34
         h = int(self.ch)
         if self.frosted:  # hairline rim, so the glass has an edge
             self.chip(1, 1, w - 2, h - 2, px(23) if not full else px(16), fill="", outline=HAIR, state="disabled")
         x0, y0 = self.W - w - px(16), px(16)
         self.panel.geometry(f"{w}x{h}+{x0}+{y0}")
+        self.panel_xy = (x0, y0)
         self.pill_bottom = y0 + h
         self.mouse = mx, my = pyautogui.position()
         R = 15 * self.s
@@ -5350,6 +6963,8 @@ class HUD:
         self.c.config(cursor="fleur" if self.held is not None else "hand2" if want else "")
         _hud_boxes[:] = [(x0, y0, x0 + w, y0 + h), (self.W - px(340), y0 + h, self.W, y0 + h + px(90)),
                          (hx - px(6), hy - px(6), hx + px(56), hy + px(56))]  # pill, captions, the resting buddy
+        if self.steps_box:  # the task list too: she never reads her own screen furniture
+            _hud_boxes.append(self.steps_box)
         self.dwell(now, w, h, x0, y0)
 
     def dwell(self, now, w, h, x0, y0):
@@ -5373,37 +6988,152 @@ class HUD:
             if self.left_at and now - self.left_at > CLOSE_S:
                 self.open, self.left_at, self.armed = False, None, False
 
+    # --- panel design system: cut-corner glass cards, sliding switches, a gliding tab light ---
+    def hot(self, x0, y0, x1, y1):
+        """Is your pointer over this part of the panel (panel coordinates)? Lights up what you're about to press."""
+        ox, oy = self.panel_xy
+        mx, my = self.mouse
+        return x0 <= mx - ox <= x1 and y0 <= my - oy <= y1
+
+    def ease(self, key, target, k=0.32):
+        """A value that glides to its target (~150 ms ease-out at 60 fps) instead of jumping: switch knobs, the tab light."""
+        v = self._ease.get(key, target)
+        v += (target - v) * k
+        if abs(target - v) < 0.4:
+            v = target
+        else:
+            self._easing = True  # keeps the HUD at 60 fps until it lands
+        self._ease[key] = v
+        return v
+
+    def cut(self, x0, y0, x1, y1, n, **kw):
+        """A plate with its top-left and bottom-right corners cut off: the panel's shape language."""
+        pts = [x0 + n, y0, x1, y0, x1, y1 - n, x1 - n, y1, x0, y1, x0, y0 + n]
+        return self.pc.create_polygon(pts, **kw)
+
+    def card(self, c, y, h, w, idx, title, accent=CYAN, right="", right_tag=None):
+        """A glass card: cut corners, neon corner marks, '01 · TITLE' with a dashed rule running to the right."""
+        px, m = self.px, self.px(14)
+        n = px(10)
+        self.cut(m, y, w - m, y + h, n, fill=CARD, outline=HAIR)
+        c.create_line(m, y + n, m + n, y, fill=accent, width=px(2))  # the cut corners glow
+        c.create_line(w - m - n, y + h, w - m, y + h - n, fill=accent, width=px(2))
+        c.create_line(m + n, y, m + n + px(22), y, fill=accent, width=px(2))
+        c.create_line(w - m - n - px(22), y + h, w - m - n, y + h, fill=accent, width=px(2))
+        c.create_text(m + px(14), y + px(15), text=idx, anchor="w", fill=accent, font=self.mono(8, True))
+        t = c.create_text(m + px(32), y + px(15), text=title, anchor="w", fill=TEXT, font=self.mono(8, True))
+        x_end = c.bbox(t)[2] + px(8)
+        r_end = w - m - px(12)
+        if right:
+            hov = right_tag and self.hot(r_end - px(90), y + px(5), r_end + px(4), y + px(25))
+            rt = c.create_text(r_end, y + px(15), text=right, anchor="e", fill=(TEXT if hov else accent) if right_tag else DIM,
+                               font=self.mono(8, True), tags=right_tag or ())
+            r_end = c.bbox(rt)[0] - px(8)
+        if r_end > x_end:
+            c.create_line(x_end, y + px(15), r_end, y + px(15), fill=HAIR, dash=(2, 3))
+
+    def row(self, c, y, w, label, hint="", tag=None, h=None):
+        """One line in a card: label (and a quiet hint) on the left; the caller draws the control on the right.
+        The whole line is the button, and it brightens under your pointer."""
+        px, m = self.px, self.px(14)
+        h = h or px(30)
+        x0, x1 = m + px(6), w - m - px(6)
+        hov = tag and self.hot(x0, y, x1, y + h)
+        self.cut(x0, y + px(1), x1, y + h - px(1), px(6), fill=CARD_HI if hov else CARD, outline="", tags=tag or ())
+        c.create_text(x0 + px(8), y + (px(11) if hint else h / 2), text=label, anchor="w", fill=TEXT,
+                      font=self.font(10, True), tags=tag or ())
+        if hint:
+            c.create_text(x0 + px(8), y + px(23), text=hint, anchor="w", fill=SUB, font=self.mono(7), tags=tag or ())
+        return hov
+
+    def switch(self, c, x1, cy, on, tag, ok=True, hov=False):
+        """A real switch: the knob slides across (~150 ms) and the track lights up green when it's on."""
+        px = self.px
+        tw, th = px(34), px(18)
+        x0 = x1 - tw
+        lit = on and ok
+        self.chip(x0, cy - th / 2, x1, cy + th / 2, th / 2, fill="#0b3527" if lit else BG,
+                  outline=GREEN if lit else (SUB if hov else HAIR), tags=tag)
+        r = th / 2 - px(3)
+        kx = self.ease("sw_" + tag, x1 - th / 2 if lit else x0 + th / 2)
+        if lit:
+            c.create_oval(kx - r - px(2), cy - r - px(2), kx + r + px(2), cy + r + px(2), outline="#1f7a55", tags=tag)
+        c.create_oval(kx - r, cy - r, kx + r, cy + r, fill=GREEN if lit else (TEXT if hov else SUB), outline="", tags=tag)
+
+    def button(self, c, x0, y0, x1, y1, label, tag, tone=CYAN):
+        """A cut-corner button: outlined at rest, filled and brighter under your pointer."""
+        hov = self.hot(x0, y0, x1, y1)
+        self.cut(x0, y0, x1, y1, self.px(6), fill="#0f3a46" if hov else "#0a2630", outline=tone, tags=tag)
+        c.create_text((x0 + x1) / 2, (y0 + y1) / 2, text=label, fill=TEXT if hov else tone,
+                      font=self.font(9, True), tags=tag)
+
+    def pill_tag(self, c, x1, cy, text, col, now=0.0, pulse=False):
+        """A small status capsule, right-aligned at x1: '● LINKED'. Pulses while something is working."""
+        px = self.px
+        t = c.create_text(x1 - px(8), cy, text=text, anchor="e", fill=col, font=self.mono(7, True))
+        bx0 = c.bbox(t)[0] - px(14)
+        self.chip(bx0, cy - px(8), x1, cy + px(8), px(8), fill="#08202a", outline=col, state="disabled")
+        c.tag_raise(t)
+        r = px(2.5) + (px(1.2) * (0.5 + 0.5 * math.sin(now * 6)) if pulse and not reduce_motion() else 0)
+        c.create_oval(bx0 + px(7) - r, cy - r, bx0 + px(7) + r, cy + r, fill=col, outline="")
+        return bx0
+
     def draw_full(self, c, s, now, w, label, col, mode):
         px, m = self.px, self.px(14)
-        # header: wordmark + live status, then camera, pause, fold and quit
-        c.create_oval(m, px(20), m + px(10), px(30), fill=col, outline="")
-        c.create_text(m + px(20), px(25), text="ZEHEN", anchor="w", fill=TEXT, font=self.mono(15, True))
-        c.create_text(m + px(76), px(26), text="// " + {"show your hand": "no hand", "voice only": "voice"}.get(label.lower(), label.lower())[:9],
-                      anchor="w", fill=col, font=self.mono(10, True))
+        # header: a chromatic wordmark, live status, then camera, pause, fold and quit
+        for dx, tint in ((-px(1), "#00b8d4"), (px(1), VIOLET)):  # the colour fringe of a hologram
+            c.create_text(m + dx, px(26), text="ZEHEN", anchor="w", fill=tint, font=self.mono(16, True))
+        word = c.create_text(m, px(26), text="ZEHEN", anchor="w", fill="#f2feff", font=self.mono(16, True))
+        sx = c.bbox(word)[2] + px(10)
+        status = {"show your hand": "no hand", "voice only": "voice"}.get(label.lower(), label.lower())[:10]
+        c.create_oval(sx, px(22), sx + px(7), px(29), fill=col, outline="")
+        c.create_text(sx + px(12), px(26), text=status.upper(), anchor="w", fill=col, font=self.mono(8, True))
         cam = self.t.camera_on
         x1 = w - m
-        for tag, glyph, ww, tint in (("btn_quit", "✕", 24, CYAN), ("btn_min", "–", 24, CYAN),
-                                     ("btn_pause", "▶" if self.t.paused else "❚❚", 24, CYAN),
-                                     ("btn_cam", "CAM" if cam else "CAM", 40, GREEN if cam else AMBER)):
-            self.chip(x1 - px(ww), px(13), x1, px(37), px(12), fill=CHIP, outline=tint if tag == "btn_cam" else HAIR, tags=tag)
-            c.create_text(x1 - px(ww) / 2, px(25), text=glyph, fill=tint, font=self.font(9 if tag == "btn_cam" else 11, True),
-                          tags=tag)
+        for tag, glyph, ww, tint in (("btn_quit", "✕", 26, "#ff7a8a"), ("btn_min", "–", 26, CYAN),
+                                     ("btn_pause", "▶" if self.t.paused else "❚❚", 26, CYAN),
+                                     ("btn_cam", "CAM", 42, GREEN if cam else AMBER)):
+            bx0 = x1 - px(ww)
+            hov = self.hot(bx0, px(13), x1, px(39))
+            self.cut(bx0, px(13), x1, px(39), px(6), fill="#0f3a46" if hov else "#0a2630",
+                     outline=tint if (hov or tag == "btn_cam") else HAIR, tags=tag)
+            c.create_text(bx0 + px(ww) / 2, px(26), text=glyph, fill=TEXT if hov else tint,
+                          font=self.font(9 if tag == "btn_cam" else 11, True), tags=tag)
             if tag == "btn_cam" and not cam:
-                c.create_line(x1 - px(ww) + px(6), px(31), x1 - px(6), px(19), fill=AMBER, width=px(2), tags=tag)
-            x1 -= px(ww + 6)
-        y = px(46)
-        if self.tut is None:  # segmented tab bar: HOME | SETTINGS | WORKFLOWS
-            tab_w = (w - 2 * m - px(12)) / 3
-            for i, (tid, tlabel) in enumerate((("home", "HOME"), ("settings", "SETTINGS"), ("workflows", "WORKFLOWS"))):
-                tx0 = m + i * (tab_w + px(6))
-                active_t = self.tab == tid
-                self.chip(tx0, y, tx0 + tab_w, y + px(24), px(10),
-                          fill="#0a2e38" if active_t else CHIP, outline=CYAN if active_t else HAIR, tags=f"tab_{tid}")
-                c.create_text(tx0 + tab_w / 2, y + px(12), text=tlabel, fill=CYAN if active_t else SUB,
+                c.create_line(bx0 + px(7), px(33), x1 - px(7), px(19), fill=AMBER, width=px(2), tags=tag)
+            x1 -= px(ww + 5)
+        # a light line under the header, cyan into violet, with a slow shimmer passing through it
+        y_line, seg = px(47), 28
+        x_a, x_b = m, w - m
+        shine = None if reduce_motion() else (now * 0.22) % 1.6 - 0.3
+        for i in range(seg):
+            f0, f1 = i / seg, (i + 1) / seg
+            near = 0.0 if shine is None else max(0.0, 1 - abs((f0 + f1) / 2 - shine) / 0.12)
+            c.create_line(x_a + (x_b - x_a) * f0, y_line, x_a + (x_b - x_a) * f1, y_line,
+                          fill=mix(mix(CYAN, VIOLET, f0), "#ffffff", near * 0.8), width=px(1.6) if near > 0.2 else 1)
+        y = px(56)
+        if self.tut is None:  # one track; a lit plate glides to the tab you're on
+            tabs = (("home", "HOME"), ("ai", "AI APPS"), ("settings", "SETTINGS"), ("workflows", "WORKFLOWS"))
+            tw = (w - 2 * m) / len(tabs)
+            self.cut(m, y, w - m, y + px(28), px(8), fill="#061219", outline=HAIR)
+            active = next(i for i, (tid, _) in enumerate(tabs) if tid == self.tab) if self.tab in dict(tabs) else 0
+            ax = self.ease("tab", m + active * tw)
+            self.cut(ax + px(3), y + px(3), ax + tw - px(3), y + px(25), px(6), fill="#0a2e38", outline=CYAN,
+                     state="disabled")
+            c.create_line(ax + tw * 0.3, y + px(27), ax + tw * 0.7, y + px(27), fill=CYAN, width=px(2))
+            for i, (tid, tlabel) in enumerate(tabs):
+                tx0 = m + i * tw
+                on, hov = self.tab == tid, self.hot(tx0, y, tx0 + tw, y + px(28))
+                if not on:  # a filled hit area: bare glass pixels can't be clicked
+                    self.cut(tx0 + px(3), y + px(3), tx0 + tw - px(3), y + px(25), px(6),
+                             fill="#0b1d25" if hov else "#061219", outline="", tags=f"tab_{tid}")
+                c.create_text(tx0 + tw / 2, y + px(14), text=tlabel, fill=CYAN if on else TEXT if hov else SUB,
                               font=self.mono(8, True), tags=f"tab_{tid}")
-            y += px(32)
+            y += px(38)
             if self.tab == "settings":
                 return self.draw_settings(c, y, w, now)
+            if self.tab == "ai":
+                return self.draw_ai(c, y, w, now)
             if self.tab == "workflows":
                 return self.draw_workflows(c, y, w, now)
         if cam or self.tut is not None:  # wireframe hands when camera is active (or during tutorial)
@@ -5426,118 +7156,245 @@ class HUD:
         return self.draw_tutorial(c, y, w, now) if self.tut is not None else self.draw_guide(c, s, y, w)
 
     def draw_settings(self, c, y, w, now):
-        """Interactive Settings tab: Brain & Key, Screen Edge Lights + Preview, Voice/Speed/Mic/Wake, and Controls."""
+        """SETTINGS: 01 brain & key · 02 edge lights · 03 voice & hearing · 04 controls. Every line is a button."""
         px, m = self.px, self.px(14)
-        iw = w - 2 * m
+        x1 = w - m - px(14)  # where the controls end, inside the cards
 
-        # 1. Brain & API key
+        # 01 · BRAIN
         ep, saved = llm_endpoint(self.t.cfg), self.t.cfg.get("llm", {})
         prov = (provider_of(ep[2], saved) or "Custom") if ep else "Offline"
-        mdl = ep[1].split("/")[-1][:18] if ep else "Qwen3 1.7B"
-        self.chip(m, y, w - m, y + px(54), px(12), fill=CHIP, outline=HAIR)
-        c.create_text(m + px(10), y + px(14), text="BRAIN & API KEY", anchor="w", fill=SUB, font=self.mono(8, True))
-        c.create_text(m + px(10), y + px(35), text=f"{prov} · {mdl}", anchor="w",
-                      fill=GREEN if ep else TEXT, font=self.mono(9, True))
-        bx1 = w - m - px(8)
-        if not ep:
-            self.chip(bx1 - px(52), y + px(24), bx1, y + px(46), px(10), fill="#0a2e38", outline=HAIR, tags="btn_getkey")
-            c.create_text(bx1 - px(26), y + px(35), text="Get", fill=CYAN, font=self.font(9, True), tags="btn_getkey")
-            bx1 -= px(58)
-        kw = px(74 if ep else 64)
-        self.chip(bx1 - kw, y + px(24), bx1, y + px(46), px(10), fill="#0a2e38", outline=CYAN, tags="btn_addkey")
-        c.create_text(bx1 - kw / 2, y + px(35), text="Change" if ep else "Add key", fill=CYAN,
-                      font=self.font(9, True), tags="btn_addkey")
-        y += px(62)
+        mdl = ep[1].split("/")[-1][:20] if ep else "Qwen3 1.7B · on this PC"
+        self.card(c, y, px(64), w, "01", "BRAIN & KEY", GREEN if ep else AMBER)
+        c.create_text(m + px(14), y + px(36), text=prov, anchor="w", fill=GREEN if ep else TEXT, font=self.font(12, True))
+        c.create_text(m + px(14), y + px(51), text=mdl, anchor="w", fill=SUB, font=self.mono(8))
+        if ep:
+            self.button(c, x1 - px(70), y + px(30), x1, y + px(54), "CHANGE", "btn_addkey")
+        else:
+            self.button(c, x1 - px(58), y + px(30), x1, y + px(54), "GET ↗", "btn_getkey", GREEN)
+            self.button(c, x1 - px(130), y + px(30), x1 - px(64), y + px(54), "ADD KEY", "btn_addkey")
+        y += px(72)
 
-        # 2. Screen Edge Lights (EdgeAura)
+        # 02 · LIGHTS
         glow_on = self.cfg.get("edge_glow", True)
-        self.chip(m, y, w - m, y + px(54), px(12), fill=CHIP, outline=HAIR)
-        c.create_text(m + px(10), y + px(14), text="SCREEN EDGE LIGHTS", anchor="w", fill=SUB, font=self.mono(8, True))
-        bw2 = (iw - px(26)) / 2
-        self.chip(m + px(10), y + px(24), m + px(10) + bw2, y + px(46), px(10),
-                  fill="#0a2e38" if glow_on else BG, outline=GREEN if glow_on else AMBER, tags="set_glow")
-        c.create_text(m + px(10) + bw2 / 2, y + px(35), text="Aura: ON" if glow_on else "Aura: OFF",
-                      fill=GREEN if glow_on else AMBER, font=self.font(9, True), tags="set_glow")
-        px0 = m + px(16) + bw2
-        self.chip(px0, y + px(24), w - m - px(10), y + px(46), px(10), fill="#0a2e38", outline=CYAN, tags="set_glow_preview")
-        c.create_text((px0 + w - m - px(10)) / 2, y + px(35), text="Preview Glow", fill=CYAN,
-                      font=self.font(9, True), tags="set_glow_preview")
-        y += px(62)
+        self.card(c, y, px(62), w, "02", "SCREEN EDGE LIGHTS", VIOLET, "PREVIEW ▸", "set_glow_preview")
+        hov = self.row(c, y + px(26), w, "Edge aura", "a soft glow while she listens and works", "set_glow")
+        self.switch(c, x1, y + px(41), glow_on, "set_glow", hov=hov)
+        y += px(70)
 
-        # 3. Voice, Speed, Wake & Mic
-        self.chip(m, y, w - m, y + px(112), px(12), fill=CHIP, outline=HAIR)
-        c.create_text(m + px(10), y + px(14), text="VOICE & HEARING", anchor="w", fill=SUB, font=self.mono(8, True))
+        # 03 · VOICE
+        self.card(c, y, px(150), w, "03", "VOICE & HEARING", CYAN, "TEST VOICE ▸", "set_voice_test")
+        ry = y + px(26)
         vspec = self.cfg.get("voice_name", VOICE_NAME)
         vlabel = next((lbl for lbl, sp in VOICE_PRESETS if sp == vspec), vspec[:12])
-        self.chip(m + px(10), y + px(24), w - m - px(74), y + px(46), px(10), fill=BG, outline=HAIR, tags="set_voice")
-        c.create_text(m + px(18), y + px(35), text=f"Voice: {vlabel} ↻", anchor="w", fill=TEXT,
-                      font=self.font(9, True), tags="set_voice")
-        self.chip(w - m - px(68), y + px(24), w - m - px(10), y + px(46), px(10), fill="#0a2e38", outline=CYAN, tags="set_voice_test")
-        c.create_text(w - m - px(39), y + px(35), text="Test", fill=CYAN, font=self.font(9, True), tags="set_voice_test")
-
+        hov = self.row(c, ry, w, "Voice", "tap to hear the next one", "set_voice")
+        c.create_text(x1, ry + px(15), text=f"‹  {vlabel}  ›", anchor="e", fill=TEXT if hov else CYAN, font=self.font(10, True),
+                      tags="set_voice")
+        ry += px(30)
+        self.row(c, ry, w, "Speed")
         spd = float(self.cfg.get("voice_speed", 1.02))
-        self.chip(m + px(10), y + px(52), m + px(10) + bw2, y + px(74), px(10), fill=BG, outline=HAIR, tags="set_speed")
-        c.create_text(m + px(10) + bw2 / 2, y + px(63), text=f"Speed: {spd:.2f}x", fill=TEXT,
-                      font=self.font(9, True), tags="set_speed")
-        self.chip(px0, y + px(52), w - m - px(10), y + px(74), px(10), fill="#0a2e38", outline=HAIR, tags="set_enroll")
-        c.create_text((px0 + w - m - px(10)) / 2, y + px(63), text="Retrain Wake", fill=CYAN,
-                      font=self.font(9, True), tags="set_enroll")
-
+        cur = min(range(len(SPEED_PRESETS)), key=lambda i: abs(SPEED_PRESETS[i] - spd))
+        sw_, sx0 = px(40), x1 - px(40) * len(SPEED_PRESETS)
+        self.cut(sx0, ry + px(5), x1, ry + px(25), px(5), fill="#061219", outline=HAIR)
+        kx = self.ease("speed", sx0 + cur * sw_)
+        self.cut(kx + px(2), ry + px(7), kx + sw_ - px(2), ry + px(23), px(4), fill="#0a2e38", outline=CYAN, state="disabled")
+        for i, sp in enumerate(SPEED_PRESETS):
+            bx = sx0 + i * sw_
+            if i != cur:
+                self.cut(bx + px(2), ry + px(7), bx + sw_ - px(2), ry + px(23), px(4), fill="#061219", outline="",
+                         tags=f"set_speed_{i}")
+            c.create_text(bx + sw_ / 2, ry + px(15), text=f"{sp:.2f}×", fill=CYAN if i == cur else SUB,
+                          font=self.mono(8, True), tags=f"set_speed_{i}")
+        ry += px(30)
         if self._mics is None:
             self._mics = list_input_devices()
         mic_id = self.cfg.get("mic_device")
         mic_name = next((nm for i, nm in self._mics if i == mic_id), "System Default")
-        self.chip(m + px(10), y + px(80), w - m - px(10), y + px(102), px(10), fill=BG, outline=HAIR, tags="set_mic")
-        c.create_text(m + px(18), y + px(91), text=f"Mic: {mic_name} ↻", anchor="w", fill=TEXT,
+        hov = self.row(c, ry, w, "Mic", "applies on restart", "set_mic")
+        c.create_text(x1, ry + px(15), text=f"{mic_name[:18]}  ↻", anchor="e", fill=TEXT if hov else CYAN,
                       font=self.font(9, True), tags="set_mic")
-        y += px(120)
+        ry += px(30)
+        self.row(c, ry, w, "Wake word", "teach her your own \"Zehen\"")
+        self.button(c, x1 - px(76), ry + px(4), x1, ry + px(26), "RETRAIN", "set_enroll")
+        y += px(158)
 
-        # 4. Controls
-        cam_on = self.t.camera_on
-        scr_on = self.cfg.get("screen", True)
-        fup_on = not self.cfg.get("no_follow_up", False)
-        self.chip(m, y, w - m, y + px(84), px(12), fill=CHIP, outline=HAIR)
-        c.create_text(m + px(10), y + px(14), text="CONTROLS", anchor="w", fill=SUB, font=self.mono(8, True))
-        self.chip(m + px(10), y + px(24), m + px(10) + bw2, y + px(46), px(10),
-                  fill="#0a2e38" if cam_on else BG, outline=GREEN if cam_on else AMBER, tags="btn_cam")
-        c.create_text(m + px(10) + bw2 / 2, y + px(35), text="Camera: ON" if cam_on else "Camera: OFF",
-                      fill=GREEN if cam_on else AMBER, font=self.font(9, True), tags="btn_cam")
-        self.chip(px0, y + px(24), w - m - px(10), y + px(46), px(10),
-                  fill="#0a2e38" if scr_on else BG, outline=GREEN if scr_on else SUB, tags="set_screen")
-        c.create_text((px0 + w - m - px(10)) / 2, y + px(35), text="Screen OCR: ON" if scr_on else "Screen OCR: OFF",
-                      fill=GREEN if scr_on else SUB, font=self.font(9, True), tags="set_screen")
-        self.chip(m + px(10), y + px(52), w - m - px(10), y + px(74), px(10),
-                  fill="#0a2e38" if fup_on else BG, outline=GREEN if fup_on else SUB, tags="set_followup")
-        c.create_text(w / 2, y + px(63), text="Follow-up Listening: ON" if fup_on else "Follow-up Listening: OFF",
-                      fill=GREEN if fup_on else SUB, font=self.font(9, True), tags="set_followup")
-        return y + px(94)
+        # 04 · CONTROLS
+        self.card(c, y, px(150), w, "04", "CONTROLS", GREEN)
+        tov_ok = bool(self.t.voice and self.t.voice.aec)
+        ry = y + px(26)
+        for tag, label, hint, on, ok in (
+                ("btn_cam", "Camera", "hand gestures; off = voice only", self.t.camera_on, True),
+                ("set_screen", "Screen reading", "she reads the window for \"this\"", self.cfg.get("screen", True), True),
+                ("set_followup", "Follow-up listening", "keeps listening after her questions",
+                 not self.cfg.get("no_follow_up", False), True),
+                ("set_talkover", "Talk over her", "just speak to interrupt" if tov_ok else "needs the livekit package",
+                 self.cfg.get("talk_over", True), tov_ok)):
+            hov = self.row(c, ry, w, label, hint, tag)
+            self.switch(c, x1, ry + px(15), on, tag, ok, hov)
+            ry += px(30)
+        return y + px(160)
+
+    def draw_ai(self, c, y, w, now):
+        """AI APPS: 01 live background connection, user plan, active model & quota limits · 02 routing · 03 memory & replies.
+        Works 100% invisibly in the background on your signed-in plan without opening links or flashing windows."""
+        px, m = self.px, self.px(14)
+        x1 = w - m - px(14)
+        if now - self._ai_at > 1.5:  # lightweight window/tray presence check every 1.5 s
+            have = ai_apps(self.t.apps)
+            self._ai_cache = {k: ("open" if app_window(a["exe"]) else "tray" if app_any_window(a["exe"])
+                                  else "installed" if k in have else "")
+                              for k, a in AI_APPS.items()}
+            self._ai_at = now
+        job = self.t.ai_job
+        sync_lbl = "SYNCING…" if self.t.ai_syncing else "SYNC LIMITS ↻"
+        self.card(c, y, px(152), w, "01", "YOUR AI APPS", VIOLET, sync_lbl, "ai_sync_all")
+        ry = y + px(27)
+        for k, a in AI_APPS.items():
+            st, busy = self._ai_cache.get(k, ""), bool(job and job["app"] == k)
+            inf = AI_TELEMETRY.get(k, {})
+            limited = bool(inf.get("limited"))
+            tint = a["tint"]
+            x0 = m + px(6)
+            edge = AMBER if (busy or limited) else HAIR
+            self.cut(x0, ry, w - m - px(6), ry + px(56), px(7), fill=CARD_HI if busy else CARD, outline=edge)
+            cx, cy, r = x0 + px(21), ry + px(28), px(13)  # hexagon badge
+            c.create_polygon([cx + r * math.cos(math.pi / 3 * i + math.pi / 6) if j == 0 else
+                              cy + r * math.sin(math.pi / 3 * i + math.pi / 6) for i in range(6) for j in (0, 1)],
+                             fill="#0a1b22", outline=tint if st else DIM, width=px(1.5))
+            c.create_text(cx, cy, text=a["name"][0], fill=tint if st else DIM, font=self.mono(11, True))
+            # Line 1: App Name · User / Plan
+            who_bits = [b for b in (inf.get("user", ""), inf.get("plan", "")) if b]
+            title_txt = a["name"] + (f" · {' '.join(who_bits)}" if who_bits else "")
+            c.create_text(x0 + px(40), ry + px(13), text=fit(title_txt, 22), anchor="w",
+                          fill=TEXT if st else SUB, font=self.font(10, True))
+            # Line 2: Active Model
+            mdl_txt = inf.get("model") or (self._models()[0] if (k == "antigravity" and self._models()) else a["for"])
+            c.create_text(x0 + px(40), ry + px(29), text=fit(mdl_txt, 28), anchor="w",
+                          fill=CYAN if inf.get("model") else SUB, font=self.mono(7, True))
+            # Line 3: Live Quota / Limit / Working Phase
+            if busy:
+                q_line = fit(f"{job.get('phase', 'Working…')} ({int(now - job['t0'])}s)", 32)
+                q_col = AMBER
+            elif st:
+                q_line = fit(inf.get("quota") or "Background ready · no window popup", 32)
+                q_col = AMBER if limited else GREEN
+            else:
+                q_line = "Not installed on this PC"
+                q_col = DIM
+            c.create_text(x0 + px(40), ry + px(44), text=q_line, anchor="w", fill=q_col, font=self.mono(7))
+            # Right-side controls: silent SYNC (no app popup!) + status pill
+            if busy:
+                self.button(c, x1 - px(50), ry + px(8), x1, ry + px(28), "STOP", "ai_stop", AMBER)
+                self.pill_tag(c, x1 - px(55), ry + px(18), "LIVE", AMBER, now, pulse=True)
+            elif st:
+                self.button(c, x1 - px(46), ry + px(8), x1, ry + px(28), "SYNC", f"ai_sync_{k}", CYAN)
+                badge = ("LIMIT" if limited else "BG LINK" if st in ("open", "tray") else "READY")
+                self.pill_tag(c, x1 - px(51), ry + px(18), badge, AMBER if limited else GREEN)
+            else:
+                self.button(c, x1 - px(50), ry + px(8), x1, ry + px(28), "GET ↗", f"ai_get_{k}", SUB)
+                self.pill_tag(c, x1 - px(55), ry + px(18), "NONE", DIM)
+            ry += px(61)
+        y += px(160)
+
+        route = self.cfg.get("ai_route", "hybrid")
+        self.card(c, y, px(128), w, "02", "WHO DOES THE BIG JOBS", CYAN)
+        cw2 = (w - 2 * m - px(30)) / 2
+        caption = {"hybrid": "auto split + fallback", "claude": "everything big", "antigravity": "everything big",
+                   "zehen": "only when asked"}
+        for i, (rid, rlabel) in enumerate(AI_ROUTES):
+            bx0, by0 = m + px(12) + (i % 2) * (cw2 + px(6)), y + px(28) + (i // 2) * px(40)
+            on, hov = route == rid, self.hot(bx0, by0, bx0 + cw2, by0 + px(34))
+            self.cut(bx0, by0, bx0 + cw2, by0 + px(34), px(7), fill="#0a2e38" if on else CARD_HI if hov else "#061219",
+                     outline=GREEN if on else SUB if hov else HAIR, tags=f"ai_route_{rid}")
+            if on:
+                c.create_line(bx0, by0 + px(7), bx0 + px(7), by0, fill=GREEN, width=px(2))
+            c.create_text(bx0 + px(12), by0 + px(12), text=rlabel, anchor="w", fill=GREEN if on else TEXT,
+                          font=self.font(10, True), tags=f"ai_route_{rid}")
+            c.create_text(bx0 + px(12), by0 + px(25), text=caption[rid], anchor="w", fill=SUB, font=self.mono(7),
+                          tags=f"ai_route_{rid}")
+            if on:
+                c.create_oval(bx0 + cw2 - px(14), by0 + px(13), bx0 + cw2 - px(7), by0 + px(20), fill=GREEN, outline="")
+        how = {"hybrid": "code → Antigravity   writing → Claude   auto limit fallback",
+               "claude": "silent background Claude   (falls back if rate-limited)",
+               "antigravity": "silent background Antigravity   PC stuff → ZEHEN",
+               "zehen": "say \"ask Claude…\" or \"tell Antigravity…\""}[route]
+        c.create_text(w / 2, y + px(116), text=how, fill=SUB, font=self.mono(7))
+        y += px(136)
+
+        n_mem = len(self.t.memory)
+        self.card(c, y, px(120), w, "03", "MEMORY & REPLIES", GREEN, f"{n_mem} TURNS SAVED" if n_mem else "MEMORY ON")
+        ry = y + px(26)
+        for tag, label, hint, on in (
+                ("ai_reply", "Silent bg & read aloud", "runs unseen in bg and speaks the answer",
+                 self.cfg.get("ai_reply", "speak") == "speak"),
+                ("ai_chat", "New chat each time", "off (recommended): keeps persistent memory",
+                 self.cfg.get("ai_chat", "continue") == "new")):
+            hov = self.row(c, ry, w, label, hint, tag)
+            self.switch(c, x1, ry + px(15), on, tag, hov=hov)
+            ry += px(30)
+        model, known = self.cfg.get("ai_model", "auto"), self._models()
+        hov = self.row(c, ry, w, "Model", "quickest for questions, strongest for code" if model == "auto" else
+                       "Antigravity answers her with this" if known else "synced automatically in background",
+                       "ai_model")
+        c.create_text(x1, ry + px(15), text=fit(model.upper(), 20) + "  ▸", anchor="e", fill=TEXT if hov else CYAN,
+                      font=self.mono(8, True), tags="ai_model")
+        y += px(128)
+        c.create_text(w / 2, y + px(6), text='"Zehen, what are my AI limits?"  ·  "ask Claude…"', fill=DIM,
+                      font=self.mono(7))
+        return y + px(20)
+
+    def _set_cfg(self, key, value):
+        self.cfg[key] = value
+        save_config(self.cfg)
+
+    def _models(self):
+        """Antigravity's real models, as read from its own menu (this run, or remembered from the last)."""
+        return AI_MODELS.get("antigravity") or self.cfg.get("ai_models", {}).get("antigravity", [])
+
+    def _cycle_model(self):
+        opts, cur = ["auto", *self._models()], self.cfg.get("ai_model", "auto")
+        self._set_cfg("ai_model", opts[(opts.index(cur) + 1) % len(opts)] if cur in opts else "auto")
+
+    def _sync_ai(self, key=None):
+        threading.Thread(target=self.t.sync_ai_telemetry, args=(key, True), daemon=True).start()
+
+    def _open_ai(self, k):
+        a = AI_APPS[k]
+        if h := app_any_window(a["exe"]):
+            ghost(h, False, bottom=False)
+            if not u32.IsWindowVisible(h):
+                u32.ShowWindow(h, 9)
+            focus_window(h)
+        elif app_id := ai_apps(self.t.apps).get(k):
+            launch(app_id)
+
+    def _stop_ai(self):
+        if self.t.ai_job:  # off the UI thread: stopping the app reads its window, which takes a moment
+            threading.Thread(target=self.t._stop_ai_job, daemon=True).start()
 
     def draw_workflows(self, c, y, w, now):
-        """Saved Workflows tab: run or delete reusable routines with one click."""
+        """WORKFLOWS: your saved routines, each one tap to run (or ✕ to forget)."""
         px, m = self.px, self.px(14)
+        x1 = w - m - px(14)
         if now - self._wfs_at > 1.0:
             self._wfs_cache = list(load_workflows().items())[:7]
             self._wfs_at = now
-        c.create_text(m, y + px(8), text="SAVED WORKFLOWS", anchor="w", fill=SUB, font=self.mono(9, True))
-        y += px(22)
-        if not self._wfs_cache:
-            self.chip(m, y, w - m, y + px(76), px(12), fill=CHIP, outline=HAIR)
-            c.create_text(m + px(12), y + px(20), text="No workflows saved yet.", anchor="w", fill=TEXT, font=self.font(11, True))
-            c.create_text(m + px(12), y + px(48), text='Do a task, then say:\n"Zehen, save that as chill mode"',
-                          anchor="w", fill=SUB, font=self.mono(8), width=w - 2 * m - px(24))
-            return y + px(90)
-        for i, (_, wf) in enumerate(self._wfs_cache):
-            self.chip(m, y, w - m, y + px(34), px(10), fill=CHIP, outline=HAIR)
+        rows = self._wfs_cache
+        h = px(30) + (len(rows) * px(36) if rows else px(70))
+        self.card(c, y, h, w, "01", "SAVED WORKFLOWS", VIOLET, f"{len(rows)} SAVED" if rows else "")
+        ry = y + px(28)
+        if not rows:
+            c.create_text(m + px(16), ry + px(16), text="Nothing saved yet", anchor="w", fill=TEXT, font=self.font(11, True))
+            c.create_text(m + px(16), ry + px(40), text='Do a task, then say: "Zehen, save that as chill mode"',
+                          anchor="w", fill=SUB, font=self.mono(8), width=w - 2 * m - px(32))
+            return y + h + px(10)
+        for i, (_, wf) in enumerate(rows):
             n_steps = len(wf.get("steps", []))
-            c.create_text(m + px(10), y + px(17), text=f"{wf['name'][:17]} ({n_steps})", anchor="w",
-                          fill=TEXT, font=self.font(10, True))
-            self.chip(w - m - px(78), y + px(5), w - m - px(34), y + px(29), px(8), fill="#0a2e38", outline=CYAN, tags=f"wf_run_{i}")
-            c.create_text(w - m - px(56), y + px(17), text="▶ Run", fill=CYAN, font=self.font(8, True), tags=f"wf_run_{i}")
-            self.chip(w - m - px(28), y + px(5), w - m - px(6), y + px(29), px(8), fill=BG, outline=HAIR, tags=f"wf_del_{i}")
-            c.create_text(w - m - px(17), y + px(17), text="✕", fill=SUB, font=self.font(9, True), tags=f"wf_del_{i}")
-            y += px(40)
-        c.create_text(m, y + px(8), text='Tip: say "save that as <name>" after any task', anchor="w", fill=SUB, font=self.mono(8))
-        return y + px(26)
+            self.row(c, ry, w, wf["name"][:20], f"{n_steps} step{'s' * (n_steps != 1)}", None, px(34))  # RUN runs it
+            self.button(c, x1 - px(96), ry + px(6), x1 - px(34), ry + px(28), "▶  RUN", f"wf_run_{i}", GREEN)
+            self.button(c, x1 - px(28), ry + px(6), x1, ry + px(28), "✕", f"wf_del_{i}", SUB)
+            ry += px(36)
+        c.create_text(w / 2, y + h + px(14), text='after any task: "save that as <name>"', fill=DIM, font=self.mono(7))
+        return y + h + px(28)
 
     def draw_setup(self, c, y, w):
         """The first-run checklist: each thing ZEHEN needs, whether it was already here, and how far along it is."""
@@ -5576,7 +7433,7 @@ class HUD:
                 (v.error if v and mode == "off" else "")
                 or ("or point here and tap" if mode == "idle" else ""))
         h = px(50)
-        self.chip(m, y, w - m, y + h, px(12), fill="#0a2e38", outline=col, tags="btn_voice")
+        self.cut(m, y, w - m, y + h, px(10), fill="#0a2e38", outline=col, tags="btn_voice")
         self.draw_wave(c, m + px(16), y + h / 2, mode, now, col, tags="btn_voice")
         c.create_text(m + px(58), y + (px(18) if line else h / 2), text=label, anchor="w", fill=col,
                       font=self.font(13, True), tags="btn_voice")
@@ -5591,14 +7448,16 @@ class HUD:
         ep, saved = llm_endpoint(self.t.cfg), self.t.cfg.get("llm", {})
         brain = ("Offline brain" if not ep else
                  f"{provider_of(ep[2], saved) or 'Custom'} key" + (" verified" if saved.get("verified") else ""))
-        c.create_text(m, y + used + px(11), text=brain[:22], anchor="w", fill=GREEN if ep else SUB, font=self.mono(9))
+        route = dict(AI_ROUTES).get(self.t.cfg.get("ai_route", "hybrid"), "Hybrid")
+        c.create_text(m, y + used + px(5), text=fit(brain, 22), anchor="w", fill=GREEN if ep else SUB, font=self.mono(9))
+        c.create_text(m, y + used + px(18), text=f"WORK GOES TO · {route.upper()}", anchor="w", fill=SUB,
+                      font=self.mono(7, True))  # who answers: "use Antigravity" by voice changes it
         x1 = w - m
         for tag, text in ((("btn_addkey", "Change key"),) if ep else (("btn_addkey", "Add key"), ("btn_getkey", "Get key"))):
-            ww = px(78 if text == "Change key" else 66)
-            self.chip(x1 - ww, y + used, x1, y + used + px(22), px(11), fill=CHIP, outline=HAIR, tags=tag)
-            c.create_text(x1 - ww / 2, y + used + px(11), text=text, fill=CYAN, font=self.font(9, True), tags=tag)
+            ww = px(80 if text == "Change key" else 66)
+            self.button(c, x1 - ww, y + used, x1, y + used + px(24), text, tag)
             x1 -= ww + px(6)
-        used += px(30)
+        used += px(34)
         return used
 
     def draw_tutorial(self, c, y, w, now):
@@ -5624,21 +7483,20 @@ class HUD:
 
     def draw_guide(self, c, s, y, w):
         px, m = self.px, self.px(14)
-        c.create_text(m, y + px(6), text="GESTURES", anchor="w", fill=SUB, font=self.mono(9, True))
-        c.create_text(w - m, y + px(6), text="tutorial ↻", anchor="e", fill=CYAN, font=self.mono(9, True),
-                      tags="btn_tut")
-        y += px(18)
-        for g, icon, how, what in GUIDE:
-            on = g == s.active
+        rows = [(icon, how, what, g == s.active) for g, icon, how, what in GUIDE]
+        h = px(36) + sum(px(40 if on else 25) for *_, on in rows)
+        self.card(c, y, h, w, "01", "HAND GESTURES", CYAN, "TUTORIAL ↻", "btn_tut")
+        end, y = y + h + px(8), y + px(30)
+        for icon, how, what, on in rows:
             if on:  # the row you're doing lights up and says what it does
-                self.chip(px(8), y, w - px(8), y + px(40), px(10), fill=DARK, outline=CYAN)
-            c.create_text(px(22), y + px(12), text=icon, anchor="w", fill=CYAN, font=self.font(13))
-            c.create_text(px(48), y + px(12), text=how, anchor="w", fill=CYAN if on else TEXT,
+                self.cut(m + px(6), y, w - m - px(6), y + px(38), px(6), fill=CARD_HI, outline=CYAN)
+            c.create_text(m + px(16), y + px(12), text=icon, anchor="w", fill=CYAN, font=self.font(13))
+            c.create_text(m + px(42), y + px(12), text=how, anchor="w", fill=CYAN if on else TEXT,
                           font=self.font(11, True))
             if on:
-                c.create_text(px(48), y + px(29), text=what, anchor="w", fill="#9fdce6", font=self.mono(9))
+                c.create_text(m + px(42), y + px(29), text=what, anchor="w", fill="#9fdce6", font=self.mono(9))
             y += px(40 if on else 25)
-        return y + px(8)
+        return end
 
 
 _cfg_lock = threading.Lock()
@@ -5782,7 +7640,10 @@ def self_update(fetch=None, pip=None):
         for f, data in new.items():  # write all, then swap: never half old, half new
             (BASE / (f + ".new")).write_bytes(data)
         for f in new:
-            os.replace(BASE / (f + ".new"), BASE / f)
+            try:
+                os.replace(BASE / (f + ".new"), BASE / f)
+            except OSError:
+                pass  # in use right now: finish_update() swaps it in at the next start, before anything opens it
         INSTALLED.write_text(json.dumps({**json.loads(INSTALLED.read_text() or "{}"), "version": tag}))
         return tag
     except (OSError, ValueError, KeyError, SyntaxError, urllib.error.URLError):
@@ -5790,6 +7651,32 @@ def self_update(fetch=None, pip=None):
 
 
 _instance = []  # holds the mutex for as long as ZEHEN runs
+SHOW_EVENT = "Local\\ZEHEN-show"  # a second start sets it: the running ZEHEN opens her panel
+
+
+def show_running():
+    """ZEHEN is already running (the Start menu clicked again, Setup's Open button): ask her to open her panel, so a
+    click always shows something. False when she can't be reached (an older version)."""
+    if sys.platform != "win32":
+        return False
+    k32.OpenEventW.restype = ctypes.c_void_p
+    h = k32.OpenEventW(0x0002, False, SHOW_EVENT)  # EVENT_MODIFY_STATE
+    if not h:
+        return False
+    k32.SetEvent(ctypes.c_void_p(h))
+    k32.CloseHandle(ctypes.c_void_p(h))
+    return True
+
+
+def finish_update():
+    """Files an update couldn't swap in while she ran (Windows locks files in use) go in now, before anything
+    opens them."""
+    if INSTALLED.exists():
+        for p in BASE.glob("*.new"):
+            try:
+                os.replace(p, BASE / p.stem)
+            except OSError:
+                pass
 
 
 def only_one(name="Local\\ZEHEN-running"):
@@ -5805,7 +7692,15 @@ def only_one(name="Local\\ZEHEN-running"):
 
 
 def main(forced_camera=None):
+    finish_update()
+    gc.disable()  # garbage is collected on this (the Tk) thread only, in HUD.tick: freeing Tk's objects on another
+    gc.freeze()   # thread corrupts Tcl's memory ("alloc: invalid block"); what exists now is never garbage
+    if sys.platform == "win32":
+        unghost_ai_apps()
     root = tk.Tk()
+    root.tk.call("tk", "appname", "ZEHEN")  # Tk names every window "tk" otherwise (taskbar, Alt+Tab)
+    if (BASE / "zehen.ico").exists():
+        root.iconbitmap(default=str(BASE / "zehen.ico"))  # her icon on every window she opens
     root.withdraw()
     cfg = load_config()
     if cfg.get("camera_on", True) or forced_camera is not None:
@@ -5816,7 +7711,7 @@ def main(forced_camera=None):
         cam = None  # voice only: the camera is never touched, so its light never comes on
     root.deiconify()
     t = Tracker(cam, cfg)
-    HUD(root, t, cfg)
+    _hud = HUD(root, t, cfg)  # kept alive on main's frame for the life of mainloop
 
     def update_later():
         time.sleep(45)  # after she's up and talking, so the check never slows the start
@@ -5933,7 +7828,14 @@ def selftest():
     assert _voice_timer.status().startswith("You have")
     assert _voice_timer.cancel() == "Timer cancelled."
     assert isinstance(qc("network status")[0], str)
-    assert isinstance(qc("open latest download")[0], str)
+    _real_startfile = getattr(os, "startfile", None)
+    if _real_startfile is not None:
+        os.startfile = lambda *a, **k: None  # never launch a real installer/file from ~/Downloads during --test
+    try:
+        assert isinstance(qc("open latest download")[0], str)
+    finally:
+        if _real_startfile is not None:
+            os.startfile = _real_startfile
     assert qc("type cats and dogs")[1] == [{"type": "cats and dogs"}]
     assert qc("open youtube and click on the first video")[1] == [{"open_url": "https://www.youtube.com"},
                                                                 {"wait": "3.5"}, {"play": "first"}]  # not a search  # "and" inside a request stays inside
@@ -6056,6 +7958,7 @@ def selftest():
     assert qc("switch to chrome")[1] == [{"switch": "chrome"}] and qc("new tab")[1] == [{"press": "ctrl+t"}]
     assert qc("go to youtube")[1] == [{"open_url": "https://www.youtube.com"}]  # "go to" a site still opens the site
     assert qc("opened Jupyter Notebook")[1] and qc("search for flights to goa")[1] == [{"search_web": "flights to goa"}]
+    assert qc("skip the ad")[1] == [{"click": "Skip"}] and qc("skip this ad")[1] == [{"click": "Skip"}]
     assert qc("play the first video")[1] == [{"play": "first"}] and qc("play second video")[1] == [{"play": "second"}]
     assert qc("play arijit singh on youtube")[1][0]["open_url"].endswith("arijit%20singh") and qc("play arijit singh on youtube")[1][-1] == {"play": "1"}
     assert qc("play jaan e jaan")[1] == [{"play": "jaan e jaan"}] and qc("play some relaxing music on spotify") is None
@@ -6334,6 +8237,186 @@ def selftest():
         assert "Error 404" not in screen and image is None  # not about the screen: nothing is read or sent
     finally:
         globals().update(real)
+
+    # the task list under the pill, and text that fits
+    assert fit("Opening youtube, then playing the first video", 24) == "Opening youtube, then…"
+    assert fit("Scrolling", 24) == "Scrolling" and mix("#000000", "#ffffff", 0.5) == "#808080"
+    lt = Tracker(None, {}, start=False)
+    lt._do = lambda kind, v, confirmed=False: "no video here" if v == "second" else None
+    lt._run_steps([{"open_url": "https://www.youtube.com"}, {"wait": "0"}, {"play": "first"}, {"play": "second"}])
+    assert [(x["text"], x["state"]) for x in lt.steps] == [
+        ("Opening youtube.com", "done"), ("Playing the first video", "done"), ("Playing the second video", "fail")]
+
+    # your AI apps: who gets which request, found how, and the answer read back
+    both = ("claude", "antigravity")
+    assert ai_route("ask Claude to write a cover letter", "zehen", both) == ("claude", "write a cover letter", True)
+    assert ai_route("tell anti-gravity to fix the failing tests", "hybrid", ())[:2] == ("antigravity", "fix the failing tests")
+    assert ai_route("Claude, what's a good name for my cat?")[:2] == ("claude", "what's a good name for my cat?")
+    for mine in ("open Claude", "open spotify", "use cloud storage", "write hello in notepad", "what time is it",
+                 "play lofi music on youtube", "close antigravity"):
+        assert ai_route(mine, "hybrid", both) is None, mine  # PC things stay with ZEHEN
+    assert ai_route("fix the bug in my login page", "hybrid", both) == ("antigravity", "fix the bug in my login page", False)
+    assert ai_route("write an email to my boss saying I'm late", "hybrid", both)[0] == "claude"
+    assert ai_route("fix the bug in my login page", "claude", both)[0] == "claude"  # you picked one: it does all
+    assert ai_route("fix the bug in my login page", "hybrid", ("claude",))[0] == "claude"  # the one that's here
+    assert ai_route("fix the bug in my login page", "zehen", both) is None
+    assert ai_route("fix the bug in my login page", "hybrid", ()) is None
+    assert ai_route("what is the capital of Peru", "antigravity", both) == ("antigravity", "what is the capital of Peru", False)
+    assert ai_route("explain how black holes form", "claude", both)[0] == "claude"  # your plan answers
+    for mine in ("open youtube and play the first video", "write hello in notepad", "scroll down a bit",
+                 "turn the volume up", "can you close this window"):
+        assert ai_route(mine, "antigravity", both) is None, mine  # working the PC is still hers
+    assert model_name("Gemini 4 Carbon High For your hardest, long-horizon tasks") == "Gemini 4 Carbon High"
+    ms = [model_name("Gemini 4 Neon Medium New"), "Gemini 4 Carbon High", "Gemini 4 Flash Low"]
+    assert ms[0] == "Gemini 4 Neon Medium" and pick_model(ms, "fast") == 2 and pick_model(ms, "best") == 1
+    assert pick_model(ms, "Gemini 4 Neon Medium") == 0 and pick_model(ms, "nope") is None
+    for hi in ("how are you", "hi, how are you?", "hello how are you doing today", "thank you so much", "good morning zehen"):
+        assert ai_route(hi, "antigravity", both) is None, hi  # small talk: she answers at once
+    assert ai_route("open my Cloud AI app and see what limit I have", "antigravity", both)[0] == "claude"
+    assert ai_route("I'm talking about the Cloud AI app. Open it and tell me what limits I have.", "antigravity", both)[0] == "claude"
+    assert ai_route("hey what is quantum computing", "antigravity", both)[0] == "antigravity"
+    assert ai_route("yes yes yes yes", "antigravity", both) is None  # noise, not a job
+    assert LOOK_Q.search(fold("white screen you can see")) and not LOOK_Q.search(fold("write a poem"))
+    assert ai_route("can you play this video of our station channel", "antigravity", both) is None
+    assert ai_route("I'm closing the tab", "antigravity", both) is None
+    assert ai_route("what video you can see on my screens", "antigravity", both)[0] == "antigravity"
+    vn = ["close call (freestyle) by JANI 135,421 views 5 days ago 4 minutes, 18 seconds",
+          "JANI - Kabhi Nahi (Official Music Video) by JANI 2M views 1 year ago 3 minutes, 35 seconds",
+          "Jani mashup by DJ 10K views 2 weeks ago 5 minutes"]
+    assert video_title(vn[0]) == "close call (freestyle)" and video_title(vn[1]) == "JANI - Kabhi Nahi (Official Music Video)"
+    for said, want in (("2", 1), ("two", 1), ("the second one", 1), ("number three", 2), ("kabhi nahi", 1),
+                       ("close call", 0), ("open notepad", None)):
+        assert video_pick(said, vn) == want, said
+    assert choice_question(vn).startswith("I found these. One: close call (freestyle). Two: JANI - Kabhi Nahi")
+    assert site_word("https://www.youtube.com/results?search_query=x") == "youtube"
+    assert site_word("https://en.wikipedia.org/wiki/X") == "wikipedia" and site_word("https://bbc.co.uk") == "bbc"
+    for me in ("how you work", "what stuff can you do for me", "tell me about yourself please"):
+        assert ai_route(me, "antigravity", both) is None, me  # about her: she answers herself
+    for said, to in (("now let's use anti-gravity, right?", "antigravity"), ("use Claude", "claude"),
+                     ("switch to Claude from now on", "claude"), ("ok go back to hybrid", "hybrid"),
+                     ("use auto mode", "hybrid"), ("use Claude to write a poem", None), ("use cloud storage", None),
+                     ("open antigravity", None)):
+        assert ai_switch(said) == to, said
+    assert ai_apps([("Antigravity", "electron.app.Antigravity"), ("Antigravity", "Google.Antigravity"),
+                    ("Antigravity IDE", "Google.AntigravityIDE"), ("Claude", "Claude_x!Claude"), ("Notepad", "n")]) == {
+        "antigravity": "Google.Antigravity", "claude": "Claude_x!Claude"}
+    txt = lambda n: ("TextControl", n, None)
+    chat_ui = [txt("older question"), txt("Answer to that"), ("GroupControl", "Response actions", None),
+               txt("Fix the failing tests please"), ("ButtonControl", "Undo to this point", None),
+               ("ButtonControl", "Worked for 9s", None), txt("Fixed 2 tests in auth.py."), txt("Fixed 2 tests in auth.py."),
+               txt("All 40 pass now."), ("ComboBoxControl", "Message input", None)]
+    real_ag = _ag_controls
+    globals()["_ag_controls"] = lambda h: chat_ui
+    try:
+        assert ag_reply(1, "Fix the failing tests please") == (False, "Fixed 2 tests in auth.py. All 40 pass now.")
+        chat_ui.insert(-1, ("GroupControl", "Response actions", None))
+        assert ag_reply(1, "Fix the failing tests please") == (True, "Fixed 2 tests in auth.py. All 40 pass now.")
+        assert ag_reply(1, "never asked") == (None, "")  # not in the chat: she stops waiting for it
+        btn = lambda n: ("ButtonControl", n, None)
+        chat_ui[:] = [txt("do my verification."), txt("just now"), btn("Copy"), btn("Undo to this point"),
+                      txt("Agent said"), txt("Checking."),
+                      ("GroupControl", "Response actions", None), btn("Copy"), txt("just now"),
+                      btn("Running search ZEHEN for verification references 31s")]
+        assert ag_reply(1, "do my verification.") == (False, "")  # a step row isn't the end
+        chat_ui += [btn("Worked for 40s"), txt("All verified."), ("GroupControl", "Response actions", None), btn("Good response"),
+                    txt("just now"), ("ComboBoxControl", "Message input", None), txt("Gemini 4 Flash Low")]
+        assert ag_reply(1, "do my verification.") == (True, "All verified.")
+        chat_ui[:] = [txt("do it"), btn("Undo to this point"), btn("Worked for 52s"), txt("User cancelled agent execution."),
+                      ("GroupControl", "Response actions", None), ("ComboBoxControl", "Message input", None)]
+        assert ag_reply(1, "do it") == (True, "Stopped.")
+        chat_ui[:] = [txt("hi there"), btn("Undo to this point"), btn("Worked for 2s"), txt("Agent working"), txt("Hello!"), ("GroupControl", "Response actions", None),
+                      ("ComboBoxControl", "Message input", None), btn("Cancel (Ctrl+D)")]
+        assert ag_reply(1, "hi there") == (False, "Hello!")  # its Cancel button is up: still working
+        chat_ui.pop()
+        assert ag_reply(1, "hi there") == (True, "Hello!")
+        chat_ui[:] = [txt("which model?"), txt("(Asked by voice through ZEHEN, my assistant...)"), txt("just now"),
+                      btn("Copy"), btn("Undo to this point"), btn("Worked for 3s"), txt("I run on my own brain."),
+                      ("GroupControl", "Response actions", None), ("ComboBoxControl", "Message input", None)]
+        assert ag_reply(1, "which model?") == (True, "I run on my own brain.")
+        chat_ui[:] = [txt("tell me the research"), txt("What's on my screen (YouTube)"), txt("Only Dose")]
+        assert ag_reply(1, "tell me the research") == (False, "")  # still being drawn: her screen text isn't an answer
+        chat_ui += [btn("Undo to this point"), btn("Worked for 9s"), txt("Skydive is trending."), ("GroupControl", "Response actions", None),
+                    ("ComboBoxControl", "Message input", None), ("GroupControl", "Notifications", None),
+                    txt("tell me the research"), txt("pop-up text")]
+        assert ag_reply(1, "tell me the research") == (True, "Skydive is trending.")  # not the pop-up below the box
+        chat_ui[:] = [txt("is zehen good"), btn("Undo to this point"), txt("Thinking for 1s (Asked by voice through ZEHEN)"),
+                      btn("Worked for 4s"), txt("Yes."), ("GroupControl", "Response actions", None)]
+        assert ag_reply(1, "is zehen good") == (False, "")  # the read never reached the message box: not finished
+        chat_ui.append(("ComboBoxControl", "Message input", None))
+        assert ag_reply(1, "is zehen good") == (True, "Yes.")
+        chat_ui[:] = [txt("tell me about skydive"), btn("Undo to this point"), txt("Thinking 15s ›"),
+                      txt("like that? What's on my screen (ZEHEN): 0)"), ("GroupControl", "Response actions", None),
+                      ("ComboBoxControl", "Message input", None)]
+        sent = 'tell me about skydive or things like that?\n\nWhat\'s on my screen (ZEHEN):\n"""\n0)\n"""'
+        assert ag_reply(1, "tell me about skydive", sent) == (False, "")  # its changeover moment: not an answer
+        chat_ui.insert(4, txt("Skydive watches your screen live."))
+        chat_ui.insert(4, btn("Worked for 15s"))
+        assert ag_reply(1, "tell me about skydive", sent) == (True, "Skydive watches your screen live.")
+        ask = "how are you? Can you do research on skydive or our Zehen is perfect?"
+        chat_ui[:] = [txt(ask), btn("Undo to this point"), btn("Worked for 9s"),
+                      txt("or our Zehen is perfect? (Asked by voice through ZEHEN, my assistant, who says your reply "
+                          "aloud. Be fast: the answer first, in one to three short plain sentences, no markdown unless ask"),
+                      ("GroupControl", "Response actions", None), ("ComboBoxControl", "Message input", None)]
+        assert ag_reply(1, ask, ask + AI_BRIEF) == (False, "")  # her own words, however they're cut: never the answer
+        chat_ui[:] = [txt(ask), btn("Undo to this point"), txt("Thinking 9s"), ("GroupControl", "Response actions", None),
+                      ("ComboBoxControl", "Message input", None)]
+        assert ag_reply(1, ask, ask + AI_BRIEF) == (False, "")  # active "Thinking 9s" step: not finished
+        # Direct/fast reply without any "Worked for Xs" accordion (the exact screenshot case): finishes immediately!
+        chat_ui[:] = [txt("Hi, how are you?"), txt("(Asked by voice through ZEHEN...)"), txt("just now"),
+                      btn("Copy"), btn("Undo to this point"),
+                      txt("Doing great, thanks for asking! How can I help you today?"),
+                      ("GroupControl", "Response actions", None), btn("Copy"), btn("Good response"),
+                      ("ComboBoxControl", "Message input", None)]
+        assert ag_reply(1, "Hi, how are you?", "Hi, how are you?" + AI_BRIEF) == (
+            True, "Doing great, thanks for asking! How can I help you today?")
+        # Polite stop phrase ("Okay, now stop it.") stops an active AI job immediately
+        stop_t = Tracker(None, {}, start=False)
+        stop_t.ai_job = {"app": "claude", "t0": 0.0, "cancel": threading.Event(), "hwnd": None}
+        assert stop_t._agent("Okay, now stop it.") == "Okay, stopped." and stop_t.ai_job is None
+        # Live step extraction, standalone "and Zehen." wake strip, and Claude telemetry parser
+        assert strip_wake_prefix("and Zehen.") == ("", True)
+        step_probe = []
+        chat_ui[:] = [txt("research skydive"), btn("Undo to this point"),
+                      btn('Searching "skydive" AI assistant 11s'), ("ComboBoxControl", "Message input", None),
+                      btn("Cancel (Ctrl+D)")]
+        assert ag_reply(1, "research skydive", out_step=step_probe) == (False, "") and "Searching" in step_probe[-1]
+        chat_ui[:] = [txt("look at my screen"), btn("Undo to this point"),
+                      btn("Error Your AI credits balance is too low to continue."), txt("Error ID: 82cc-3-2008"),
+                      ("GroupControl", "Response actions", None), txt("Insufficient AI Credits"),
+                      ("ComboBoxControl", "Message input", None)]
+        assert ag_reply(1, "look at my screen") == (True, NO_CREDITS)  # out of credits: she answers it herself
+        ct = parse_claude_telemetry([
+            "What's up next, priyanshu?",
+            "@ 5-hour limit reached Get more usage to keep working • Resets at4:10 PM",
+            "opus 5.5", "High v"])
+        assert ct["user"] == "priyanshu" and ct["limited"] and ct["reset"] == "4:10 PM" and "Opus 5.5 High" in ct["model"], ct
+        assert "Claude" in spoken_summary("Your Claude 5-hour limit resets at 4:10 PM.", "what is my Claude limit?")
+    finally:
+        globals()["_ag_controls"] = real_ag
+    said = spoken_summary("I can see your code editor with the ZEHEN project open. Antigravity is idle. "
+                          "Three tests failed. ```x = 1``` The rest pass. And more.")
+    assert said == "I can see your code editor with the ZEHEN project open. Three tests failed. The rest pass.", said
+    assert spoken_summary("") == "Done."
+    brief_echo = ("Thinking for 2s (Asked by voice through ZEHEN, my assistant, who says your reply aloud as her own. "
+                  "Be fast: the answer first, in one to three short plain sentences, no markdown or lists unless I ask.")
+    assert spoken_summary(brief_echo, "is zehen good?" + AI_BRIEF) == "Done."  # her own message is never said
+    assert spoken_summary(brief_echo + " Skydive streams your screen live.", "is zehen good?" + AI_BRIEF) == \
+        "Skydive streams your screen live."
+    from PIL import ImageDraw, ImageFont
+    a_pic, b_pic = Image.new("RGB", (800, 450), "white"), Image.new("RGB", (800, 450), "white")
+    ImageDraw.Draw(b_pic).line([(400, 200), (400, 218)], fill="black", width=2)  # a blinking text cursor
+    assert image_change(a_pic, b_pic) < 0.03 and image_change(a_pic, a_pic) == 0
+    ImageDraw.Draw(b_pic).text((100, 100), "Canberra is the capital", fill="black",
+                               font=ImageFont.load_default(size=28))  # new words
+    assert image_change(a_pic, b_pic) > 0.03 and image_change(a_pic, None) == 255
+    assert end_of_turn(b"") is None and end_of_turn(b"\0\0" * 8000, load=False) in (None, True, False)
+    try:
+        aec = EchoCanceller()
+        aec.played(np.zeros(2400, np.float32), 24000)
+        out = [aec.clean(b"\1\0" * 512) for _ in range(3)]
+        assert all(len(o) == 1024 for o in out)  # same length in, same length out
+    except ImportError:
+        pass  # no livekit: she still hears you, talking over her needs "Zehen"
     make_detector()  # model + mediapipe binaries load (catches broken .exe bundles)
     print("selftest ok")
 
@@ -6346,9 +8429,14 @@ if __name__ == "__main__":
         run_setup_cli()
     elif arg is None or arg.isdigit():
         if only_one():
+            DATA.mkdir(exist_ok=True)
+            crash_log = open(DATA / "crash.log", "w", buffering=1)  # a hard crash in native code leaves its stacks here
+            faulthandler.enable(crash_log, all_threads=True)
             main(int(arg) if arg else None)
-        else:
-            tk.Tk().withdraw()
+        elif not show_running():
+            box = tk.Tk()
+            box.tk.call("tk", "appname", "ZEHEN")
+            box.withdraw()
             messagebox.showinfo("ZEHEN", "ZEHEN is already running: look for her pill at the top right of your screen.")
     else:
         sys.exit(__doc__)  # --help or a typo: show usage instead of a traceback

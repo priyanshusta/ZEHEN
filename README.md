@@ -6,6 +6,8 @@
 
 **Turn any Windows laptop webcam and microphone into a Tony Stark–style HUD: hand-gesture virtual mouse, air-writing, and an offline-capable J.A.R.V.I.S. AI desktop agent in one open-source Python file.**
 
+**New: works with your Claude or Google Antigravity subscription, no extra cost.** Say it, and ZEHEN hands the big jobs to the app you already pay for, then reads you the answer.
+
 [![GitHub stars](https://img.shields.io/github/stars/priyanshusta/ZEHEN?style=flat-square&labelColor=08121a&color=00e5ff)](https://github.com/priyanshusta/ZEHEN/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/priyanshusta/ZEHEN?style=flat-square&labelColor=08121a&color=00e5ff)](https://github.com/priyanshusta/ZEHEN/network/members)
 [![License: MIT](https://img.shields.io/badge/license-MIT-00e5ff?style=flat-square&labelColor=08121a)](LICENSE)
@@ -14,7 +16,7 @@
 ![Camera stays local](https://img.shields.io/badge/camera-never%20leaves%20PC-3dff9a?style=flat-square&labelColor=08121a)
 [![Featured on Medium](https://img.shields.io/badge/featured%20on-Medium-3dff9a?style=flat-square&labelColor=08121a)](https://medium.com/ai-decode/10-crazy-github-projects-that-turn-your-devices-into-computer-controllers-778b1c478d78)
 
-[Website](https://priyanshusta.github.io/ZEHEN/) &nbsp;|&nbsp; [Quick Start](#quick-start) &nbsp;|&nbsp; [Why ZEHEN](#why-zehen) &nbsp;|&nbsp; [Gestures](#hand-gestures-webcam-virtual-mouse) &nbsp;|&nbsp; [Voice Agent](#voice--ai-desktop-agent) &nbsp;|&nbsp; [Architecture](#architecture) &nbsp;|&nbsp; [Privacy](#privacy--security) &nbsp;|&nbsp; [FAQ](#faq) &nbsp;|&nbsp; [Roadmap](ROADMAP.md)
+[Website](https://priyanshusta.github.io/ZEHEN/) &nbsp;|&nbsp; [Quick Start](#quick-start) &nbsp;|&nbsp; [Why ZEHEN](#why-zehen) &nbsp;|&nbsp; [Gestures](#hand-gestures-webcam-virtual-mouse) &nbsp;|&nbsp; [Voice Agent](#voice--ai-desktop-agent) &nbsp;|&nbsp; [Claude &amp; Antigravity](#use-your-claude-or-antigravity-subscription) &nbsp;|&nbsp; [Architecture](#architecture) &nbsp;|&nbsp; [Privacy](#privacy--security) &nbsp;|&nbsp; [FAQ](#faq) &nbsp;|&nbsp; [Roadmap](ROADMAP.md)
 
 <br>
 
@@ -71,6 +73,7 @@ Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robot
 | **Desktop automation (Computer Use)** | Multi-step AI agent via Windows UI Automation (`ui_list`, `click` by control name) + PowerShell | Hardcoded `if/elif` commands or basic `webbrowser` calls | Cursor movement only |
 | **Wake word &amp; hearing** | On-device MFCC + DTW voice enrollment (3 samples) + local `faster-whisper` (~0.4 s) + Vosk backup | Cloud-only STT or noisy keyword triggers | None |
 | **Spoken replies** | Offline Kokoro 82M (`int8`) neural TTS | Robotic `pyttsx3` system voice | None |
+| **Your existing AI plan** | Hands big jobs to the **Claude** or **Google Antigravity** desktop app you already pay for, no API key | None | None |
 | **AI brain flexibility** | Free cloud (Groq, Gemini, OpenRouter, NVIDIA), Ollama on your PC, OpenAI, custom **or** offline Qwen3 1.7B via `llama.cpp` | Single paid OpenAI key hardcoded | None |
 | **Setup &amp; footprint** | Single file `zehen.py`, automatic first-run checklist (`~0.7 GB` RAM), MIT license | Fragile manual dependencies | Toy script |
 
@@ -183,6 +186,23 @@ Ask about what you are looking at, and ZEHEN looks first:
 - **Voice-only mode:** Say `"turn off the camera"` or click `CAM` on the HUD panel to shut down the camera completely while keeping voice control active. Say `"learn my voice"` anytime to re-enroll the wake word.
 - **UI Automation first, OCR when needed:** Clicking inside apps reads Windows UI Automation control trees (buttons, tabs, text fields, list items) as text. When a control has no accessible name, ZEHEN finds the words on screen with on-device OCR and clicks them. No local vision model is loaded, so memory stays low.
 
+### Use Your Claude or Antigravity Subscription
+
+Already pay for **Claude** (Pro or Max) or **Google Antigravity**? ZEHEN can hand them the big jobs, so you get those models by voice at no extra cost: no API key, nothing new to buy.
+
+```text
+"Zehen, ask Claude to write a cover letter for this job."
+"Zehen, tell Antigravity to fix the login bug in my app."
+"Zehen, use Claude from now on."
+```
+
+- **How it works:** ZEHEN types your request into the Claude or Antigravity desktop app on your PC, waits for the answer, and speaks it back. The app keeps working out of sight; if it is closed, ZEHEN opens it in the background. If you have the app open on screen, ZEHEN leaves your window alone.
+- **Who does what:** in **Hybrid** mode (the default), code goes to Antigravity, writing and thinking go to Claude, and ZEHEN does quick PC tasks itself, instantly. Pick **Claude**, **Antigravity** or **ZEHEN only** in the panel's **AI APPS** tab, or just say it.
+- **Thinking until it's done:** the pill shows `THINKING` with a timer until the answer arrives. Say "stop" or press stop to cancel.
+- **Out of credits?** ZEHEN tells you, then answers with your API key or the offline brain, so you are never stuck.
+- **Setup:** install [Claude](https://claude.com/download) or [Antigravity](https://antigravity.google/download), sign in once, and ZEHEN finds it.
+- **Good to know:** this works the app through Windows UI Automation, the same way a screen reader does. Anthropic and Google don't officially support that, so check their terms of use before relying on it.
+
 ### Choose Your AI Brain (Cloud, Local Server, or Built-In Offline)
 
 | | Cloud or Local API Key (`llm`) | Built-In Offline Brain |
@@ -263,6 +283,7 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 | `screen` | `true` | Set to `false` so ZEHEN never reads your screen |
 | `auto_update` | `true` | Installed copies update themselves from GitHub Releases; `false` turns it off |
 | `vision` | `true` | Set to `false` to never send a screenshot, even to a vision-capable key (OCR text is still used) |
+| `ai_route` | `"hybrid"` | Who does big jobs: `"hybrid"`, `"claude"`, `"antigravity"` or `"zehen"` (ZEHEN only) |
 | `llm` | None | `{ "api_key", "base_url", "model" }` for cloud APIs or local OpenAI-compatible servers |
 
 ## Privacy &amp; Security

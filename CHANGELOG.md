@@ -4,6 +4,25 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.4.0] · 2026-12-16 · "Your own plan"
+
+### Added
+- **Works with your Claude or Google Antigravity subscription, no extra cost.** "Ask Claude to...", "tell Antigravity
+  to..." or "use Claude from now on": ZEHEN types the request into the desktop app out of sight (opening it in the
+  background if it is closed), waits for the answer and reads it to you. Hybrid mode sends code to Antigravity,
+  writing to Claude, and keeps quick PC tasks. Pick the route and model in the new AI APPS tab
+- Out of credits: ZEHEN says so and answers with your API key or the offline brain for the next 30 minutes
+- Talk over her: WebRTC echo cancelling (the `livekit` package) lets you interrupt just by speaking
+- Set-of-Marks UI map, verify-and-recover loop, data extraction, form filling and saved workflows
+- Settings, Keys and Workflows side panel, and a soft glow around the screen edge while she works
+
+### Changed
+- Voice pipeline rebuilt: Silero VAD, streaming Kokoro speech, barge-in and a microphone watchdog
+- While an app works on your request the pill shows one line, `THINKING` with a timer, until the answer comes; say
+  "stop" to cancel it
+- An AI app you have open on screen is left alone: ZEHEN never hides or moves your window
+- The installer opens the Start menu folder when Windows' ransomware protection blocks the desktop shortcut
+
 ## [0.3.2] · 2026-12-15
 
 ### Changed

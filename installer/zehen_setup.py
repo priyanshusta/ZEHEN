@@ -332,7 +332,11 @@ class App:
                 self.root.after(0, lambda: self.go.config(state="normal", text="Try again"))
                 return
             self.note("ZEHEN is installed. Say \"Zehen\" and tell her what to do." +
-                      ("\nWindows didn't allow a desktop shortcut; ZEHEN is in your Start menu." if blocked else ""), GREEN)
+                      ("\nWindows' ransomware protection keeps apps off your Desktop folder, so ZEHEN is in your Start"
+                       " menu. That folder is open now: drag ZEHEN onto your desktop if you want an icon there."
+                       if blocked else ""), GREEN)
+            if blocked:  # Explorer is trusted by that protection: your own drag works where ours was refused
+                subprocess.Popen(f'explorer /select,"{START_MENU / "ZEHEN.lnk"}"')
 
             def open_it():
                 subprocess.Popen([str(pyw), str(HOME / "zehen.py")], cwd=str(HOME))

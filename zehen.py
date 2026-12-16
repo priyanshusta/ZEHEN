@@ -1024,7 +1024,7 @@ ACTION is an object with exactly one key:
 {"mouse": "click"|"double"|"right"} clicks wherever the pointer is now (the user points with their hand).
 {"move": "<words on screen>"} moves the mouse there without clicking.
 {"draw": "<drawing script>"} draws a picture or diagram: in the Excalidraw tab if one is in front, else in Paint (it
-opens Paint itself). The script is one shape per line, numbers on a 0-1000 canvas (x right, y down):
+opens Paint itself). The script is one shape per line, numbers on a 1600 x 900 canvas (x right, y down):
 circle cx cy r | ellipse cx cy rx ry | line x1 y1 x2 y2 | arrow x1 y1 x2 y2 | rect x y w h | poly x1 y1 x2 y2 ...
 (open path) | polygon x1 y1 x2 y2 ... (closed) | text x y words (centred). Draw it like a picture-book illustration:
 15 to 40 shapes with real details (a house: walls, roof, door and knob, windows with panes, chimney, path), using the
@@ -3138,8 +3138,9 @@ def ai_route(text, mode="hybrid", have=("claude", "antigravity")):
         if explicit in have:
             return explicit, text, True
     if mode in ("claude", "antigravity"):
-        kind = (None if PC_JOB.search(t) or SMALL_TALK.fullmatch(t) or SELF_Q.search(t) or DRAW_JOB.search(t)
-                or len(set(t.split())) < 3 else mode)  # a drawing is drawn by ZEHEN at once, unless you name the app
+        picture = DRAW_JOB.search(t) and not BASIC_SHAPE.search(t)  # a scene or chart: your app plans it
+        kind = (None if (PC_JOB.search(t) and not picture) or SMALL_TALK.fullmatch(t) or SELF_Q.search(t)
+                or (DRAW_JOB.search(t) and not picture) or len(set(t.split())) < 3 else mode)
     else:
         kind = "antigravity" if CODE_JOB.search(t) else "claude" if THINK_JOB.search(t) else None
     if not kind:
@@ -3251,7 +3252,7 @@ def ag_send_box(h, new_chat=False, chat_title=None):
     return None
 
 
-# Drawing: one shape per line on a 0-1000 canvas, so any brain can write it (ZEHEN's own, Claude or Antigravity) and
+# Drawing: one shape per line on a 1600 x 900 canvas (the shape of a screen), so any brain can write it (ZEHEN's own, Claude or Antigravity) and
 # it survives being read back by OCR. ZEHEN draws it in Paint with real strokes, or pastes it into Excalidraw at once.
 # Brain mode: Claude or Antigravity plans a task on your PC and ZEHEN does it, sending a screenshot after every round
 # so the app sees what happened and decides what is next, until it is done (the same loop as ZEHEN's own planner).
@@ -3263,7 +3264,7 @@ BRAIN_BRIEF = ("You plan, my PC assistant ZEHEN acts. Reply ONLY:\nSAY: <short l
                "search_web, type, press <keys>, window max|min|close, click <control name>, click_text <visible words>, "
                "ui_map, click_id <n>, fill_id <n>: <text>, scroll down|up <n>, wait <s>, tab, switch, play, read_screen, "
                "look (a screenshot comes next round: only when you must see), draw <a whole drawing: shapes separated by ; on "
-               "a 0-1000 canvas, e.g. circle 500 500 200; rect 100 100 300 200; line 0 0 100 100; text 500 50 Hi. It "
+               "a 1600 x 900 canvas, e.g. circle 800 450 200; rect 100 100 300 200; line 0 0 100 100; text 800 50 Hi. It "
                "replaces ZEHEN's last drawing in Paint, so to improve a drawing send the full better one>, powershell <cmd>. "
                "Never sign in, pay or delete without asking in SAY.\n")
 BRAIN_NEXT = "\n(Result above. Next actions, or DONE: yes.)"
@@ -3283,28 +3284,32 @@ MODEL_MODES = (("auto", "Auto"), ("fast", "Low"), ("best", "High"))  # which of 
 BRAIN_MODES = (("off", "Off"), ("asked", "Asked"), ("always", "Always"))  # who plans PC tasks: never / "ask Claude to..." / all
 
 
-DRAW_HELP = ("one shape per line, numbers on a 0-1000 canvas (x right, y down): circle cx cy r | ellipse cx cy rx ry | "
+DRAW_CW, DRAW_CH = 1600, 900  # the drawing canvas: as wide as a screen, so a picture fills Paint's whole page
+DRAW_HELP = ("one shape per line, numbers on a 1600 x 900 canvas (x right 0-1600, y down 0-900): circle cx cy r | "
+             "ellipse cx cy rx ry | "
              "line x1 y1 x2 y2 | arrow x1 y1 x2 y2 | rect x y w h | poly x1 y1 x2 y2 x3 y3 ... (open path) | "
              "polygon x1 y1 x2 y2 x3 y3 ... (closed) | curve x1 y1 x2 y2 x3 y3 ... (a smooth line through the points) | "
-             "blob x1 y1 x2 y2 x3 y3 ... (a smooth closed shape through the points) | text x y words (centred on x y)")
+             "blob x1 y1 x2 y2 x3 y3 ... (a smooth closed shape through the points) | text x y words (centred on x y). "
+             "Colour, only when asked for colour or a painting: end a shape with fill <colour> and/or color <colour> "
+             "(CSS colour names or #hex), and list shapes back to front, as fills cover what's behind")
 DRAW_BRIEF = ("\n\n(ZEHEN, my assistant, will draw your answer for me. Reply with ONLY a drawing script, no other words: "
               + DRAW_HELP + ". Separate shapes with ; or new lines. Draw it like a picture-book illustration: 15 to 40 "
               "shapes with real details (a house: walls, roof, door and knob, windows with panes, chimney, path), using "
               "the whole canvas. Sketch like a person: curve and blob for anything natural or soft (clouds, trees, bushes, "
               "hills, smoke, faces, hair, animals, petals, water), straight lines and rects only for built things. "
-              "It's drawn in outlines with nothing filled, so nothing hides what's behind it: no "
-              "full-canvas sky or ground boxes, and no hill or ground line drawn across the house.)")
+              "A scene fills the canvas edge to edge, its background first. Lines show through fills: no hill or ground line drawn across the house, and a full-canvas "
+              "sky or ground box only when it's filled with colour.)")
 DRAW_SYSTEM = ("You are an illustrator for a drawing robot. Reply with ONLY a drawing script, nothing else: " + DRAW_HELP
                + ". Draw like a picture-book illustration with 20 to 40 shapes and real details, using the whole canvas. "
-               "Outlines only, nothing filled: never draw a shape across another (no full-canvas boxes behind things). "
+               "Never draw a shape across another (a full-canvas box behind things only when it's filled with colour). "
                "Sketch like a person: curve and blob for anything natural or soft, straight lines only for built things. "
-               "Example, a house:\nline 40 880 960 880\nrect 250 470 500 410\npolygon 200 480 500 220 800 480\n"
-               "rect 620 270 60 130\ncurve 650 255 630 215 675 185 650 140 690 95\nrect 450 680 100 200\n"
-               "circle 532 780 8\nrect 300 540 110 100\nline 355 540 355 640\nline 300 590 410 590\nrect 590 540 110 100\n"
-               "line 645 540 645 640\nline 590 590 700 590\npoly 470 880 430 990\npoly 530 880 570 990\ncircle 150 150 60\n"
-               "line 150 60 150 30\nline 240 150 270 150\nline 215 85 240 60\npoly 860 880 865 700\npoly 885 880 880 700\n"
-               "blob 870 520 940 560 960 640 900 700 830 690 790 620 815 550\n"
-               "curve 0 880 120 860 250 875\ncurve 750 875 880 860 1000 880")
+               "Example, a house:\nline 64 792 1536 792\nrect 400 423 800 369\npolygon 320 432 800 198 1280 432\n"
+               "rect 992 243 96 117\ncurve 1040 230 1008 194 1080 166 1040 126 1104 86\nrect 720 612 160 180\n"
+               "circle 851 702 8\nrect 480 486 176 90\nline 568 486 568 576\nline 480 531 656 531\nrect 944 486 176 90\n"
+               "line 1032 486 1032 576\nline 944 531 1120 531\npoly 752 792 688 891\npoly 848 792 912 891\ncircle 240 135 57\n"
+               "line 240 54 240 27\nline 384 135 432 135\nline 344 76 384 54\npoly 1376 792 1384 630\npoly 1416 792 1408 630\n"
+               "blob 1392 468 1504 504 1536 576 1440 630 1328 621 1264 558 1304 495\n"
+               "curve 0 792 192 774 400 788\ncurve 1200 788 1408 774 1600 792")
 BASIC_SHAPE = re.compile(r"\b(?:circle|circles|square|squares|rectangle|triangle|line|lines|arrow|star|oval|ellipse|"
                          r"box|dot|spiral|hexagon|pentagon)\b")
 DRAW_JOB = re.compile(r"\b(?:draw|drawing|sketch|diagram|illustrat\w*|doodle|paint (?:a|an|me))\b|\bdraw(?!er|n\b|s\b)[a-z]{3,}"
@@ -3316,6 +3321,26 @@ DRAW_JOB = re.compile(r"\b(?:draw|drawing|sketch|diagram|illustrat\w*|doodle|pai
 _DRAW_NAMES = {"rectangle": "rect", "box": "rect", "square": "rect", "polyline": "poly", "path": "poly",
                "label": "text", "write": "text"}
 _DRAW_NEED = {"circle": 3, "ellipse": 4, "line": 4, "arrow": 4, "rect": 4}
+_DRAW_STYLE = re.compile(r"\b(fill|colou?r|stroke|outline)\s*[:=]?\s*(#[0-9a-f]{6}\b|#[0-9a-f]{3}\b|[a-z]+"
+                         r"(?:[ -](?!fill\b|colou?r\b|stroke\b|outline\b)[a-z]+)?)", re.I)
+
+
+def css_color(name):
+    """'dark green', 'skyblue', '#FA0' -> '#rrggbb' (None if it isn't a colour)."""
+    from PIL import ImageColor
+    words = name.strip().lower()
+    for cand in (re.sub(r"[\s-]+", "", words), words.split()[0] if words.split() else ""):
+        try:
+            return "#%02x%02x%02x" % ImageColor.getrgb(cand)[:3]
+        except ValueError:
+            continue
+    return None
+
+
+def draw_style(words):
+    """A shape's (outline, fill) colours as '#rrggbb' or None."""
+    get = lambda k: (re.search(k + r"=(#[0-9a-f]{6})", words or "") or [None, None])[1]
+    return get("color"), get("fill")
 
 
 def parse_draw(script):
@@ -3330,24 +3355,29 @@ def parse_draw(script):
         if not m:
             continue
         kind, rest = _DRAW_NAMES.get(m[1].lower(), m[1].lower()), m[2]
+        style = {}
+        for k, c in _DRAW_STYLE.findall(rest):
+            if hx := css_color(c):
+                style["fill" if k.lower() == "fill" else "color"] = hx
+        rest = _DRAW_STYLE.sub(" ", rest)  # colour names hold letters read as numbers (O, l)
+        look = " ".join(f"{k}={v}" for k, v in sorted(style.items()))
         if kind == "text":
             mm = re.match(r"[\s,:(\[]*(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)[\s,:)\]]+(.+)", rest)
             words = mm and mm[3].strip(" \"'`")
             if words:
                 shapes.append(("text", [float(mm[1]), float(mm[2])], words[:60]))
             continue
-        nums = [min(1100.0, max(-100.0, float(n))) for n in re.findall(r"-?\d+(?:\.\d+)?",
+        nums = [min(1700.0, max(-100.0, float(n))) for n in re.findall(r"-?\d+(?:\.\d+)?",
                                                                         re.sub(r"[Oo]", "0", re.sub(r"[lI|]", "1", rest)))]
         if kind in _DRAW_NEED and len(nums) >= _DRAW_NEED[kind]:
-            shapes.append((kind, nums[:_DRAW_NEED[kind]], ""))
+            shapes.append((kind, nums[:_DRAW_NEED[kind]], look))
         elif kind in ("poly", "polygon", "curve", "blob") and len(nums) >= 4:
-            shapes.append((kind, nums[:len(nums) // 2 * 2][:80], ""))
+            shapes.append((kind, nums[:len(nums) // 2 * 2][:80], look))
     return shapes[:200]
 
 
-def fit_drawing(shapes, margin=70):
-    """Scale and centre the whole drawing to fill the canvas (keeping its shape), so "a house" drawn small in a
-    corner comes out big in the middle. Text keeps its size; only where it sits moves."""
+def draw_bounds(shapes):
+    """Every x and every y a drawing reaches: ([xs], [ys])."""
     xs, ys = [], []
     for kind, n, _ in shapes:
         if kind in ("circle", "ellipse"):
@@ -3357,11 +3387,50 @@ def fit_drawing(shapes, margin=70):
             xs += [n[0], n[0] + n[2]]; ys += [n[1], n[1] + n[3]]
         else:
             xs += n[0::2]; ys += n[1::2]
+    return xs, ys
+
+
+def hotkey_code(*vks):
+    """Press keys (virtual-key codes) with their real scan codes: web apps read the physical key (event.code), so
+    Excalidraw's Shift+1 needs it where Ctrl+V doesn't."""
+    for vk in vks:
+        u32.keybd_event(vk, u32.MapVirtualKeyW(vk, 0), 0, 0)
+    for vk in reversed(vks):
+        u32.keybd_event(vk, u32.MapVirtualKeyW(vk, 0), 2, 0)  # KEYEVENTF_KEYUP
+
+
+def board_spot(img, new_wh, old_h, ui=(70, 165, 70, 80), gap=60):
+    """Where the next drawing goes on an Excalidraw board (pixels in img, the board's window): to the right of
+    everything on it, level with it. new_wh is the new drawing's size and old_h the tallest earlier one's, in the
+    board's own units, so their sizes on screen compare. None when there's no room: zoom out and look again."""
+    a = np.asarray(img.convert("RGB")).astype(np.int16)
+    l, t, r, b = ui[0], ui[1], a.shape[1] - ui[2], a.shape[0] - ui[3]  # past its toolbars and corner buttons
+    area = a[t:b, l:r]
+    corners = np.concatenate([c.reshape(-1, 3) for c in (area[:24, :24], area[:24, -24:], area[-24:, :24], area[-24:, -24:])])
+    vals, counts = np.unique(corners, axis=0, return_counts=True)
+    bg = vals[counts.argmax()]  # the board's own colour from its empty corners (a drawing may have a backdrop)
+    ys, xs = np.nonzero(np.abs(area - bg).sum(axis=2) > 40)  # the board's own colour, light or dark theme
+    if not len(xs):
+        return (l + r) // 2, (t + b) // 2
+    zoom = (ys.max() - ys.min() + 1) / max(old_h, 1.0)
+    w = new_wh[0] * zoom
+    cx = l + xs.max() + gap + w / 2
+    if cx + w / 2 > r or new_wh[1] * zoom > b - t:
+        return None
+    return int(cx), int(t + (ys.min() + ys.max()) / 2)
+
+
+def fit_drawing(shapes, margin=60):
+    """Scale and centre the whole drawing to fill the 1600 x 900 canvas (keeping its shape), so "a house" drawn small
+    in a corner comes out big in the middle, and a scene drawn edge to edge stays edge to edge. Text keeps its size."""
+    xs, ys = draw_bounds(shapes)
     if not xs:
         return shapes
     w, h = max(xs) - min(xs), max(ys) - min(ys)
-    k = (1000 - 2 * margin) / max(w, h, 1.0)
-    ox, oy = 500 - (min(xs) + w / 2) * k, 500 - (min(ys) + h / 2) * k
+    if w >= DRAW_CW * 0.9 and h >= DRAW_CH * 0.9:
+        margin = 0  # a whole scene, background and all: the whole page
+    k = min((DRAW_CW - 2 * margin) / max(w, 1.0), (DRAW_CH - 2 * margin) / max(h, 1.0))
+    ox, oy = DRAW_CW / 2 - (min(xs) + w / 2) * k, DRAW_CH / 2 - (min(ys) + h / 2) * k
     X, Y = (lambda v: v * k + ox), (lambda v: v * k + oy)
     out = []
     for kind, n, words in shapes:
@@ -3421,8 +3490,10 @@ def excalidraw_clip(shapes, scale=0.8):
     """The shapes as Excalidraw's own clipboard JSON (tested on excalidraw.com: Ctrl+V draws them all at once)."""
     els, S = [], (lambda v: round(v * scale, 1))
     for i, (kind, n, words) in enumerate(shapes):
+        line, fill = draw_style(words) if kind != "text" else (None, None)
         base = {"id": f"zehen{i}x{random.randrange(1 << 30)}", "seed": random.randrange(1 << 30),
-                "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "strokeWidth": 2, "roughness": 1}
+                "strokeColor": line or "#1e1e1e", "backgroundColor": fill or "transparent", "fillStyle": "solid",
+                "strokeWidth": 2, "roughness": 1}
         if kind in ("circle", "ellipse"):
             rx, ry = (n[2], n[2]) if kind == "circle" else (n[2], n[3])
             els.append({**base, "type": "ellipse", "x": S(n[0] - rx), "y": S(n[1] - ry), "width": S(2 * rx),
@@ -3433,7 +3504,8 @@ def excalidraw_clip(shapes, scale=0.8):
                         "height": S(abs(h))})
         elif kind == "text":
             fs = 20
-            w, h = round(len(words) * fs * 0.55, 1), fs * 1.25
+            w = round(fs * sum(0.36 if c == " " else 0.74 if c.isupper() or c.isdigit() else 0.6 for c in words), 1)
+            h = fs * 1.25  # wide enough for capitals, or Excalidraw cuts the ends off
             els.append({**base, "type": "text", "x": round(S(n[0]) - w / 2, 1), "y": round(S(n[1]) - h / 2, 1),
                         "width": w, "height": h, "text": words, "originalText": words, "fontSize": fs, "fontFamily": 5,
                         "textAlign": "center", "verticalAlign": "middle", "lineHeight": 1.25, "autoResize": True})
@@ -3444,8 +3516,83 @@ def excalidraw_clip(shapes, scale=0.8):
             els.append({**base, "type": "arrow" if kind == "arrow" else "line", "x": S(pts[0][0]), "y": S(pts[0][1]),
                         "width": max(xs) - min(xs), "height": max(ys) - min(ys), "points": rel,
                         **({"endArrowhead": "arrow", "startArrowhead": None} if kind == "arrow" else {}),
-                        **({"roundness": {"type": 2}} if kind in ("curve", "blob") else {})})
+                        **({"roundness": {"type": 2}} if kind in ("curve", "blob") else {}),
+                        **({"polygon": True} if kind in ("polygon", "blob") else {})})  # closed, so its fill shows
     return json.dumps({"type": "excalidraw/clipboard", "elements": els, "files": {}})
+
+
+def paint_tools(h):
+    """Paint's Pencil, Fill and Text buttons and its palette, read once: ({name: (x, y)}, [((r, g, b), (x, y))])."""
+    import uiautomation as auto
+    tools, items, picks = {}, [], []
+    with uia_thread():
+        for c, _ in auto.WalkControl(auto.ControlFromHandle(h), maxDepth=30):
+            try:
+                k, n, r = c.ControlTypeName, c.Name or "", c.BoundingRectangle
+            except Exception:
+                continue
+            mid = ((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+            if k == "ButtonControl" and n in ("Pencil", "Fill", "Text"):
+                tools.setdefault(n, mid)
+            elif k == "RadioButtonControl" and re.match(r"colou?r [12]\b", n, re.I):
+                picks.append(r)  # "Colour 1: Black", "Colour 2: White": the palette sits right beside them
+            elif k == "ListItemControl" and n and n != "Empty":
+                items.append((r.left, r.top, r.bottom, mid))
+    if not picks:
+        return tools, []  # the Shapes gallery is list items too: without the colour pickers, no guessing
+    right, top, bottom = max(r.right for r in picks), min(r.top for r in picks), max(r.bottom for r in picks)
+    found = [mid for l, t, b, mid in items if right <= l <= right + 60 * 12 and t >= top - 8 and b <= bottom + 8]
+    if not found:
+        return tools, []
+    img, (l, t, _, _) = screen_shot(front_window_rect())
+    return tools, [(img.getpixel((x - l, y - t))[:3], (x, y)) for x, y in found]  # the swatch's real colour
+
+
+def nearest_color(want, colors):
+    """Index of the colour in colors that looks closest to want (RGB tuples), judged in Lab, as eyes see it."""
+    lab = cv2.cvtColor(np.array([[want] + list(colors)], np.float32) / 255, cv2.COLOR_RGB2LAB)[0]  # true L*a*b*
+    return int(np.argmin(((lab[1:] - lab[0]) ** 2).sum(axis=1)))
+
+
+def paint_fill_seeds(img, outline, origin=(0, 0)):
+    """Where to pour Paint's Fill so it colours inside the outline and never spills: one point per piece of the
+    inside that other lines cut it into. img is the canvas as it looks now; outline in the same pixels + origin."""
+    arr = np.ascontiguousarray(np.asarray(img.convert("RGB")))
+    H, W = arr.shape[:2]
+    inside = np.zeros((H, W), np.uint8)
+    cv2.fillPoly(inside, [np.array([(x - origin[0], y - origin[1]) for x, y in outline], np.int32)], 1)
+    area = int(inside.sum())
+    inner = cv2.erode(inside, np.ones((5, 5), np.uint8)) > 0
+    if not inner.any():
+        return []
+    vals, counts = np.unique(arr[inner].reshape(-1, 3), axis=0, return_counts=True)
+    free = inner & (arr == vals[counts.argmax()]).all(axis=2)  # what fills most of it (white page, black sky...): not lines
+    seen, seeds = np.zeros((H + 2, W + 2), np.uint8), []
+    for _ in range(12):
+        left = np.argwhere(free & (seen[1:-1, 1:-1] == 0))
+        if not len(left):
+            break
+        y, x = left[len(left) // 2]
+        mask = np.zeros((H + 2, W + 2), np.uint8)
+        cv2.floodFill(arr.copy(), mask, (int(x), int(y)), (0, 0, 0), (0, 0, 0), (0, 0, 0),
+                      4 | cv2.FLOODFILL_MASK_ONLY | (1 << 8))  # 4-way and exact, as Paint pours
+        seen |= mask
+        piece = mask[1:-1, 1:-1] > 0
+        n = int(piece.sum())
+        if n >= max(12, area * 0.004) and (piece & (inside == 0)).sum() <= n * 0.02:  # a gap would spill out
+            seeds.append((int(x) + origin[0], int(y) + origin[1]))
+    return seeds
+
+
+def fill_spilled(before, after, outline, origin=(0, 0)):
+    """True when a fill coloured the canvas outside its shape (a gap Paint found): before/after screenshots."""
+    a, b = np.asarray(before.convert("RGB")), np.asarray(after.convert("RGB"))
+    if a.shape != b.shape:
+        return True
+    inside = np.zeros(a.shape[:2], np.uint8)
+    cv2.fillPoly(inside, [np.array([(x - origin[0], y - origin[1]) for x, y in outline], np.int32)], 1)
+    inside = cv2.dilate(inside, np.ones((7, 7), np.uint8))
+    return int(((a != b).any(axis=2) & (inside == 0)).sum()) > max(40, a.shape[0] * a.shape[1] // 400)
 
 
 def paint_canvas(rect):
@@ -3548,6 +3695,8 @@ def _echo(text, sent):
         return False
     if _flat(text) in _flat(sent):
         return True
+    if len(parse_draw(text)) >= 3:  # a drawing script reuses her shape words and your words: it's the answer
+        return False
     words, mine = re.findall(r"[a-z0-9]+", text.lower()), set(re.findall(r"[a-z0-9]+", sent.lower()))
     return len(words) >= 6 and sum(w in mine for w in words) >= 0.8 * len(words)
 
@@ -6222,13 +6371,40 @@ class Tracker:
         shapes = fit_drawing(parse_draw(script))
         if not shapes:
             return "nothing to draw: give shapes like 'circle 500 500 300'"
+        self._say("Getting the canvas ready", 0.0)  # the pill stays busy from the answer to the first stroke
         h = u32.GetForegroundWindow()
         if "excalidraw" in window_text(h).lower():
+            xs, ys = draw_bounds(shapes)
+            size = ((max(xs) - min(xs)) * 0.8, (max(ys) - min(ys)) * 0.8)  # as excalidraw_clip sizes it
+            board = self.__dict__.setdefault("_boards", {}).setdefault(int(h), [])
             set_clipboard_text(excalidraw_clip(shapes))
-            l, t, r, b = front_window_rect()
-            agent_point((l + r) // 2, (t + b) // 2, "Drawing", icon="click", click=False)
+            wr = wintypes.RECT()
+            ctypes.windll.user32.GetWindowRect(wintypes.HWND(h), ctypes.byref(wr))
+            spot = ((wr.left + wr.right) // 2, (wr.top + wr.bottom) // 2)
             pyautogui.press("escape")  # out of any text box, so Ctrl+V pastes the drawing onto the canvas
+            if board:  # you keep going: the new one goes beside the last, never on top of it
+                hotkey_code(0x10, 0x31)  # Shift+1: everything on the board in view
+                time.sleep(0.5)
+                for _ in range(8):
+                    img = window_image(h)  # the board alone: her own cursor isn't in it
+                    at = img and board_spot(img, size, max(bh for _, bh in board))
+                    if at:
+                        spot = (wr.left + at[0], wr.top + at[1])
+                        break
+                    pen(*spot)  # no room beside it yet: step back (Ctrl+wheel zooms the board, not the page)
+                    pyautogui.keyDown("ctrl")
+                    pyautogui.scroll(-120)
+                    pyautogui.keyUp("ctrl")
+                    time.sleep(0.4)
+            agent_point(*spot, "Drawing", icon="click", click=False)
+            pen(*spot)  # Excalidraw pastes where the pointer is
+            time.sleep(0.15)
             pyautogui.hotkey("ctrl", "v")
+            board.append(size)
+            if len(board) > 1:
+                time.sleep(0.5)
+                pyautogui.press("escape")
+                hotkey_code(0x10, 0x31)  # the whole board, grown by one
             return f"drew {len(shapes)} shapes in Excalidraw"
         if process_exe(h) != "mspaint.exe":
             h = app_any_window("mspaint.exe")
@@ -6246,14 +6422,15 @@ class Tracker:
             focus_window(h)
             time.sleep(1.0)
         canvas = paint_canvas(front_window_rect())
-        if not canvas:
-            return "couldn't find Paint's white canvas: is a picture or menu covering it?"
         from PIL import ImageDraw, ImageGrab
-        look = ImageGrab.grab(bbox=canvas).convert("L")
-        for x0, y0, x1, y1 in list(_hud_boxes):  # her own panel over the canvas isn't a picture of yours
-            ImageDraw.Draw(look).rectangle([x0 - canvas[0], y0 - canvas[1], x1 - canvas[0], y1 - canvas[1]], fill=255)
-        blank = np.asarray(look).min() > 245
-        if not blank and h == getattr(self, "_paint_h", None):  # her own last drawing: start it again, cleanly
+        blank = False  # no white canvas at all: a picture fills it, so it's treated as yours
+        if canvas:
+            look = ImageGrab.grab(bbox=canvas).convert("L")
+            for x0, y0, x1, y1 in list(_hud_boxes):  # her own panel over the canvas isn't a picture of yours
+                ImageDraw.Draw(look).rectangle([x0 - canvas[0], y0 - canvas[1], x1 - canvas[0], y1 - canvas[1]],
+                                               fill=255)
+            blank = np.asarray(look).min() > 245
+        if not blank and canvas and h == getattr(self, "_paint_h", None):  # her own last drawing: start it again, cleanly
             pyautogui.hotkey("ctrl", "a")
             pyautogui.press("delete")
             time.sleep(0.3)
@@ -6277,46 +6454,92 @@ class Tracker:
                 return "couldn't find the new Paint window's canvas"
         self._paint_h = h
         x0, y0, x1, y1 = canvas
-        side = min(x1 - x0, y1 - y0) * 0.94
-        ox, oy = x0 + (x1 - x0 - side) / 2, y0 + (y1 - y0 - side) / 2
-        to_px = lambda x, y: (int(ox + min(1000, max(0, x)) / 1000 * side), int(oy + min(1000, max(0, y)) / 1000 * side))
+        kp = min((x1 - x0) / DRAW_CW, (y1 - y0) / DRAW_CH)  # Paint's page is wide too: the picture fills it
+        ox, oy = x0 + (x1 - x0 - DRAW_CW * kp) / 2, y0 + (y1 - y0 - DRAW_CH * kp) / 2
+        to_px = lambda x, y: (min(x1 - 4, max(x0 + 3, int(ox + min(DRAW_CW, max(0, x)) * kp))),  # never on a handle
+                             min(y1 - 4, max(y0 + 3, int(oy + min(DRAW_CH, max(0, y)) * kp))))
         strokes, texts = draw_paths(shapes)
-        ui_click("Pencil")  # Paint usually starts on it anyway
-        agent_point(*to_px(*(strokes[0][0] if strokes else (500, 500))), "Drawing", icon="click", click=False)
-        for st in strokes:
-            if self.paused:
-                return "stopped drawing"
-            pts = [to_px(x, y) for x, y in st]
-            pen(*pts[0])
-            time.sleep(0.02)
-            pen(*pts[0], 0x0002)  # press
-            time.sleep(0.03)  # Paint must see the press before the pen moves, or the stroke is a single dot
-            for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
-                n = max(1, int(math.hypot(xb - xa, yb - ya) / 5))  # a real move every ~5 px
-                for i in range(1, n + 1):
-                    pen(round(xa + (xb - xa) * i / n), round(ya + (yb - ya) * i / n))
-                    time.sleep(0.002)
-            time.sleep(0.02)
-            pen(*pts[-1], 0x0004)  # release
-            time.sleep(0.012)
+        tools, swatches = paint_tools(h)
+        from PIL import ImageColor, ImageGrab
+
         def tap(x, y):  # a held press: Paint ignores a click it doesn't see go down
             pen(x, y)
             time.sleep(0.05)
             pen(x, y, 0x0002)
             time.sleep(0.06)
             pen(x, y, 0x0004)
-            time.sleep(0.35)
+            time.sleep(0.2)
+        now = {"tool": None, "ink": None}
+
+        def use(tool=None, ink=None):
+            if tool and now["tool"] != tool:
+                tap(*tools[tool]) if tool in tools else ui_click(tool)
+                now["tool"] = tool
+            if ink and swatches and now["ink"] != ink:
+                tap(*swatches[nearest_color(ImageColor.getrgb(ink)[:3], [c for c, _ in swatches])][1])
+                now["ink"] = ink  # ponytail: Paint's 20 colours, the nearest one; custom colours if that's not enough
+        use("Pencil", "#000000")
+        agent_point(*to_px(*(strokes[0][0] if strokes else (500, 500))), "Drawing", icon="click", click=False)
+        verb = "Painting" if any(draw_style(look)[1] for kind, _, look in shapes if kind != "text") else "Drawing"
+        for done, (kind, n, look) in enumerate(shapes):
+            self._say(f"{verb} {done + 1}/{len(shapes)}", (done + 1) / len(shapes))  # the pill shows it, with a bar
+            if kind == "text":
+                continue
+            if self.paused:
+                return "stopped drawing"
+            if u32.GetForegroundWindow() != h:  # you moved to another window: her pen never draws on it
+                use("Pencil")
+                return "stopped drawing: Paint went behind another window"
+            line, fill = draw_style(look)
+            use("Pencil", line or "#000000")
+            own = draw_paths([(kind, n, look)])[0]
+            for st in own:
+                self._pen_stroke([to_px(x, y) for x, y in st])
+            if fill and kind in ("circle", "ellipse", "rect", "polygon", "blob") and "Fill" in tools:
+                time.sleep(0.1)
+                rim = [to_px(x, y) for x, y in own[0]]
+                seeds = paint_fill_seeds(ImageGrab.grab(bbox=canvas), rim, (x0, y0))
+                if seeds:
+                    use("Fill", fill)
+                for sx, sy in seeds:
+                    if u32.GetForegroundWindow() != h:
+                        break
+                    before = ImageGrab.grab(bbox=canvas)
+                    tap(sx, sy)
+                    time.sleep(0.15)
+                    if fill_spilled(before, ImageGrab.grab(bbox=canvas), rim, (x0, y0)):
+                        pyautogui.hotkey("ctrl", "z")  # it found a gap: take the spill straight back
+                        trace("fill spilled out of", kind, "- undone")
+                        time.sleep(0.2)
+        if texts:
+            use(ink="#000000")
         for x, y, words in texts:
-            if self.paused or ui_click("Text").startswith("no '"):
+            if self.paused or ("Text" not in tools and ui_click("Text").startswith("no '")):
                 break
+            now["tool"] = None
+            use("Text")
             px_, py_ = to_px(x, y)
             tap(px_ - 4 * len(words), py_ - 9)
             type_text(words)
             time.sleep(0.15)
             tap(x0 + 3, y0 + 3)  # a click outside the box keeps the words (picking a tool would throw them away)
-        if texts:
-            ui_click("Pencil")
+        use("Pencil")
         return f"drew {len(shapes)} shapes in Paint"
+
+    def _pen_stroke(self, pts):
+        """One pencil stroke through screen points, as real mouse input."""
+        pen(*pts[0])
+        time.sleep(0.02)
+        pen(*pts[0], 0x0002)  # press
+        time.sleep(0.03)  # Paint must see the press before the pen moves, or the stroke is a single dot
+        for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+            n = max(1, int(math.hypot(xb - xa, yb - ya) / 5))  # a real move every ~5 px
+            for i in range(1, n + 1):
+                pen(round(xa + (xb - xa) * i / n), round(ya + (yb - ya) * i / n))
+                time.sleep(0.002)
+        time.sleep(0.02)
+        pen(*pts[-1], 0x0004)  # release
+        time.sleep(0.012)
 
     def _hand_off(self, key, request):
         """Send a big job to Claude or Antigravity, 100% silently in the background on the plan you already have—with
@@ -6442,6 +6665,9 @@ class Tracker:
                         done, answer = ag_reply(h, request, job.get("sent", ""), out_step=step_out)
                 if step_out:
                     self._push_job_step(job, step_out[-1])
+                used = self.__dict__.setdefault("_used_answers", set())
+                if done and answer in used and elapsed < 20:  # an older copy of your message, already answered
+                    done = False
                 if done and answer != settled:  # the same finished answer twice in a row: really finished
                     settled, done = answer, False
                     self._push_job_step(job, "Finalizing reply…")
@@ -6472,6 +6698,8 @@ class Tracker:
                         done, answer = True, claude_reply(img, request)
                 last = img
             if done:
+                if key == "antigravity":
+                    self.__dict__.setdefault("_used_answers", set()).add(answer)
                 break
         return done, answer, h
 
@@ -9281,6 +9509,12 @@ def selftest():
     assert DRAW_JOB.search("now make a square") and not DRAW_JOB.search("make a list of my files")
     assert DRAW_JOB.search("zehen drawhouse this should be") and not DRAW_JOB.search("open the drawer") and not DRAW_JOB.search("they were drawn in")
     assert ai_route("now make a square and a circle", "antigravity", ("claude", "antigravity")) is None
+    assert ai_route("paint an amazing space scene with a rocket and planets", "antigravity", both2 := ("claude", "antigravity"))[:2] \
+        == ("antigravity", "paint an amazing space scene with a rocket and planets")
+    assert ai_route("draw a bar chart of the most used programming languages", "claude", both2)[0] == "claude"
+    sent = "draw how ZEHEN works: voice, wake word, speech to text, AI brain" + DRAW_BRIEF
+    assert not _echo("rect 0 0 1000 1000 fill white text 500 50 HOW ZEHEN WORKS circle 120 200 50 text 120 280 voice "
+                     "rect 300 150 200 100 text 400 200 wake word arrow 220 200 300 200", sent)
     assert ai_route("ask antigravity to draw a cat", "antigravity", ("claude", "antigravity"))[0] == "antigravity"
     one_line = parse_draw("line 80 820 920 820 rect 240 450 520 370 polygon 620 300 620 225 685 225 circle 685 140 20 text 500 60 My house")
     assert [k for k, _, _ in one_line] == ["line", "rect", "polygon", "circle", "text"] and one_line[4][2] == "My house"
@@ -9292,9 +9526,43 @@ def selftest():
     assert wave[0] == (0.0, 500.0) and wave[-1] == (1000.0, 500.0) and (250.0, 400.0) in wave and len(wave) > 30
     assert ring[0] == ring[-1] == (400.0, 300.0) and min(x for x, _ in ring) < 400  # rounded, bulging past the points
     assert json.loads(excalidraw_clip(soft))["elements"][1]["roundness"] == {"type": 2}
+    from PIL import Image as _Bi, ImageDraw as _Bd
+    board = _Bi.new("RGB", (1200, 800), "white")
+    _Bd.Draw(board).rectangle([300, 300, 500, 450], outline="black")
+    spot = board_spot(board, (200, 150), 150)
+    assert spot and 500 < spot[0] < 800 and abs(spot[1] - 375) < 3  # beside it, level with it
+    assert board_spot(board, (900, 150), 150) is None  # no room for a wide one: zoom out first
+    assert board_spot(_Bi.new("RGB", (1200, 800), (18, 18, 18)), (200, 150), 150) == (600, 442)  # empty, dark theme
+    _Bd.Draw(board).rectangle([300, 120, 500, 680], fill=(242, 245, 254))  # a chart with a pale backdrop, top to bottom
+    assert board_spot(board, (200, 150), 560)  # still room beside it: the board is white, not the backdrop
+    tinted = parse_draw("circle 500 500 100 fill gold color dark red\npolygon 1 2 3 4 5 6 fill #228B22\n"
+                        "text 500 700 HOME color red\nrect 10 10 50 50 fill sky blue")
+    assert tinted[0][2] == "color=#8b0000 fill=#ffd700" and tinted[1][1] == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    assert tinted[2] == ("text", [500.0, 700.0], "HOME") and draw_style(tinted[3][2]) == (None, "#87ceeb")
+    ex = json.loads(excalidraw_clip(tinted))["elements"]
+    assert ex[0]["backgroundColor"] == "#ffd700" and ex[0]["strokeColor"] == "#8b0000" and ex[1]["polygon"]
+    from PIL import Image as _Im, ImageDraw as _Dr
+    box = _Im.new("RGB", (200, 200), "white")
+    _Dr.Draw(box).rectangle([50, 50, 150, 150], outline="black")
+    _Dr.Draw(box).line([100, 50, 100, 150], fill="black")
+    square = [(50, 50), (150, 50), (150, 150), (50, 150)]
+    paint20 = [(0, 0, 0), (136, 0, 21), (185, 122, 87), (34, 177, 76), (153, 217, 234), (255, 255, 255)]
+    assert [nearest_color(c, paint20) for c in ((139, 69, 19), (135, 206, 235), (34, 139, 34), (178, 34, 34))] == [2, 4, 3, 1]
+    assert len(paint_fill_seeds(box, square)) == 2  # both halves of a box cut in two
+    leaky = _Im.new("RGB", (200, 200), "white")
+    _Dr.Draw(leaky).line([50, 50, 150, 50, 150, 150, 50, 150, 50, 120], fill="black")
+    assert paint_fill_seeds(leaky, square) == []
+    night = _Im.new("RGB", (200, 200), "black")
+    _Dr.Draw(night).rectangle([50, 50, 150, 150], outline="yellow")
+    assert len(paint_fill_seeds(night, square)) == 1  # a planet on a black sky fills too
+    poured = box.copy()
+    _Dr.Draw(poured).rectangle([51, 51, 99, 149], fill="gold")
+    assert not fill_spilled(box, poured, square)
+    _Dr.Draw(poured).rectangle([0, 0, 40, 200], fill="gold")
+    assert fill_spilled(box, poured, square)  # colour outside the shape: undone  # a gap in the outline: never poured, or Paint floods the page
     small = fit_drawing(parse_draw("rect 300 300 200 200; line 300 300 400 200; line 500 300 400 200"))
     xs = [v for _, n, _ in small for v in (n[0::2] if _ != "rect" else [n[0], n[0] + n[2]])]
-    assert round(min(xs)) == 213 and round(max(xs)) == 787 and round(small[1][1][3]) == 70  # fills the canvas, centred
+    assert round(min(xs)) == 520 and round(max(xs)) == 1060 and round(small[1][1][3]) == 60  # fills the canvas, centred
     assert not DRAW_JOB.search("make a new folder in documents") and not DRAW_JOB.search("open paint")
     # speak back: smart answers questions and trouble, does tasks quietly
     assert not speak_back("smart", "open spotify", "Opened Spotify.")

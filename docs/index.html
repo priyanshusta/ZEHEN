@@ -75,6 +75,24 @@
     },
     {
       "@type": "VideoObject",
+      "name": "ZEHEN paints an outer-space scene in Microsoft Paint from one sentence",
+      "description": "Real screen recording: one sentence to ZEHEN, Claude plans a colourful painting inside Google Antigravity in the background, and ZEHEN paints it in Microsoft Paint with the real mouse, colours and fills.",
+      "thumbnailUrl": "https://priyanshusta.github.io/ZEHEN/media/zehen-paints.jpg",
+      "contentUrl": "https://priyanshusta.github.io/ZEHEN/media/zehen-paints.mp4",
+      "embedUrl": "https://priyanshusta.github.io/ZEHEN/#demo",
+      "uploadDate": "2026-12-17"
+    },
+    {
+      "@type": "VideoObject",
+      "name": "ZEHEN draws charts in Excalidraw as you talk",
+      "description": "Real screen recording: ZEHEN keeps listening and keeps drawing, adding a bar chart, a pie chart and a flowchart side by side on one Excalidraw board as editable shapes, planned by Claude inside Google Antigravity in the background.",
+      "thumbnailUrl": "https://priyanshusta.github.io/ZEHEN/media/zehen-excalidraw.jpg",
+      "contentUrl": "https://priyanshusta.github.io/ZEHEN/media/zehen-excalidraw.mp4",
+      "embedUrl": "https://priyanshusta.github.io/ZEHEN/#demo",
+      "uploadDate": "2026-12-17"
+    },
+    {
+      "@type": "VideoObject",
       "name": "ZEHEN — Hand-Gesture Virtual Mouse & Voice Control Demo on Windows",
       "description": "41-second live capture of ZEHEN tracking hand gestures through a laptop webcam to move the cursor, open the launcher, write Hey in mid-air, scroll YouTube, zoom with two hands, and switch apps.",
       "thumbnailUrl": "https://priyanshusta.github.io/ZEHEN/media/og.png",
@@ -254,6 +272,14 @@
   .frame::after { bottom: -3px; right: -3px; border-left: 0; border-top: 0; }
   .frame video { display: block; width: 100%; border: 1px solid var(--cyan-deep); }
   .frame .meta { display: flex; justify-content: space-between; font: 400 12px var(--mono); color: var(--muted); margin-top: 12px; letter-spacing: .08em; }
+  .reels { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-top: 36px; }
+  .reels .frame { margin: 0; }
+  .reels .meta span:first-child { color: var(--text); }
+  @media (max-width: 900px) { .reels { grid-template-columns: 1fr; } }
+  .bonus { margin-top: 34px; }
+  .bonus summary { cursor: pointer; font: 500 14px var(--mono); color: var(--muted); letter-spacing: .06em; }
+  .bonus summary span { opacity: .6; }
+  .bonus[open] summary { color: var(--cyan); }
   .rec::before { content: "● "; color: #ff4d6d; animation: blink 1s steps(2) infinite; }
 
   /* features */
@@ -501,7 +527,7 @@
       <p class="lede in d3">Free, open-source <b>J.A.R.V.I.S.</b> for Windows. Say <b>"Hey Zehen"</b> to control apps, read your screen, code, and draw — powered by your existing <b>Claude</b> or <b>Google Antigravity</b> plan, at zero extra cost.</p>
       <div class="cta in d4">
         <a class="btn solid" href="https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe">⬇ Download for Windows</a>
-        <a class="btn ghost" href="#demo">▶ Watch 41s Demo</a>
+        <a class="btn ghost" href="#demo">▶ Watch it work</a>
         <a class="btn ghost" href="https://github.com/priyanshusta/ZEHEN">★ GitHub</a>
       </div>
       <div class="dl-note in d4">Free · Windows 10/11 · installs in one click · updates itself</div>
@@ -623,13 +649,26 @@
 
 <section id="demo">
   <div class="wrap reveal">
-    <div class="eyebrow">// Live capture</div>
-    <h2>See it on a real desktop.</h2>
-    <p class="sub">Hand gestures, air-writing, launcher, and app control — captured live in 1080p.</p>
-    <div class="frame">
-      <video src="media/zehen-demo.mp4" poster="media/zehen-demo.gif" autoplay muted loop playsinline controls></video>
-      <div class="meta"><span class="rec">REC · 1920×1080 · 41s</span><span>recorded with <b style="color:var(--text);font-weight:500">WinScreen Studio</b></span></div>
+    <div class="eyebrow">// Real screen recordings</div>
+    <h2>Say it. Watch your PC do it.</h2>
+    <p class="sub">You just talk. Your own Claude plan does the thinking inside Antigravity, hidden in the background, and ZEHEN does the work on your screen with a real mouse: colours, fills, charts, one after another.</p>
+    <div class="reels">
+      <figure class="frame">
+        <video src="media/zehen-paints.mp4" poster="media/zehen-paints.jpg" autoplay muted loop playsinline controls preload="metadata" aria-label="ZEHEN paints an outer-space scene across a whole Microsoft Paint page from one sentence"></video>
+        <figcaption class="meta"><span class="rec">“Hey Zehen, paint an outer-space scene…”</span><span>Microsoft Paint</span></figcaption>
+      </figure>
+      <figure class="frame">
+        <video src="media/zehen-excalidraw.mp4" poster="media/zehen-excalidraw.jpg" autoplay muted loop playsinline controls preload="metadata" aria-label="ZEHEN keeps listening and draws a bar chart, a pie chart and a flowchart side by side in Excalidraw"></video>
+        <figcaption class="meta"><span class="rec">“…a bar chart… now a pie chart… a flowchart”</span><span>Excalidraw</span></figcaption>
+      </figure>
     </div>
+    <details class="bonus">
+      <summary>Bonus: the hand-gesture mouse <span>· 41s</span></summary>
+      <div class="frame">
+        <video src="media/zehen-demo.mp4" poster="media/zehen-demo.gif" muted loop playsinline controls preload="none"></video>
+        <div class="meta"><span class="rec">REC · 1920×1080 · 41s</span><span>hand gestures, air-writing, launcher</span></div>
+      </div>
+    </details>
   </div>
 </section>
 

@@ -20,9 +20,14 @@
 
 <br>
 
-<a href="https://priyanshusta.github.io/ZEHEN/#demo"><img src="docs/media/zehen-demo.gif" alt="ZEHEN demo: moving the cursor, clicking, scrolling, zooming and writing in the air with a hand on Windows" width="100%"></a>
+<table>
+<tr>
+<td width="50%" align="center"><a href="https://priyanshusta.github.io/ZEHEN/#demo"><img src="docs/media/zehen-paints.webp" alt="ZEHEN demo: one sentence, and ZEHEN paints a colourful outer-space scene across a whole Microsoft Paint page with the real mouse" width="100%"></a><br><sub><b>“Hey Zehen, paint an outer-space scene”</b><br>A whole page in Paint: real strokes, colours, fills.</sub></td>
+<td width="50%" align="center"><a href="https://priyanshusta.github.io/ZEHEN/#demo"><img src="docs/media/zehen-excalidraw.webp" alt="ZEHEN demo: ZEHEN keeps listening and draws a bar chart, a pie chart and a flowchart side by side in Excalidraw" width="100%"></a><br><sub><b>Keep talking. Keep drawing.</b><br>Bar chart, pie chart, flowchart: one board in Excalidraw.</sub></td>
+</tr>
+</table>
 
-<sub>Recorded on a standard laptop webcam with WinScreen Studio. <a href="https://priyanshusta.github.io/ZEHEN/#demo">Watch the 1080p video</a>.</sub>
+<sub>Real screen recordings of ZEHEN on Windows 11. Your own Claude plan thinks inside Antigravity, hidden in the background. <a href="https://priyanshusta.github.io/ZEHEN/#demo">Watch them in 1080p</a> · <a href="docs/media/zehen-demo.gif">Hand-gesture demo</a></sub>
 
 </div>
 

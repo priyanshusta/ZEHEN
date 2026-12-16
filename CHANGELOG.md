@@ -5,10 +5,23 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 ## [Unreleased]
 
 ### Added
+- Colour: "paint a colourful…" gives every shape a fill and outline colour (`fill gold color orange`). In Excalidraw
+  they're solid fills; in Paint ZEHEN picks the nearest palette colour by eye and pours the Fill bucket, checking on
+  a screenshot first that it can't spill, and undoing it at once if it ever does
+- Full-page painting: drawings use a 1600 x 900 canvas, the shape of a screen, so a scene fills Paint's whole page
+- Excalidraw keeps going: ask for another drawing and it goes beside the last one, and the board zooms to show all
+- The pill counts the work ("Painting 12/45" with a bar) instead of sitting on "Thinking"
+- With Claude or Antigravity as your AI app, "paint a space scene" or "draw a bar chart" goes to it silently
+  (simple shapes like "make a square" stay with ZEHEN, instantly)
+- Two real demo videos on the site and README: a painting in Paint, and charts one after another in Excalidraw
 - Drawing in curves: the script gains `curve` (a smooth line through points) and `blob` (a smooth closed shape),
   so clouds, trees, hills, smoke and water come out hand-sketched instead of boxy, in Paint and in Excalidraw
 
 ### Fixed
+- A drawing script from Claude or Antigravity was thrown away as an "echo" of the request when it reused its words
+- Drawing stops the moment Paint isn't the window in front, so the mouse never draws on anything else
+- Excalidraw ignored Shift+1 and Shift+0 from ZEHEN (they now carry the real key codes)
+- Text in Excalidraw drawings was cut off at both ends; an answer already used is never taken for a new one
 - Antigravity hand-off: when its message box ignores a paste, ZEHEN types the message instead (new lines never
   send early), checks it really landed, and says so honestly if it didn't
 - A picture left attached by a message that never left is removed, so it never rides along with the next one

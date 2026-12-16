@@ -24,9 +24,9 @@ be trustworthy. This page says exactly what it does.
   and never with `"vision": false`. `"screen": false` turns screen reading off entirely.
 - **No telemetry, no accounts, no ads.**
 
-## What Noor can do, and the risk
+## What ZEHEN can do, and the risk
 
-Noor turns your request into actions and runs them without asking: open apps, type, press shortcuts, click by
+ZEHEN turns your request into actions and runs them without asking: open apps, type, press shortcuts, click by
 name in any app, and run **PowerShell as you**. That is deliberate and it is powerful. A wrong answer from the
 model, or text from a web page or window title that manipulates it, can delete files or send messages.
 
@@ -34,7 +34,7 @@ Mitigations in the code, none of them a confirmation prompt:
 
 - The model must answer in a fixed JSON action list. Anything else is dropped, and at most 5 actions run per step.
 - A request runs at most 6 steps.
-- The wake word only counts at the start of a phrase, and Noor is deaf while she speaks.
+- The wake word only counts at the start of a phrase, and ZEHEN is deaf while she speaks.
 - Pausing stops her between steps.
 
 If that is too much power, set `"voice": false` in `.zehen.json`. Hand control does not use the microphone or
@@ -42,7 +42,7 @@ any network.
 
 ## Staying in control
 
-- The pause button on the panel, or a fist, pauses gestures and stops Noor between steps
+- The pause button on the panel, or a fist, pauses gestures and stops ZEHEN between steps
 - The close button quits
 - Touching the real mouse or touchpad makes ZEHEN let go of the cursor
 - "Close window" sends a normal close request, so apps still ask to save

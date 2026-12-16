@@ -15,9 +15,9 @@ Status: **shipped**, **in progress**, **planned**, **research**.
 - On-screen keyboard, guided tutorial, wireframe hand preview
 - Finds the real camera automatically, skipping virtual ones; yields to the real mouse
 
-## v0.2 "Noor": talk to it (shipped, being hardened)
+## v0.2: talk to it (shipped, being hardened)
 
-- Wake word "Zehen" and an assistant named Noor, with a natural offline female voice
+- Wake word "Zehen" and an assistant with a natural offline female voice
 - Plans and runs actions, reads the results and continues: apps, windows, links, typing, shortcuts, PowerShell
 - Clicks and types inside any app by name through Windows UI Automation
 - Free cloud brain (Groq, Gemini, OpenRouter) or a free offline brain (Qwen3 1.7B)
@@ -29,7 +29,7 @@ Next for voice:
 - **Planned.** Dictation mode: speak while the writing pad is open
 - **Planned.** Point and speak: point at a window and say "maximize" or "send it to the left screen"
 - **Planned.** Hindi and other languages for speech and replies
-- **Planned.** Lower memory: load Noor's voice only when she speaks
+- **Planned.** Lower memory: load her voice only when she speaks
 - **Planned.** Vision for unlabeled icons and images, using a small local model
 
 ## v0.3 "Mark II": feel it (planned)

@@ -14,6 +14,7 @@ import collections
 import csv
 import ctypes
 import difflib
+import hashlib
 import io
 import atexit
 import contextlib
@@ -94,7 +95,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.4.0"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.0"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -348,6 +349,27 @@ if sys.platform == "win32":
         _fields_ = [("type", wintypes.DWORD), ("ki", _KEYBDINPUT)]
 
     u32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                    ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class _MINPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("mi", _MOUSEINPUT)]
+
+    _send_mouse = ctypes.WINFUNCTYPE(wintypes.UINT, wintypes.UINT, ctypes.POINTER(_MINPUT), ctypes.c_int)(
+        ("SendInput", ctypes.windll.user32))
+
+
+def pen(x, y, flags=0):
+    """Real mouse input at screen pixel (x, y) through SendInput, the same events a physical mouse makes. Paint's
+    pen loses many of pyautogui's cursor jumps (dashed and missing lines); it never loses these.
+    flags: 0 to move, 0x0002 to press the left button there, 0x0004 to release it."""
+    vx, vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)  # the virtual desktop: every monitor
+    vw, vh = max(2, u32.GetSystemMetrics(78)), max(2, u32.GetSystemMetrics(79))
+    inp = _MINPUT(0, _MOUSEINPUT(round((x - vx) * 65535 / (vw - 1)), round((y - vy) * 65535 / (vh - 1)), 0,
+                                 0x0001 | 0x8000 | 0x4000 | flags, 0, 0))  # MOVE | ABSOLUTE | VIRTUALDESK
+    _send_mouse(1, ctypes.byref(inp), ctypes.sizeof(_MINPUT))
 
     class SYSTEM_POWER_STATUS(ctypes.Structure):
         _fields_ = [("ACLineStatus", ctypes.c_byte), ("BatteryFlag", ctypes.c_byte),
@@ -756,6 +778,91 @@ VOICE_PRESETS = [("Heart", "af_heart"), ("Heart+Bella", "af_heart:0.7+af_bella:0
                  ("Bella", "af_bella"), ("Sky", "af_sky"), ("Emma", "bf_emma")]
 SPEED_PRESETS = [0.95, 1.02, 1.10]
 # knowing when you've finished: Smart Turn v3.2 (BSD-2, 8 MB) hears it in how you speak, not only in the silence
+# Silero VAD v6.3 (Nov 2026): same inputs, near-zero end-of-speech delay, fewer false "still talking" frames in noise
+# (measured against v6 here: 12% vs 17-27% at our 0.25 threshold, and 64 ms vs 1.3 s to notice the end of a sentence
+# over fan noise), so the 0.45 / 0.25 thresholds stay. Pinned to the release and checked by its SHA-256.
+SILERO_URL = "https://github.com/snakers4/silero-vad/raw/v6.3/src/silero_vad/data/silero_vad_16k_op15.onnx"
+SILERO_FILE = DATA / "silero_vad_v6.3_16k.onnx"
+SILERO_SHA256 = "59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b"
+
+
+def fetch_silero(note=lambda s, frac=None: None):
+    """The v6.3 model (1.3 MB), kept only if it is byte for byte the published release."""
+    if SILERO_FILE.exists():
+        return
+    fetch(SILERO_URL, SILERO_FILE)
+    if hashlib.sha256(SILERO_FILE.read_bytes()).hexdigest() != SILERO_SHA256:
+        SILERO_FILE.unlink(missing_ok=True)
+        raise RuntimeError("The speech detector download didn't match the release")
+
+
+# openWakeWord (Apache 2.0): a small trained detector for "Hey Zehen". Its two shared feature models come from the
+# official v0.5.1 release (checked by SHA-256); the "Hey Zehen" model itself is trained in Colab from synthetic voices
+# (tools/train_hey_zehen.md) and lives in ~/.zehen. Without it, the Vosk + your-voice + Whisper checks wake her.
+OWW_URL = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/"
+OWW_FILES = {"melspectrogram.onnx": "ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f",
+             "embedding_model.onnx": "70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f"}
+WAKE_MODEL_FILE = DATA / "hey_zehen.onnx"
+
+
+def fetch_oww():
+    """openWakeWord's shared feature models (2.4 MB), each kept only if it is byte for byte the release."""
+    for name, sha in OWW_FILES.items():
+        dest = DATA / ("oww_" + name)
+        if dest.exists():
+            continue
+        fetch(OWW_URL + name, dest)
+        if hashlib.sha256(dest.read_bytes()).hexdigest() != sha:
+            dest.unlink(missing_ok=True)
+            raise RuntimeError("The wake word download didn't match the release")
+
+
+class WakeNet:
+    """openWakeWord's streaming detector on onnxruntime, without its package (which pulls in scikit-learn): every
+    80 ms of 16 kHz audio becomes mel frames, the last 76 frames become one 96-number embedding, and the wake model
+    scores the last 16 embeddings (~1.3 s). Same transform and warm-up as openWakeWord's own code."""
+    CHUNK, CONTEXT = 1280, 480
+
+    def __init__(self, model_path, threshold=0.5):
+        import onnxruntime as ort
+        so = ort.SessionOptions()
+        so.inter_op_num_threads = so.intra_op_num_threads = 1
+        load = lambda p: ort.InferenceSession(str(p), so, providers=["CPUExecutionProvider"])
+        self.mel, self.emb = load(DATA / "oww_melspectrogram.onnx"), load(DATA / "oww_embedding_model.onnx")
+        self.net = load(model_path)
+        self.inp, self.n = self.net.get_inputs()[0].name, int(self.net.get_inputs()[0].shape[1] or 16)
+        self.threshold = threshold
+        noise = np.random.default_rng(0).integers(-1000, 1000, 16000 * 4).astype(np.int16)
+        mel = self._melspec(noise)  # like openWakeWord: the history starts as quiet noise, not silence
+        self.noise_feats = np.array([self._embed(mel[i:i + 76]) for i in range(0, len(mel) - 75, 8)], np.float32)
+        self.reset()
+
+    def _melspec(self, x):
+        return np.squeeze(self.mel.run(None, {"input": x.astype(np.float32)[None, :]})[0]) / 10 + 2
+
+    def _embed(self, mel76):
+        return self.emb.run(None, {"input_1": mel76.astype(np.float32)[None, :, :, None]})[0].reshape(-1)
+
+    def reset(self):
+        self.raw, self.pending = np.zeros(0, np.int16), np.zeros(0, np.int16)
+        self.mels, self.feats, self.warm = np.ones((76, 32), np.float32), self.noise_feats.copy(), 5
+
+    def feed(self, pcm):
+        """Add int16 audio (bytes or array); the highest wake score among the 80 ms steps it completed."""
+        pcm = np.frombuffer(pcm, np.int16) if isinstance(pcm, (bytes, bytearray)) else pcm
+        self.pending, best = np.concatenate((self.pending, pcm)), 0.0
+        while len(self.pending) >= self.CHUNK:
+            chunk, self.pending = self.pending[:self.CHUNK], self.pending[self.CHUNK:]
+            self.raw = np.concatenate((self.raw, chunk))[-(self.CHUNK + self.CONTEXT):]
+            self.mels = np.vstack((self.mels, self._melspec(self.raw)))[-970:]
+            self.feats = np.vstack((self.feats, self._embed(self.mels[-76:])))[-120:]
+            score = float(self.net.run(None, {self.inp: self.feats[-self.n:][None]})[0].reshape(-1)[0])
+            if self.warm:  # its first few scores come from the noise history: ignored, as openWakeWord does
+                self.warm, score = self.warm - 1, 0.0
+            best = max(best, score)
+        return best
+
+
 SMART_TURN_URL = "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx"
 SMART_TURN_FILE = DATA / "smart-turn-v3.2-cpu.onnx"
 
@@ -780,17 +887,79 @@ def list_input_devices():
 # nothing else as "zane", so that is the wake grammar. Say it differently? Set "wake": ["your", "spellings"] in the config
 WAKE_WORDS = ["zane", "zain", "zayn", "zen", "hey zane", "hey zain", "hey zayn", "hey zen",
               "ok zane", "ok zen", "okay zane", "okay zen"]
-GREETINGS = ["Good {part}. Noor online, running on electricity and mild sarcasm. Say Zehen, and I'll handle the rest.",
-             "Good {part}. Systems nominal, ego slightly inflated. Say Zehen whenever you need me.",
-             "Good {part}. I'm Noor. I do the clicking, you take the credit. Just say Zehen.",
-             "Good {part}. Noor reporting for duty. No coffee break required. Say Zehen.",
-             "Online and unreasonably cheerful. I'm Noor. Say Zehen, and I'll make your computer behave.",
-             "Good {part}. Noor here. Fully charged, vaguely overqualified. Say Zehen."]
+# her name, written so the voice says it right (in Hindi script); the English spelling stays out of the source
+HER_NAME = "नूर"
+GREETINGS = ["Good {part}. " + HER_NAME + " online, running on electricity and mild sarcasm. Say Zehen, and I'll handle the rest.",
+             "Good {part}. Systems nominal, ego slightly inflated. I'm " + HER_NAME + ". Say Zehen whenever you need me.",
+             "Good {part}. I'm " + HER_NAME + ". I do the clicking, you take the credit. Just say Zehen.",
+             "Good {part}. " + HER_NAME + " reporting for duty. No coffee break required. Say Zehen.",
+             "Online and unreasonably cheerful. I'm " + HER_NAME + ". Say Zehen, and I'll make your computer behave.",
+             "Good {part}. " + HER_NAME + " here. Fully charged, vaguely overqualified. Say Zehen."]
+# She has one more name, for the people who know it. It is matched by its sound and said from its Hindi spelling.
+SECRET_NAME = re.compile(r"\bn(?:oo|ou|u)r\b")
+SECRET_REPLIES = ["Yes? नूर here. What can I do for you?",
+                  "That's me, नूर. What do you need?",
+                  "नूर, at your service. Go ahead."]
 WAKE_SPELLINGS = ["zehen", "zen", "zane", "zayn", "zain", "zahen", "zahan", "sehen", "sehan",
                   "zayan", "sen", "zayed", "zhen", "zeen", "jehan", "jayen", "zehn"]
+DEFAULT_WAKE = "Hey Zehen"
+WAKE_GREET = {"hey", "hi", "ok", "okay"}
+WAKE_CORE = []  # your own wake phrase from Settings without its greeting ("Hey Jarvis" -> ["jarvis"]); [] = "Zehen"
+
+
+def wake_phrase(cfg):
+    """What you say to wake her, written the way you typed it: your own phrase from Settings, else "Hey Zehen"."""
+    return " ".join(str(cfg.get("wake_phrase") or "").split()) or DEFAULT_WAKE
+
+
+def wake_core(phrase):
+    """The words that make a wake phrase yours: "Hey Jarvis" -> ["jarvis"]. The greeting in front is optional to say."""
+    toks = re.findall(r"[a-z']+", (phrase or "").lower())
+    while len(toks) > 1 and toks[0] in WAKE_GREET:
+        toks.pop(0)
+    return toks
+
+
+def check_wake_phrase(phrase):
+    """None when it can work as a wake phrase, else what to change, in words for the Settings box."""
+    p = " ".join((phrase or "").split())
+    if not re.fullmatch(r"[A-Za-z' ]{3,40}", p):
+        return "Use English letters only, for example: Hey Jarvis."
+    if not 1 <= len(p.split()) <= 4:
+        return "Keep it to one to four words."
+    core = wake_core(p)
+    if len("".join(core)) < 4 or core[0] in WAKE_GREET or core[0] in DANGLING_WORDS:
+        return "Pick something longer and rarer, like Hey Nova or Okay Jarvis: everyday words would wake her by accident."
+    return None
+
+
+def set_wake(phrase):
+    """Every wake check (yours, Vosk's, and the clean-up of what Whisper heard) follows this phrase from now on."""
+    core = wake_core(phrase)
+    WAKE_CORE[:] = [] if core == ["zehen"] else core
+
+
+def wake_vosk_words(cfg):
+    """Vosk's wake grammar. "Zehen" isn't an English word, so it is the sounds Vosk hears for it; a phrase of real
+    English words is itself (a made-up word Vosk doesn't know is left to your three recorded samples)."""
+    core = wake_core(wake_phrase(cfg))
+    if core == ["zehen"]:
+        return cfg.get("wake", WAKE_WORDS)
+    c = " ".join(core)
+    return [c] + [f"{g} {c}" for g in ("hey", "ok", "okay")]
+
+
+def say_wake(text, cfg):
+    """Her lines say "Zehen"; with your own phrase they say yours."""
+    return text.replace("Zehen", wake_phrase(cfg))
+
+
 WAKE_STABLE = 2  # Silero VAD gates non-speech, so 2 frames (~0.2 s) is crisp without dropping short wakes
-WAKE_LIKE = {"hey", "ok", "okay", "zain", "zayn", "zane", "zen", "the", "then", "this", "he", "hes", "him",
-             "head", "hen", "sane", "said", "saint", "zayed", "a", "is", "seen", "jane", "shane"}
+WAKE_LIKE = {"hey", "ok", "okay", "zain", "zayn", "zane", "zen", "the", "then", "this", "he", "him",
+             "head", "hen", "sane", "said", "saint", "zayed", "a", "is", "seen", "jane", "shane", "sehen"}
+# Also how free hearing writes the start of "Hey Zehen" ("he's that", "they had", "se han"), but just as much "He's
+# going home": a wake through one of these counts only if Whisper then hears the wake word too (tested on 3 voices)
+WAKE_MAYBE = {"hes", "they", "se", "san", "han"}
 DANGLING_WORDS = {"open", "close", "play", "search", "for", "type", "click", "on", "to", "in", "at", "from",
                   "with", "and", "or", "the", "a", "my", "go", "switch", "find", "set", "start", "show",
                   "read", "tell", "me", "about", "what", "how", "who", "when", "where", "why", "can", "you"}
@@ -822,7 +991,8 @@ PROVIDER_INFO = {
     "Custom": ("", "Any OpenAI-compatible service: enter its address and model below."),
     "Auto-detect": ("", "ZEHEN tells the service from the key. Pick one above to see where to get a free key.")}
 KEY_PAGE = PROVIDER_INFO["Groq"][0]
-ASK_SYSTEM = """You are NOOR, the voice assistant that runs this Windows PC for its owner, and you also just talk with them.
+ASK_SYSTEM = """You are नूर, the voice assistant inside ZEHEN that runs this Windows PC for its owner, and you also just talk with them.
+Your name is नूर: when you say it, always write it exactly as नूर (the voice reads it right). The app is called ZEHEN.
 Speak the way a warm, quick, dry-witted person does: natural sentences, contractions, no lists, no markdown, no emoji.
 Do the job first, then (only sometimes, and only if it is natural) add a short light remark. Never use "sir" or "madam".
 Always reply in English, even when a word in the request looks like another language.
@@ -853,6 +1023,14 @@ ACTION is an object with exactly one key:
 {"scroll": "down 6"|"up 6"|"top"|"bottom"}  {"zoom": "in"|"out"}
 {"mouse": "click"|"double"|"right"} clicks wherever the pointer is now (the user points with their hand).
 {"move": "<words on screen>"} moves the mouse there without clicking.
+{"draw": "<drawing script>"} draws a picture or diagram: in the Excalidraw tab if one is in front, else in Paint (it
+opens Paint itself). The script is one shape per line, numbers on a 0-1000 canvas (x right, y down):
+circle cx cy r | ellipse cx cy rx ry | line x1 y1 x2 y2 | arrow x1 y1 x2 y2 | rect x y w h | poly x1 y1 x2 y2 ...
+(open path) | polygon x1 y1 x2 y2 ... (closed) | text x y words (centred). Draw it like a picture-book illustration:
+15 to 40 shapes with real details (a house: walls, roof, door and knob, windows with panes, chimney, path), using the
+whole canvas, but a simple shape that was asked for ("a perfect circle") is just that shape. "Paint" or "painting":
+just draw (it opens Paint itself, no open_app or click needed). Only for Excalidraw, a whiteboard, a diagram or "draw
+what we talk about": open_url https://excalidraw.com, wait 3, then draw.
 {"click_text": "<words you can see on screen>"} clicks those words wherever they are, even in pictures or apps with no
 accessible names.  {"read_screen": ""} returns the visible text of the window in front.
 You may be given the user's screen: the front window, any selected text, the visible text, and sometimes a picture.
@@ -897,7 +1075,7 @@ ACTIONS = {"open_app", "focus_window", "open_url", "search_web", "type", "press"
            "powershell", "wait", "ui_list", "ui_map", "click", "click_id", "fill_id", "fill_form", "extract",
            "workflow", "scroll", "mouse", "zoom", "open_folder", "tab", "switch", "play",
            "focus_input", "dictate", "system_info", "clipboard", "empty_recycle_bin", "timer", "network", "open_download",
-           "click_text", "read_screen", "move"}
+           "click_text", "read_screen", "move", "draw", "look"}
 FOLDERS = {"desktop": "shell:Desktop", "downloads": "shell:Downloads", "documents": "shell:Personal",
            "pictures": "shell:My Pictures", "music": "shell:My Music", "videos": "shell:My Video"}
 WORKFLOWS_FILE = DATA / "workflows.json"
@@ -980,38 +1158,85 @@ WHISPER_URL = "https://huggingface.co/Systran/faster-whisper-%s/resolve/main/"
 WHISPER_FILES = ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt")
 
 
+def _whisper_class(note):
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        if getattr(sys, "frozen", False):
+            raise RuntimeError("Speech recognition needs the Python install, not the .exe")
+        note("Installing speech recognition…")
+        if subprocess.run([sys.executable, "-m", "pip", "install", "faster-whisper"], capture_output=True,
+                          creationflags=0x08000000).returncode:
+            raise RuntimeError("Couldn't install speech recognition")
+        from faster_whisper import WhisperModel
+    return WhisperModel
+
+
+def fetch_whisper(name, note=lambda s, frac=None: None, label="hearing"):
+    """A Whisper model's four files into ~/.zehen/whisper-<name>, each one whole or not at all. Returns its folder."""
+    folder = DATA / ("whisper-" + name)
+    folder.mkdir(parents=True, exist_ok=True)
+    for f in WHISPER_FILES:
+        if not (folder / f).exists():
+            fetch(WHISPER_URL % name + f, folder / f, progress=lambda d, n: note(
+                f"Downloading {label} {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None))
+    return folder
+
+
 def stt_engine(cfg, note=lambda s, frac=None: None):
-    """Whisper through faster-whisper, int8 on the CPU: about 0.4 s for a spoken command, 145 MB, downloaded once.
+    """Whisper through faster-whisper, int8 on the CPU: about 0.5 s for a spoken command, 145 MB, downloaded once.
     It copes with accents, spells names properly and is told your app and window names, so "Jupyter" stays Jupyter."""
     global _stt, _stt_used
     with _stt_lock:
         _stt_used = time.monotonic()
         if _stt is None:
-            name = cfg.get("stt_model", "base.en")  # tiny.en is quicker, small.en is sharper (480 MB)
-            try:
-                from faster_whisper import WhisperModel
-            except ImportError:
-                if getattr(sys, "frozen", False):
-                    raise RuntimeError("Speech recognition needs the Python install, not the .exe")
-                note("Installing speech recognition…")
-                if subprocess.run([sys.executable, "-m", "pip", "install", "faster-whisper"], capture_output=True,
-                                  creationflags=0x08000000).returncode:
-                    raise RuntimeError("Couldn't install speech recognition")
-                from faster_whisper import WhisperModel
-            folder = DATA / ("whisper-" + name)
-            folder.mkdir(parents=True, exist_ok=True)
-            for f in WHISPER_FILES:
-                if not (folder / f).exists():
-                    fetch(WHISPER_URL % name + f, folder / f, progress=lambda d, n: note(
-                        f"Downloading hearing {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None))
+            WhisperModel = _whisper_class(note)
+            folder = fetch_whisper(cfg.get("stt_model", "base.en"), note)  # tiny.en is quicker, small is multilingual
             _stt = WhisperModel(str(folder), device="cpu", compute_type="int8", cpu_threads=min(4, os.cpu_count() or 2))
         return _stt
+
+
+# Hindi and Hinglish: the quick English ear (base.en) hears them as nonsense, and says so through its own confidence.
+# Measured on this pipeline: English, even with an Indian accent, scores above -0.31; Hindi scores below -0.48. Only
+# then does the multilingual "small" model (480 MB, ~1.5 s on a laptop CPU) hear it again, so English stays at 0.5 s.
+STT_HINDI = "small"
+HINDI_DOUBT = -0.42  # below it, not sure it was English: the multilingual model decides and hears it again
+_stt_hi, _stt_hi_used, _stt_hi_lock, _stt_hi_fetching = None, 0.0, threading.Lock(), False
+
+
+def hindi_ready():
+    return all((DATA / ("whisper-" + STT_HINDI) / f).exists() for f in WHISPER_FILES)
+
+
+def fetch_hindi_ear(note=lambda s, frac=None: None):
+    """Download the Hindi ear once, in the background, after the app has started (never in the installer)."""
+    global _stt_hi_fetching
+    if hindi_ready() or _stt_hi_fetching:
+        return
+    _stt_hi_fetching = True
+    try:
+        fetch_whisper(STT_HINDI, note, "Hindi hearing")
+        note("")
+    except Exception:
+        pass  # offline or no space: English hearing still works, she tries again next start
+    finally:
+        _stt_hi_fetching = False
+
+
+def stt_hindi(note=lambda s, frac=None: None):
+    global _stt_hi, _stt_hi_used
+    with _stt_hi_lock:
+        _stt_hi_used = time.monotonic()
+        if _stt_hi is None:
+            _stt_hi = _whisper_class(note)(str(DATA / ("whisper-" + STT_HINDI)), device="cpu", compute_type="int8",
+                                           cpu_threads=min(4, os.cpu_count() or 2))
+        return _stt_hi
 
 
 def sane_transcript(text, hints=(), other=""):
     """False for what Whisper writes when there is nothing to hear: its hints read back, one phrase on repeat, or a
     long sentence where the other ear heard a word or two."""
-    words = re.findall(r"[a-z0-9']+", text.lower())
+    words = re.findall(r"[a-z0-9'\u0900-\u097f]+", text.lower())  # Devanagari counts as words too
     if not words:
         return False
     if len(words) >= 6 and len(set(words)) / len(words) < 0.5:
@@ -1019,6 +1244,9 @@ def sane_transcript(text, hints=(), other=""):
     hint_words = {w for h in hints for w in re.findall(r"[a-z0-9']+", h.lower())}
     if len(words) >= 3 and sum(w in hint_words for w in words) / len(words) > 0.6:
         return False
+    heard_other = set(re.findall(r"[a-z0-9']+", (other or "").lower()))
+    if other and all(w in hint_words for w in words) and not heard_other & set(words):
+        return False  # only app names from its hints ("PowerShell Prompt") while the other ear heard "the house"
     return not (other and len(other.split()) <= 2 and len(words) > 6)
 
 
@@ -1084,27 +1312,38 @@ def normalize_pcm(pcm, target_peak=0.85, max_gain=8.0):
 
 
 class SileroStreamVAD:
-    """Streaming frame-by-frame Silero VAD v6 (512 samples / 32 ms at 16 kHz) using faster-whisper's bundled ONNX."""
+    """Streaming frame-by-frame Silero VAD (512 samples / 32 ms at 16 kHz): v6.3 from ~/.zehen when it is there,
+    else v6 as bundled with faster-whisper, else a plain loudness gate."""
 
     def __init__(self):
-        self._model = None
+        self._model, self._v63 = None, None
         try:
-            from faster_whisper.vad import get_vad_model
-            self._model = get_vad_model()
+            if SILERO_FILE.exists():
+                import onnxruntime as ort
+                so = ort.SessionOptions()
+                so.inter_op_num_threads = so.intra_op_num_threads = 1
+                self._v63 = ort.InferenceSession(str(SILERO_FILE), so, providers=["CPUExecutionProvider"])
         except Exception:
-            self._model = None
+            self._v63 = None
+        if self._v63 is None:
+            try:
+                from faster_whisper.vad import get_vad_model
+                self._model = get_vad_model()
+            except Exception:
+                self._model = None
         self.reset()
 
     def reset(self):
         self.h = np.zeros((1, 1, 128), dtype=np.float32)
         self.c = np.zeros((1, 1, 128), dtype=np.float32)
+        self.state = np.zeros((2, 1, 128), dtype=np.float32)
         self.ctx = np.zeros(64, dtype=np.float32)
 
     def prob(self, frame_f32):
         x = np.asarray(frame_f32, dtype=np.float32).reshape(-1)
         if not len(x):
             return 0.0
-        if self._model is None:
+        if self._model is None and self._v63 is None:
             rms = float(np.sqrt(np.mean(x * x)))
             return min(1.0, max(0.0, (rms - 0.012) / 0.06))
         if len(x) != 512:
@@ -1116,6 +1355,10 @@ class SileroStreamVAD:
                 best = max(best, self.prob(chunk))
             return best
         inp = np.concatenate((self.ctx, x))[None, :]
+        if self._v63 is not None:
+            out, self.state = self._v63.run(None, {"input": inp, "state": self.state, "sr": np.array(16000, np.int64)})
+            self.ctx = x[-64:].copy()
+            return float(out.flat[0])
         out, self.h, self.c = self._model.session.run(None, {"input": inp, "h": self.h, "c": self.c})
         self.ctx = x[-64:].copy()
         return float(out.flat[0])
@@ -1202,6 +1445,10 @@ def strip_wake_prefix(text):
     s = (text or "").strip()
     if not s:
         return "", False
+    if WAKE_CORE:
+        return _strip_custom_wake(s)
+    if m_dev := WAKE_DEVANAGARI.match(unicodedata.normalize("NFC", s)):  # the Hindi ear writes "हे ज़ेहन, ..."
+        return unicodedata.normalize("NFC", s)[m_dev.end():].strip(), True
     matched = False
     # Fused forms like "Zehenclick" or "Hey Zehenopen"
     m_fused = re.match(r"^(?:(?:hey|ok|okay)[\s,]+)?(?:zehen|zehn|zahen|zahan|sehen|sehan)([a-z]{2,}.*)$", s, flags=re.I)
@@ -1213,7 +1460,7 @@ def strip_wake_prefix(text):
     if m_hom:
         return (m_hom.group(1) or "").strip(), True
     # Optional greeting or conjunction word before wake word (e.g. "Hey Zehen", "and Zehen.")
-    greetings = {"hey", "hi", "ok", "okay", "and", "so", "uh", "um", "oh", "well"}
+    greetings = {"hey", "hi", "he", "ok", "okay", "and", "so", "uh", "um", "oh", "well"}  # Whisper: "He Zehen, ..."
     exact_wake = set(WAKE_SPELLINGS)
     fuzzy_wake = [w for w in WAKE_SPELLINGS if len(w) >= 4]
     def is_wake_tok(tok):
@@ -1246,6 +1493,28 @@ def strip_wake_prefix(text):
             continue
         break
     return s.strip(), matched
+
+
+WAKE_DEVANAGARI = re.compile(unicodedata.normalize("NFC", r"(?:(?:हे|है|हेय|ओके)[\s,]*)?(?:ज़ेहेन|ज़ेहन|जेहेन|जेहन|ज़हन|जहन|ज़ेन|जेन|ज़ैन|जैन|सेहन|ज़ेहेंन)[\s,।.!-]*"))
+
+
+def _strip_custom_wake(s):
+    """Your own wake phrase off the front of what was heard: "Hey, Jarvis. Open Notepad" -> ("Open Notepad", True).
+    Whisper spells a name its own way ("Jarvis" / "Jervis", "Nova," / "No va"), so it is matched by sound-alike letters."""
+    toks = s.split()
+    norm = [re.sub(r"[^a-z0-9']", "", t.lower()) for t in toks]
+    target, n0 = "".join(WAKE_CORE), len(WAKE_CORE)
+    best = (0.0, 0, 0)
+    for i in [0] + ([1] if norm and norm[0] in WAKE_GREET | {"and", "so", "uh", "um", "oh", "well"} else []):
+        for n in {n0, n0 + 1, max(1, n0 - 1)}:
+            cand = "".join(norm[i:i + n])
+            if cand:
+                r = difflib.SequenceMatcher(None, cand, target).ratio()
+                if (r, -n) > (best[0], -best[2]):
+                    best = (r, i, n)
+    if best[0] >= 0.75:
+        return " ".join(toks[best[1] + best[2]:]).lstrip(" ,.:;!?-").strip(), True
+    return s, False
 
 
 def is_hallucination(text, speech_s=1.0):
@@ -1304,17 +1573,30 @@ def split_sentences(text):
 
 
 def hear_local(cfg, pcm, hints=()):
-    """What was said, from 16 kHz int16 audio. Segments Whisper itself doubts are dropped."""
+    """What was said, from 16 kHz int16 audio. Segments Whisper itself doubts are dropped. With "language": "auto"
+    (the default) English is heard by the quick English model, and Hindi or Hinglish it can't make sense of is heard
+    again by the multilingual one, in Devanagari; "en" never does that, "hi" always uses the multilingual model."""
     pcm = normalize_pcm(pcm)
     x = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768
     if len(x) < 3200:
         return ""
-    prompt = ("Zehen, Claude, Antigravity, voice commands for a PC assistant. "
-              + ", ".join(h for h in list(hints)[:14] if h)[:240])
-    segs, _ = stt_engine(cfg).transcribe(
-        x, language=cfg.get("language", "en"), beam_size=2, temperature=0, without_timestamps=True,
-        vad_filter=False, initial_prompt=prompt, condition_on_previous_text=False)
-    return " ".join(g.text.strip() for g in segs if g.no_speech_prob < 0.65 and g.avg_logprob > -1.35).strip()
+    names = ", ".join(h for h in list(hints)[:14] if h)[:240]
+    prompt = "Zehen, Claude, Antigravity, voice commands for a PC assistant. " + names
+    lang = cfg.get("language", "auto")
+    opts = dict(beam_size=2, temperature=0, without_timestamps=True, vad_filter=False, condition_on_previous_text=False)
+    join = lambda segs: " ".join(g.text.strip() for g in segs if g.no_speech_prob < 0.65 and g.avg_logprob > -1.35).strip()
+    if lang == "hi" and hindi_ready():
+        return join(stt_hindi().transcribe(x, language="hi", initial_prompt="ज़ेहेन, यूट्यूब खोलो। " + names, **opts)[0])
+    segs = list(stt_engine(cfg).transcribe(x, language="en", initial_prompt=prompt, **opts)[0])
+    worst = min((g.avg_logprob for g in segs), default=0.0)
+    if lang != "auto" or worst >= HINDI_DOUBT or not hindi_ready():
+        return join(segs)
+    hm = stt_hindi()  # the multilingual model decides English or Hindi first: unclear English stays English
+    d = dict(hm.detect_language(audio=x)[2])
+    pick = "hi" if d.get("hi", 0) + d.get("ur", 0) > d.get("en", 0) else "en"
+    again = join(hm.transcribe(x, language=pick, initial_prompt=prompt if pick == "en" else "ज़ेहेन, यूट्यूब खोलो। " + names,
+                               **opts)[0])
+    return again or join(segs)
 
 
 _tts_used = _stt_used = 0.0
@@ -1328,9 +1610,9 @@ def trim_memory():
 
 
 def memory_keeper():
-    """Runs for the life of the app: Noor's voice and ear (about 300 MB between them) are dropped after two idle minutes
+    """Runs for the life of the app: her voice and ear (about 300 MB between them) are dropped after two idle minutes
     and reload in 1 to 2 s, which is hidden behind you speaking; after a quiet minute the working set is trimmed."""
-    global _tts, _stt
+    global _tts, _stt, _stt_hi
     while True:
         time.sleep(20)
         now = time.monotonic()
@@ -1344,7 +1626,12 @@ def memory_keeper():
                 _stt = None
             finally:
                 _stt_lock.release()
-        if now - max(_tts_used, _stt_used, _local_used) > 60:
+        if _stt_hi is not None and now - _stt_hi_used > 900 and _stt_hi_lock.acquire(blocking=False):
+            try:
+                _stt_hi = None
+            finally:
+                _stt_hi_lock.release()
+        if now - max(_tts_used, _stt_used, _stt_hi_used, _local_used) > 60:
             trim_memory()
 
 
@@ -1361,12 +1648,12 @@ def tts_engine():
         return _tts
 
 
-NAMES = {"noor": "नूर", "zehen": "ज़ेहेन"}  # an English voice reads "Noor" as "nor": say them from Hindi spelling instead
+NAMES = {"zehen": "ज़ेहेन"}  # an English voice reads "Zehen" as "zee-hen": say it from its Hindi spelling instead
 
 
 def tts_phonemes(tts, text):
     """Phonemes for the voice: Devanagari runs (and our names, swapped to Devanagari) are read as Hindi, the rest
-    as English, so "I'm Noor" comes out "nuur", not "nor"."""
+    as English, so a Hindi name comes out the way it is said at home, not spelled out in English sounds."""
     for en, hi in NAMES.items():
         text = re.sub(rf"\b{en}\b", hi, text, flags=re.I)
     return " ".join(tts.tokenizer.phonemize(p, "hi" if "\u0900" <= p.strip()[0] <= "\u097f" else "en-us")
@@ -1432,11 +1719,34 @@ def verify_key(key, provider="Auto-detect", base_url="", model=""):
     return out
 
 
+_ACT_RX = re.compile(r"(?i)(" + "|".join(a.replace("_", r"[_ ]?") for a in sorted(ACTIONS, key=len, reverse=True))
+                     + r")\b[\s:=,`*-]*(.*)$")
+
+
+def parse_plan_lines(text):
+    """The plan as lines, the way Claude and Antigravity write it in brain mode (it survives being read by OCR):
+    SAY: <a short line>  /  DO: <action> <value>  (one per line)  /  DONE: yes|no. OCR slips are forgiven:
+    "D0:" for "DO:", "open app" for "open_app", stray quotes and backticks."""
+    say = " ".join(m.strip() for m in re.findall(r"(?mi)^\W*SAY\s*[:\-]\s*(.+)$", text))
+    acts = []
+    for line in re.findall(r"(?mi)^\W*D[O0]\s*[:\-]\s*(.+)$", text):
+        if m := _ACT_RX.match(line.strip().strip("`*")):
+            acts.append({m[1].lower().replace(" ", "_") if m[1].lower().replace(" ", "_") in ACTIONS else
+                         next(a for a in ACTIONS if a.replace("_", "") == m[1].lower().replace(" ", "").replace("_", "")):
+                         m[2].strip().strip("`'\"").strip()})
+    done = not re.search(r"(?mi)^\W*DONE\s*[:\-]\s*(?:no|false|not yet|n)\b", text)
+    return say.strip("`'\" ")[:200], acts[:5], done
+
+
 def parse_plan(text):
     """Model reply -> (say, actions, done). Only known actions with plain string values survive. Small models
     wrap JSON in <think> tags or write {"open_app", "x"} for {"open_app": "x"}: both are repaired, and raw model
     text is never shown or spoken."""
     text = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.S).strip()
+    if re.search(r"(?i)\b(?:SAY|D[O0])\s*:", text) and "{" not in text[:20]:  # Antigravity's reply arrives as one line
+        text = re.sub(r"\s+(?=(?:SAY|D[O0]|DONE)\s*:)", "\n", text)
+    if re.search(r"(?mi)^\W*(?:SAY|D[O0]|DONE)\s*[:\-]", text):
+        return parse_plan_lines(text)
     if "{" not in text:
         return text[:200], [], True  # it just talked: that is the answer
     try:
@@ -2668,10 +2978,51 @@ PC_JOB = re.compile(
     r"\b(?:tabs?|windows?|videos?|songs?|youtube|browser|volume)\b")  # "I'm closing the tab"; not "what video do you see"
 # "how are you" / "hi, how are you?": ZEHEN answers at once herself; an app would take ten seconds to say hello
 SMALL_TALK = re.compile(
-    r"(?:(?:hi|hello|hey|yo|good (?:morning|afternoon|evening))(?:\s+(?:there|zehen|noor|buddy))?\s+)?"
+    r"(?:(?:hi|hello|hey|yo|good (?:morning|afternoon|evening))(?:\s+(?:there|zehen|buddy))?\s+)?"
     r"(?:hi|hello|hey|yo|how are you|how are you doing|how's it going|how are things|what's up|who are you|"
     r"what's your name|good (?:morning|afternoon|evening|night)|thank you|thanks|i love you|you're (?:great|awesome|the best))"
-    r"(?:\s+(?:today|there|doing|buddy|man|zehen|noor|so much|a lot))*")
+    r"(?:\s+(?:today|there|doing|buddy|man|zehen|so much|a lot))*")
+# Speak back: when she says her reply out loud. Smart (the default) answers questions and talks when something needs
+# you; a task that simply worked is done in silence, with a tick in the pill.
+SPEAK_MODES = (("off", "Off"), ("smart", "Smart"), ("always", "Always"))
+ASKS = re.compile(
+    r"\?\s*$|^(?:(?:hey|hi|ok|okay|so|and|please|zehen)[\s,]+)*(?:what|what's|whats|who|who's|whose|when|where|"
+    r"where's|why|how|how's|which|is|are|am|was|were|do|does|did|can|could|will|would|should|shall|may|have|has|"
+    r"tell me|explain|describe|define|read|summari[sz]e|translate|compare|calculate)\b"
+    r"|\b(?:kya|kaun|kab|kahan|kyun|kyon|kaise|kitna|kitne|kitni|batao|bataiye|bata do)\b"
+    r"|(?:^|\s)(?:क्या|कौन|कब|कहाँ|कहां|क्यों|कैसे|कितना|कितने|कितनी|बताओ|बताइए|बताइये)(?:\s|$|[?।])")
+DESI_TASK = re.compile(  # Hindi / Hinglish commands: "YouTube kholo", "gaana chalao", "ये बंद करो"
+    r"\b(?:kholo|khol do|band karo|band kar do|chalao|chala do|bajao|baja do|likho|likh do|bhejo|bhej do|hatao|"
+    r"hata do|roko|rok do|dhundo|dhoondo|search karo|kar do|karo)\b"
+    r"|(?:खोलो|खोल दो|बंद करो|बंद कर दो|चलाओ|चला दो|बजाओ|बजा दो|लिखो|लिख दो|भेजो|भेज दो|हटाओ|रोको|रोक दो|ढूंढो|कर दो|करो)")
+TROUBLE = re.compile(r"\b(?:couldn't|could not|can't|cannot|didn't|not found|isn't|wasn't|failed|error|sorry|no such|"
+                     r"unable|out of|don't have|nothing|lost track|not sure|confirm|cancel)\b", re.I)
+
+
+def speak_back(mode, request, reply):
+    """Say this reply out loud? Always: yes. Off: only a question that blocks a risky action. Smart: answers to your
+    questions and chat, her own questions back to you, and anything that went wrong; a PC task that just worked is
+    silent ("open Spotify" opens it, no "Opened Spotify" read out), even asked politely ("can you open Notepad")."""
+    reply = (reply or "").strip()
+    if not reply:
+        return False
+    if mode == "always":
+        return True
+    if "confirm" in reply.lower():  # a delete or shutdown waits on your "confirm": never silently
+        return True
+    if mode == "off":
+        return False
+    if re.match(r"ready to type", reply, re.I):  # dictation has started: you need to hear when to speak
+        return True
+    req = (request or "").lower().strip()
+    latin = " ".join(re.sub(r"[^a-z0-9'?\s]", " ", req).split())
+    task = bool(PC_JOB.search(latin) or DESI_TASK.search(req)) and not re.match(
+        r"(?:(?:please|now|ok|okay|just)\s+)*(?:read|tell|explain|summari[sz]e|translate)\b", latin)
+    polite = task and re.match(r"(?:(?:hey|ok|okay|so|please)\s+)*(?:can|could|would|will) (?:you|u)\b", latin)
+    asked = bool(ASKS.search(req)) and not polite
+    return asked or not task or reply.endswith("?") or bool(TROUBLE.search(reply))
+
+
 # "use Antigravity", "now let's use anti-gravity, right?", "switch to Claude", "back to hybrid": who does the work now
 AI_SWITCH = re.compile(
     r"(?:(?:ok|okay|so|now|hey|please|alright|then)\s+)*(?:let's\s+|let us\s+|lets\s+|i want to\s+|we'll\s+|can we\s+)?"
@@ -2787,8 +3138,8 @@ def ai_route(text, mode="hybrid", have=("claude", "antigravity")):
         if explicit in have:
             return explicit, text, True
     if mode in ("claude", "antigravity"):
-        kind = (None if PC_JOB.search(t) or SMALL_TALK.fullmatch(t) or SELF_Q.search(t) or len(set(t.split())) < 3
-                else mode)
+        kind = (None if PC_JOB.search(t) or SMALL_TALK.fullmatch(t) or SELF_Q.search(t) or DRAW_JOB.search(t)
+                or len(set(t.split())) < 3 else mode)  # a drawing is drawn by ZEHEN at once, unless you name the app
     else:
         kind = "antigravity" if CODE_JOB.search(t) else "claude" if THINK_JOB.search(t) else None
     if not kind:
@@ -2888,6 +3239,197 @@ def ag_send_box(h, new_chat=False, chat_title=None):
     elif chat_title and ag_select_chat(h, chat_title, items):
         items = _ag_controls(h)
     return next((c for k, n, c in items if k in ("ComboBoxControl", "EditControl") and "message" in n.lower()), None)
+
+
+# Drawing: one shape per line on a 0-1000 canvas, so any brain can write it (ZEHEN's own, Claude or Antigravity) and
+# it survives being read back by OCR. ZEHEN draws it in Paint with real strokes, or pastes it into Excalidraw at once.
+# Brain mode: Claude or Antigravity plans a task on your PC and ZEHEN does it, sending a screenshot after every round
+# so the app sees what happened and decides what is next, until it is done (the same loop as ZEHEN's own planner).
+# Token diet (audited: a 5-round task fell from ~32k to ~4k input tokens): no screenshot unless the app asks with
+# "look" or a step failed, pictures at 1024 px (~790 tokens, not 1,844), only the installed apps that match the task,
+# a short brief, up to 5 actions per reply, at most 5 rounds, and a repeated plan ends the task.
+BRAIN_BRIEF = ("You plan, my PC assistant ZEHEN acts. Reply ONLY:\nSAY: <short line>\nDO: <action> <value> (one per "
+               "line, up to 5: plan every step you can)\nDONE: yes|no\nActions: open_app, focus_window, open_url, "
+               "search_web, type, press <keys>, window max|min|close, click <control name>, click_text <visible words>, "
+               "ui_map, click_id <n>, fill_id <n>: <text>, scroll down|up <n>, wait <s>, tab, switch, play, read_screen, "
+               "look (a screenshot comes next round: only when you must see), draw <a whole drawing: shapes separated by ; on "
+               "a 0-1000 canvas, e.g. circle 500 500 200; rect 100 100 300 200; line 0 0 100 100; text 500 50 Hi. It "
+               "replaces ZEHEN's last drawing in Paint, so to improve a drawing send the full better one>, powershell <cmd>. "
+               "Never sign in, pay or delete without asking in SAY.\n")
+BRAIN_NEXT = "\n(Result above. Next actions, or DONE: yes.)"
+BRAIN_ROUNDS, BRAIN_SHOT = 5, 1024
+BRAIN_STOP = {"open", "close", "play", "start", "launch", "click", "type", "search", "find", "show", "make", "with", "from",
+              "into", "this", "that", "then", "some", "song", "songs", "music", "video", "videos", "please", "file",
+              "files", "folder", "window", "page", "tab", "new", "and", "the", "for", "my", "app", "apps"}
+
+
+def brain_apps(apps, text, n=12):
+    """The installed apps whose names share a real word with the task ("Spotify", not "and" or "play")."""
+    words = {w for w in re.findall(r"[a-z0-9]{3,}", fold(text)) if w not in BRAIN_STOP}
+    return [name for name, _ in apps if words & set(re.findall(r"[a-z0-9]{3,}", fold(name)))][:n]
+BRAIN_APPS = ("claude", "antigravity")
+WAIT_LINES = ("Working it out…", "Still on it…", "Checking the details…", "Putting it together…")
+MODEL_MODES = (("auto", "Auto"), ("fast", "Low"), ("best", "High"))  # which of the app's models: by job / quickest / strongest
+BRAIN_MODES = (("off", "Off"), ("asked", "Asked"), ("always", "Always"))  # who plans PC tasks: never / "ask Claude to..." / all
+
+
+DRAW_HELP = ("one shape per line, numbers on a 0-1000 canvas (x right, y down): circle cx cy r | ellipse cx cy rx ry | "
+             "line x1 y1 x2 y2 | arrow x1 y1 x2 y2 | rect x y w h | poly x1 y1 x2 y2 x3 y3 ... (open path) | "
+             "polygon x1 y1 x2 y2 x3 y3 ... (closed) | text x y words (centred on x y)")
+DRAW_BRIEF = ("\n\n(ZEHEN, my assistant, will draw your answer for me. Reply with ONLY a drawing script, no other words: "
+              + DRAW_HELP + ". Separate shapes with ; or new lines. Draw it like a picture-book illustration: 15 to 40 "
+              "shapes with real details (a house: walls, roof, door and knob, windows with panes, chimney, path), using "
+              "the whole canvas.)")
+DRAW_SYSTEM = ("You are an illustrator for a drawing robot. Reply with ONLY a drawing script, nothing else: " + DRAW_HELP
+               + ". Draw like a picture-book illustration with 20 to 40 shapes and real details, using the whole canvas. "
+               "Example, a house:\nline 40 880 960 880\nrect 250 470 500 410\npolygon 200 480 500 220 800 480\n"
+               "rect 620 270 60 130\ncircle 660 230 18\ncircle 690 190 24\ncircle 730 150 30\nrect 450 680 100 200\n"
+               "circle 532 780 8\nrect 300 540 110 100\nline 355 540 355 640\nline 300 590 410 590\nrect 590 540 110 100\n"
+               "line 645 540 645 640\nline 590 590 700 590\npoly 470 880 430 990\npoly 530 880 570 990\ncircle 150 150 60\n"
+               "line 150 60 150 30\nline 240 150 270 150\nline 215 85 240 60\nrect 855 680 30 200\ncircle 870 620 80")
+BASIC_SHAPE = re.compile(r"\b(?:circle|circles|square|squares|rectangle|triangle|line|lines|arrow|star|oval|ellipse|"
+                         r"box|dot|spiral|hexagon|pentagon)\b")
+DRAW_JOB = re.compile(r"\b(?:draw|drawing|sketch|diagram|illustrat\w*|doodle|paint (?:a|an|me))\b|\bdraw(?!er|n\b|s\b)[a-z]{3,}"
+                      r"|\b(?:make|create|put|add)\b.*\b(?:circle|square|triangle|star|clock|house|tree|shape|picture|"
+                      r"smiley|face|flower|car|cat|dog|sun|heart|arrow|box)\b.*\b(?:paint|painting|canvas|excalidraw|whiteboard)\b"
+                      r"|\b(?:in|on) (?:paint|painting|excalidraw|the canvas|the whiteboard)\b.*\b(?:make|create|add)\b"
+                      r"|\b(?:make|create|add|put)\s+(?:a|an|another|one|two|three|some)?\s*(?:perfect\s+|big\s+|small\s+)?"
+                      r"(?:circles?|squares?|triangles?|stars?|rectangles?|ovals?|lines?|arrows?|boxes|box|hearts?)\b")
+_DRAW_NAMES = {"rectangle": "rect", "box": "rect", "square": "rect", "polyline": "poly", "path": "poly", "curve": "poly",
+               "label": "text", "write": "text"}
+_DRAW_NEED = {"circle": 3, "ellipse": 4, "line": 4, "arrow": 4, "rect": 4}
+
+
+def parse_draw(script):
+    """A drawing script -> [(kind, numbers, words)]. Forgiving: shapes split by new lines or ';', commas and
+    brackets ignored, words before the shape name skipped, and O / l read as 0 / 1 in numbers (OCR)."""
+    shapes = []
+    script = re.sub(r"\s+(?=(?:circle|ellipse|line|arrow|rect|rectangle|box|square|poly|polyline|path|curve|polygon|"
+                    r"text|label)\s+-?\d)", "\n", str(script or ""), flags=re.I)  # an app's answer read as one line
+    for raw in re.split(r"[\n;]+|\s\|\s", script):  # " | " between shapes, as Groq writes it
+        m = re.search(r"\b(circle|ellipse|line|arrow|rect|rectangle|box|square|poly|polyline|path|curve|polygon|text|"
+                      r"label|write)\b(.*)", raw, re.I)
+        if not m:
+            continue
+        kind, rest = _DRAW_NAMES.get(m[1].lower(), m[1].lower()), m[2]
+        if kind == "text":
+            mm = re.match(r"[\s,:(\[]*(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)[\s,:)\]]+(.+)", rest)
+            words = mm and mm[3].strip(" \"'`")
+            if words:
+                shapes.append(("text", [float(mm[1]), float(mm[2])], words[:60]))
+            continue
+        nums = [min(1100.0, max(-100.0, float(n))) for n in re.findall(r"-?\d+(?:\.\d+)?",
+                                                                        re.sub(r"[Oo]", "0", re.sub(r"[lI|]", "1", rest)))]
+        if kind in _DRAW_NEED and len(nums) >= _DRAW_NEED[kind]:
+            shapes.append((kind, nums[:_DRAW_NEED[kind]], ""))
+        elif kind in ("poly", "polygon") and len(nums) >= 4:
+            shapes.append((kind, nums[:len(nums) // 2 * 2][:80], ""))
+    return shapes[:200]
+
+
+def fit_drawing(shapes, margin=70):
+    """Scale and centre the whole drawing to fill the canvas (keeping its shape), so "a house" drawn small in a
+    corner comes out big in the middle. Text keeps its size; only where it sits moves."""
+    xs, ys = [], []
+    for kind, n, _ in shapes:
+        if kind in ("circle", "ellipse"):
+            rx, ry = (n[2], n[2]) if kind == "circle" else (n[2], n[3])
+            xs += [n[0] - rx, n[0] + rx]; ys += [n[1] - ry, n[1] + ry]
+        elif kind == "rect":
+            xs += [n[0], n[0] + n[2]]; ys += [n[1], n[1] + n[3]]
+        else:
+            xs += n[0::2]; ys += n[1::2]
+    if not xs:
+        return shapes
+    w, h = max(xs) - min(xs), max(ys) - min(ys)
+    k = (1000 - 2 * margin) / max(w, h, 1.0)
+    ox, oy = 500 - (min(xs) + w / 2) * k, 500 - (min(ys) + h / 2) * k
+    X, Y = (lambda v: v * k + ox), (lambda v: v * k + oy)
+    out = []
+    for kind, n, words in shapes:
+        if kind == "circle":
+            out.append((kind, [X(n[0]), Y(n[1]), n[2] * k], words))
+        elif kind == "ellipse":
+            out.append((kind, [X(n[0]), Y(n[1]), n[2] * k, n[3] * k], words))
+        elif kind == "rect":
+            out.append((kind, [X(n[0]), Y(n[1]), n[2] * k, n[3] * k], words))
+        else:
+            out.append((kind, [X(v) if i % 2 == 0 else Y(v) for i, v in enumerate(n)], words))
+    return out
+
+
+def draw_paths(shapes):
+    """Every shape as stroke(s) of canvas points, plus the texts: ([[(x, y), ...], ...], [(x, y, words)])."""
+    strokes, texts = [], []
+    for kind, n, words in shapes:
+        if kind in ("circle", "ellipse"):
+            rx, ry = (n[2], n[2]) if kind == "circle" else (n[2], n[3])
+            strokes.append([(n[0] + rx * math.cos(a / 36 * math.pi), n[1] + ry * math.sin(a / 36 * math.pi))
+                            for a in range(73)])
+        elif kind == "rect":
+            x, y, w, h = n
+            strokes.append([(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)])
+        elif kind in ("line", "arrow", "poly", "polygon"):
+            pts = list(zip(n[0::2], n[1::2]))
+            strokes.append(pts + [pts[0]] if kind == "polygon" else pts)
+            if kind == "arrow":  # two short strokes for the head
+                (x1, y1), (x2, y2) = pts[0], pts[-1]
+                a, k = math.atan2(y2 - y1, x2 - x1), min(30.0, math.hypot(x2 - x1, y2 - y1) / 3)
+                for d in (2.6, -2.6):
+                    strokes.append([(x2, y2), (x2 + k * math.cos(a + d), y2 + k * math.sin(a + d))])
+        elif kind == "text":
+            texts.append((n[0], n[1], words))
+    return strokes, texts
+
+
+def excalidraw_clip(shapes, scale=0.8):
+    """The shapes as Excalidraw's own clipboard JSON (tested on excalidraw.com: Ctrl+V draws them all at once)."""
+    els, S = [], (lambda v: round(v * scale, 1))
+    for i, (kind, n, words) in enumerate(shapes):
+        base = {"id": f"zehen{i}x{random.randrange(1 << 30)}", "seed": random.randrange(1 << 30),
+                "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "strokeWidth": 2, "roughness": 1}
+        if kind in ("circle", "ellipse"):
+            rx, ry = (n[2], n[2]) if kind == "circle" else (n[2], n[3])
+            els.append({**base, "type": "ellipse", "x": S(n[0] - rx), "y": S(n[1] - ry), "width": S(2 * rx),
+                        "height": S(2 * ry)})
+        elif kind == "rect":
+            x, y, w, h = n
+            els.append({**base, "type": "rectangle", "x": S(min(x, x + w)), "y": S(min(y, y + h)), "width": S(abs(w)),
+                        "height": S(abs(h))})
+        elif kind == "text":
+            fs = 20
+            w, h = round(len(words) * fs * 0.55, 1), fs * 1.25
+            els.append({**base, "type": "text", "x": round(S(n[0]) - w / 2, 1), "y": round(S(n[1]) - h / 2, 1),
+                        "width": w, "height": h, "text": words, "originalText": words, "fontSize": fs, "fontFamily": 5,
+                        "textAlign": "center", "verticalAlign": "middle", "lineHeight": 1.25, "autoResize": True})
+        else:
+            pts = list(zip(n[0::2], n[1::2])) + ([(n[0], n[1])] if kind == "polygon" else [])
+            rel = [[S(x - pts[0][0]), S(y - pts[0][1])] for x, y in pts]
+            xs, ys = [p[0] for p in rel], [p[1] for p in rel]
+            els.append({**base, "type": "arrow" if kind == "arrow" else "line", "x": S(pts[0][0]), "y": S(pts[0][1]),
+                        "width": max(xs) - min(xs), "height": max(ys) - min(ys), "points": rel,
+                        **({"endArrowhead": "arrow", "startArrowhead": None} if kind == "arrow" else {})})
+    return json.dumps({"type": "excalidraw/clipboard", "elements": els, "files": {}})
+
+
+def paint_canvas(rect):
+    """The white drawing area inside Paint's window (screen pixels), found in a screenshot: Paint's canvas is the
+    one large pure-white block; its toolbars and background are tinted."""
+    img, (l, t, _, _) = screen_shot(rect)
+    white = np.asarray(img.convert("RGB")).min(axis=2) >= 251
+    def longest(flags):
+        best, start = (0, 0), None
+        for i, f in enumerate(list(flags) + [False]):
+            if f and start is None:
+                start = i
+            elif not f and start is not None:
+                best, start = max(best, (i - start, start)), None
+        return best[1], best[1] + best[0]
+    y0, y1 = longest(white.mean(axis=1) > 0.3)
+    x0, x1 = longest(white[y0:y1].mean(axis=0) > 0.9) if y1 > y0 else (0, 0)
+    if x1 - x0 < 120 or y1 - y0 < 120:
+        return None
+    return l + x0 + 4, t + y0 + 4, l + x1 - 4, t + y1 - 4
 
 
 AI_BRIEF = ("\n\n(Asked by voice through ZEHEN, my assistant, who says your reply aloud as her own. Answer as her: never "
@@ -3349,7 +3891,7 @@ def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None
     prev = u32.GetForegroundWindow()
     h = (target_h if (target_h and u32.IsWindow(int(target_h)) and process_exe(target_h) == app["exe"])
          else app_any_window(app["exe"]))
-    on_screen = bool(h and u32.IsWindowVisible(h) and not u32.IsIconic(h) and h not in GHOST)
+    on_screen = bool(h and h == u32.GetForegroundWindow() and h not in GHOST)  # you're using it: left as it is
     if job is not None:
         job["was_front"] = on_screen  # yours, open on screen: left where it is when she's done
     do_ghost = hide and not on_screen
@@ -3497,10 +4039,11 @@ def whisper(cfg, pcm):
         w.writeframes(pcm)
     b = uuid.uuid4().hex
     field = lambda k, v: f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
-    lang = cfg.get("language", "en")  # never let it guess: "Zehen" alone sounds like Urdu or Arabic to Whisper
+    lang = cfg.get("language", "auto")  # auto: English or Hindi; a guess in any other script is thrown away below
     stt_model = "whisper-large-v3-turbo" if is_groq else "gpt-4o-mini-transcribe"
     body = (field("model", stt_model) + field("response_format", "text") + field("temperature", "0")
-            + field("language", lang) + field("prompt", "Zehen, Claude, Antigravity, open YouTube and click on the first video.")
+            + (field("language", lang) if lang != "auto" else b"")
+            + field("prompt", "Zehen, Claude, Antigravity.")  # names only: a sentence here came back as a phantom
             + f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
               'Content-Type: audio/wav\r\n\r\n'.encode() + wav.getvalue() + f"\r\n--{b}--\r\n".encode())
     req = urllib.request.Request(url.rstrip("/") + "/audio/transcriptions", body, {
@@ -3511,7 +4054,15 @@ def whisper(cfg, pcm):
             text = r.read().decode().strip()
     except Exception:
         return ""
-    return text if lang != "en" or latin_script(text) else ""  # a wrong-script guess: use the PC's own ear instead
+    if lang == "en" and not latin_script(text) or lang == "auto" and not (latin_script(text) or devanagari(text)):
+        return ""  # a wrong-script guess (Urdu, Arabic...): the PC's own ear decides instead
+    return text
+
+
+def devanagari(text):
+    """True when most letters are Devanagari: Hindi as Hindi is written."""
+    letters = [ch for ch in text if ch.isalpha() or "\u0900" <= ch <= "\u097f"]
+    return bool(letters) and sum("\u0900" <= ch <= "\u097f" for ch in letters) / len(letters) > 0.6
 
 
 def latin_script(text):
@@ -3597,31 +4148,45 @@ class Voice:
         self.follow, self.chain, self.chain_on = False, 0, False  # keep listening only after a question of hers
         self.follow_pending = False
         self.partial, self.heard, self.heard_at = "", "", -99.0  # your words as you speak them, and the last request
+        self.hearing_at = 0.0  # when she began turning your words into text (0: not doing that now)
         self.wake_score = 0.0  # how close the last wake word was; a borderline one is double-checked by Whisper
-        self.tpl, self.thr = self._load_templates()  # your own "Zehen", learned from three samples (see enroll)
+        set_wake(wake_phrase(cfg))
+        self.tpl, self.thr = self._load_templates()  # your own wake phrase, learned from three samples (see enroll)
         self.enroll_left, self.samples, self.enrolled_now = 0, [], False
+        self.pending, self.enroll_deadline, self.regrammar = None, 0.0, False  # a new phrase waits for its samples
         self.go, self._stop_speak = threading.Event(), threading.Event()
         self._vad, self._hpf = None, HighPassFilter()
         self.aec, self._in_latency = None, 0.03  # her voice taken out of the mic (see EchoCanceller)
-        self.words, self.tts_ok = cfg.get("wake", WAKE_WORDS), True
+        self.words, self.tts_ok = wake_vosk_words(cfg), True
+        self.oww = None  # the trained "Hey Zehen" detector, when ~/.zehen/hey_zehen.onnx is there
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
 
-    @staticmethod
-    def _load_templates():
+    def _load_templates(self):
         try:
             import numpy as np
             z = np.load(DATA / "wake.npz")
             if int(z["ver"]) < 2 if "ver" in z.files else True:  # pre-AEC/HPF templates fail against the new mic spectrum
                 return None, 0.0
+            said = str(z["phrase"]) if "phrase" in z.files else DEFAULT_WAKE  # older samples were all of "Zehen"
+            if wake_core(said) != wake_core(wake_phrase(self.cfg)):
+                return None, 0.0  # samples of another phrase would never match: Vosk listens until you retrain
             return [z[k] for k in sorted(z.files) if k[:1] == "t" and k[1:].isdigit()], float(z["thr"])  # not "thr"
         except (OSError, ValueError, ImportError):
             return None, 0.0
 
-    def enroll(self):
-        """Learn how you say "Zehen": three samples. After this it wakes faster and over her own voice."""
+    def enroll(self, phrase=None, timeout=0.0):
+        """Learn how you say your wake phrase: three samples. After this it wakes faster and over her own voice.
+        With a new phrase, it becomes the wake phrase only once all three samples are in; given a timeout, an
+        unfinished try gives up then, so she never sits deaf waiting for samples you aren't going to say."""
         self.samples, self.enroll_left, self.enrolled_now = [], 3, False
+        self.pending = " ".join(phrase.split()) if phrase else None
+        self.enroll_deadline = time.monotonic() + timeout if timeout else 0.0
+
+    def enroll_name(self):
+        """The phrase she is asking for right now."""
+        return self.pending or wake_phrase(self.cfg)
 
     def _take_sample_pcm(self, pcm):
         self.samples.append(pcm)
@@ -3632,14 +4197,24 @@ class Voice:
         tpl = [f for f in (mfcc(x) for x in self.samples) if f is not None]
         if len(tpl) < 3:
             self.enroll_left, self.samples = 3, []
-            self.say("That was too short. Let's try again. Say Zehen.")
+            self.say(f"That was too short. Let's try again. Say {self.enroll_name()}.")
             return
         intra = [dtw(tpl[i], tpl[j])[0] for i in range(3) for j in range(3) if i != j]
+        if self.pending is not None:  # all three samples are in: now it is your wake phrase
+            if wake_core(self.pending) == ["zehen"]:
+                self.cfg.pop("wake_phrase", None)
+            else:
+                self.cfg["wake_phrase"] = self.pending
+            save_config(self.cfg)
+            self.pending, self.enroll_deadline = None, 0.0
+            set_wake(wake_phrase(self.cfg))
+            self.words, self.regrammar = wake_vosk_words(self.cfg), True
         self.tpl, self.thr = tpl, min(max(intra) * 2.6, 19.0)
         DATA.mkdir(exist_ok=True)
-        np.savez(DATA / "wake.npz", ver=2, thr=self.thr, **{f"t{i}": t for i, t in enumerate(tpl)})
+        np.savez(DATA / "wake.npz", ver=2, thr=self.thr, phrase=np.array(wake_phrase(self.cfg)),
+                 **{f"t{i}": t for i, t in enumerate(tpl)})
         self.enrolled_now = True
-        self.say("Got it. I'll know you by your voice now.")
+        self.say(f"Got it. Say {wake_phrase(self.cfg)} whenever you need me.")
 
     def _dtw_wake_pcm(self, pcm):
         """(is it your wake word?, where it ends in seconds from phrase start) on filtered 16 kHz PCM."""
@@ -3691,6 +4266,12 @@ class Voice:
         except Exception:
             pass  # the small model still hears; she tries again next launch
         end_of_turn(b"\0\0" * 1600, load=True)  # fetches Smart Turn once (8 MB); without it, silence decides
+        try:
+            fetch_silero()  # 1.3 MB: used from the next start (the current one keeps the bundled v6)
+        except Exception:
+            pass
+        if self.cfg.get("language", "auto") != "en":
+            fetch_hindi_ear(self.note)  # 480 MB once, in the background: Hindi and Hinglish heard properly
 
     def _warm_voice(self):
         try:
@@ -3700,7 +4281,7 @@ class Voice:
         if self.cfg.get("greeting", True):
             h = time.localtime().tm_hour
             part = "morning" if h < 12 else "afternoon" if h < 18 else "evening"
-            self.speak(random.choice(GREETINGS).format(part=part))
+            self.speak(say_wake(random.choice(GREETINGS).format(part=part), self.cfg))
         brain = self.setup.item("brain") if self.setup is not None and self.cfg.get("brain_setup", True) else None
         need_brain = brain is not None and brain["state"] in ("pending", "working")
         if need_brain:
@@ -3798,6 +4379,12 @@ class Voice:
             fetch(VOSK_URL, VOSK_DIR, unzip=True)
         model = vosk.Model(str(VOSK_DIR))
         self._vad = SileroStreamVAD()
+        if WAKE_MODEL_FILE.exists():
+            try:
+                fetch_oww()
+                self.oww = WakeNet(WAKE_MODEL_FILE, float(self.cfg.get("wake_threshold", 0.5)))
+            except Exception:
+                self.oww = None  # no model or no network: the Vosk + your-voice + Whisper checks still wake her
         try:
             self.aec = EchoCanceller()
         except Exception:
@@ -3873,6 +4460,15 @@ class Voice:
                 self.level = self.level * 0.55 + 0.45 * min(1.0, math.sqrt(rms / 2200.0))
                 p = self._vad.prob(filt_f32)
                 preroll.append(filt_pcm)
+                oww_hit = False
+                if self.oww is not None:
+                    if self.muted or self.enroll_left or WAKE_CORE:
+                        self.oww.reset()  # her own voice ("say Hey Zehen") or another phrase: never a wake
+                    else:
+                        try:
+                            oww_hit = self.oww.feed(filt_pcm) >= self.oww.threshold
+                        except Exception:
+                            self.oww = None
 
                 if self.go.is_set():
                     if self.muted:
@@ -3959,7 +4555,7 @@ class Voice:
                                 "text" if done_b else "partial", "").split()
                             if bw and bw[0] in {"stop", "quiet", "cancel"}:
                                 self.shush()
-                            elif bw and bw[0] in self.words:
+                            elif bw and self._wake_start(bw):
                                 bstable += 1
                                 if bstable >= 2:
                                     woke = True
@@ -3990,6 +4586,12 @@ class Voice:
                     continue
 
                 talk_n = 0  # she's quiet: the next time she talks, talking over her counts from zero
+                if self.regrammar:  # a new wake phrase: Vosk listens for it from now on
+                    self.regrammar = False
+                    rec, brec = wake(), barge_wake()
+                if self.enroll_left and self.enroll_deadline and time.monotonic() > self.enroll_deadline:
+                    self.enroll_left, self.samples, self.pending, self.enroll_deadline = 0, [], None, 0.0
+                    self.say(f"No problem. I'll keep listening for {wake_phrase(self.cfg)}.")
                 if self.enroll_left:
                     if prev_in and not in_speech:
                         if 7 <= speech_frames <= 75:
@@ -4001,7 +4603,9 @@ class Voice:
                 if not (in_speech or (prev_in and not in_speech)):
                     continue
 
-                woke, pre, cut, confirm = False, b"", None, False
+                woke, pre, cut, confirm, strict = False, b"", None, False, False
+                if oww_hit:  # the trained detector heard "Hey Zehen": the surest wake there is
+                    woke, pre = True, b"".join(speech_buf) or b"".join(list(preroll)[-30:])
                 vosk_acc.extend(filt_pcm)
                 if len(vosk_acc) >= 3072 or (prev_in and not in_speech and vosk_acc):
                     vchunk = bytes(vosk_acc)
@@ -4010,10 +4614,11 @@ class Voice:
                         stable += 1 if stable >= 0 else 0
                     else:
                         stable = 0 if stable >= 0 else stable
-                    if stable >= WAKE_STABLE:
+                    if stable >= WAKE_STABLE and not woke:  # the trained detector already decided: no second guess
                         cand_pcm = b"".join(speech_buf)
-                        if self._wake_like(model, cand_pcm):
-                            woke, pre = True, cand_pcm
+                        like = self._wake_like(model, cand_pcm)
+                        if like:
+                            woke, pre, strict = True, cand_pcm, like == "maybe"
                         else:
                             stable = -10 ** 6
 
@@ -4040,6 +4645,8 @@ class Voice:
                     speech_frames = 0
 
                 if woke:
+                    if self.oww is not None:
+                        self.oww.reset()
                     rec.Reset()
                     speech_buf.clear()
                     vosk_acc.clear()
@@ -4049,7 +4656,7 @@ class Voice:
                     checked_18 = checked_28 = False
                     self.spoke, self.follow, self.chain_on = False, False, False
                     self.chain = 0
-                    self._command(model, q, pre, cut, confirm=confirm, manual=False)
+                    self._command(model, q, pre, cut, confirm=confirm, manual=False, strict=strict)
                     rec, brec = wake(), barge_wake()
                     self._vad.reset()
                     preroll.clear()
@@ -4069,23 +4676,30 @@ class Voice:
         words = text.split()
         if not words:
             return False
-        return (words[0] in self.words
-                or (len(words) >= 2 and (words[0] + " " + words[1]) in self.words)
-                or (words[0] in {"hey", "ok", "okay"} and len(words) == 1))
+        return self._wake_start(words) or (words[0] in {"hey", "ok", "okay"} and len(words) == 1)
 
-    @staticmethod
-    def _wake_like(model, pcm):
+    def _wake_start(self, words):
+        """Does what Vosk heard begin with the wake phrase (one to four words)?"""
+        return any(" ".join(words[:k]) in self.words for k in range(1, min(4, len(words)) + 1))
+
+    def _wake_like(self, model, pcm):
+        """Vosk's grammar maps any sound to its nearest wake word, so a hit is checked once more with free hearing:
+        "sure", "maybe" (Whisper must hear the wake word too), or "" (not a wake)."""
         import vosk
         r = vosk.KaldiRecognizer(model, 16000)
         r.AcceptWaveform(pcm)
-        words = json.loads(r.FinalResult())["text"].split()
+        words = [w.replace("'", "") for w in json.loads(r.FinalResult())["text"].split()]  # Vosk writes "he's"
+        if words and all(w in {"hey", "ok", "okay"} for w in words):
+            return "maybe"  # only "hey" so far: "Hey Zehen" said fast, or just "Hey, can you..."; Whisper decides
+        if words and words[0] in {"hey", "ok", "okay"} and len(words) >= 2:
+            words = words[1:]
         if not words:
-            return False
-        if words[0] in {"hey", "ok", "okay"} and len(words) >= 2:
-            return words[1] in WAKE_LIKE
-        return words[0] in WAKE_LIKE
+            return ""
+        if WAKE_CORE:
+            return "sure" if difflib.SequenceMatcher(None, "".join(words[:len(WAKE_CORE)]), "".join(WAKE_CORE)).ratio() >= 0.7 else ""
+        return "sure" if words[0] in WAKE_LIKE else "maybe" if words[0] in WAKE_MAYBE else ""
 
-    def _command(self, model, q, phrase=b"", cut=None, confirm=False, manual=False):
+    def _command(self, model, q, phrase=b"", cut=None, confirm=False, manual=False, strict=False):
         """Hear the request with Silero VAD gating, adaptive end-of-turn pause, and Whisper + Vosk transcription."""
         import queue
         import vosk
@@ -4210,8 +4824,13 @@ class Voice:
             g.SetWords(True)
             g.AcceptWaveform(b"".join(b for b, _ in frames))
             gwords = json.loads(g.FinalResult()).get("result", [])
-            cut_s = next((w["end"] for w in gwords if w["word"] in self.words or w["word"] in {"hey", "ok", "okay"}),
-                         words[0]["start"] + 0.4)
+            wake_toks, end = {t for p in self.words for t in p.split()} | WAKE_GREET, None
+            for w in gwords:  # the whole wake phrase ("hey jarvis"), not only its first word
+                if w["word"] in wake_toks:
+                    end = w["end"]
+                elif end is not None:
+                    break
+            cut_s = end if end is not None else words[0]["start"] + 0.4
         text = " ".join(w["word"] for w in words if w["start"] >= cut_s) if (phrase and not manual) else " ".join(
             w["word"] for w in words)
         if phrase and not manual and text:
@@ -4221,7 +4840,7 @@ class Voice:
             print(f"[heard] cut {cut_s:.2f}s speech {speech_s:.2f}s words {[(w['word'], round(w['start'], 2)) for w in words]}",
                   flush=True)
 
-        self.state = "thinking"
+        self.state, self.hearing_at = "thinking", time.monotonic()  # turning your words into text: the pill says so
         small = text
         heard = whisper(self.cfg, pcm)
         if not heard:
@@ -4229,11 +4848,19 @@ class Voice:
                 hints = self.hints()
                 heard = hear_local(self.cfg, pcm, hints)
                 if heard and (not sane_transcript(heard, hints, small) or is_hallucination(heard, speech_s)):
-                    heard = ""
+                    self.state = "idle"  # made up from silence or its own hints: nothing is run
+                    return
             except Exception:
                 heard = ""
+        self.hearing_at = 0.0  # heard: from here on she is working out what to do
+        if heard and len(heard.split()) > max(5, speech_s * 5):  # 10 words from 0.7 s of "Zehen": made up
+            self.state = "idle"
+            return
         if os.environ.get("ZEHEN_DEBUG"):
             print(f"[ear] whisper {heard!r} | vosk {small!r} | confirm {confirm}", flush=True)
+        if strict and not manual and not (heard and strip_wake_prefix(heard)[1]):
+            self.state = "idle"  # a sound-alike start ("He's going...") that Whisper says wasn't the wake word
+            return
         if heard:
             cleaned, matched_wake = strip_wake_prefix(heard)
             if not manual and phrase and confirm and not matched_wake and speech_s < 0.9:
@@ -4247,7 +4874,11 @@ class Voice:
         if len(text.strip()) > 1:
             self.heard, self.heard_at = text.strip(), time.monotonic()
             reply = self.on_text(text.strip())
-            self.say(reply)
+            if speak_back(self.cfg.get("speak_back", "smart"), text, reply):
+                self.say(reply)
+            elif reply:  # done in silence: the pill shows what happened
+                self.note("✓ " + reply)
+                reply = ""
             started = time.monotonic() + 1.5
             while reply and not self.muted and time.monotonic() < started:
                 time.sleep(0.01)
@@ -4525,6 +5156,8 @@ def setup_items(cfg):
             dict(key="voice", name="Her voice (Kokoro)", core=True,
                  check=lambda: all((DATA / f).exists() for f in KOKORO_FILES),
                  run=_fetch_all(KOKORO_URL, DATA, KOKORO_FILES, "Voice")),
+            dict(key="vad", name="Speech detector (Silero v6.3)", core=False, check=SILERO_FILE.exists,
+                 run=fetch_silero),
             dict(key="hearing", name="Hearing (Whisper)", core=True,
                  check=lambda: all((whisper_dir / f).exists() for f in WHISPER_FILES),
                  run=_fetch_all(WHISPER_URL % name, whisper_dir, WHISPER_FILES, "Hearing")),
@@ -5063,8 +5696,8 @@ class Tracker:
             self.set_camera(on)
             return "Camera on. Hands are back." if on else "Camera off. Voice only, as requested."
         if self.voice and re.search(r"\b(?:learn|train|teach|retrain|calibrate|recalibrate)\b.*\bvoice\b", fold(text)):
-            self.voice.enroll()
-            return "Say Zehen, three times, with a short pause between each."
+            self.voice.enroll(timeout=90)
+            return f"Say {wake_phrase(self.cfg)}, three times, with a short pause between each."
         fresh = load_config()  # the file is the truth: delete the key there and the next request is offline
         if "llm" in fresh:
             self.cfg["llm"] = fresh["llm"]
@@ -5075,7 +5708,34 @@ class Tracker:
             self.cfg.pop("llm", None)
             save_config(self.cfg)
             return "Key removed. I'm using my offline brain now."
-        t_stop = re.sub(r"^(?:(?:okay|ok|now|please|hey|alright|just|zehen|noor)\s+)+", "", t)
+        if SECRET_NAME.search(t):  # called by her other name: a word for those who know, then the request itself
+            t = " ".join(SECRET_NAME.sub(" ", t).split())
+            rest = re.sub(r"^(?:(?:hi|hello|hey|yo|ok|okay|so|is|your|my|real|name|it|its|it's|are|you)\s*)+", "", t).strip(" ?!.")
+            if not rest or len(rest.split()) <= 2 and not PC_JOB.search(rest):
+                return random.choice(SECRET_REPLIES)
+            text = " ".join(re.sub(r"\bn(?:oo|ou|u)r\b[,.!?]?", " ", text, flags=re.I).split())
+        if sb_mode := next((m for m, rx in (
+                ("always", r"(?:always (?:talk|speak|answer|reply)(?: back)?|(?:talk|speak) (?:back )?(?:always|every time)|"
+                           r"(?:talk|speak) after every(?:thing| command| task))"),
+                ("off", r"(?:(?:don't|do not|never) (?:talk|speak|reply)(?: back)?|stop (?:talking|speaking) back|"
+                        r"(?:work|do (?:it|things|everything)) (?:silently|quietly|in silence)|silent mode|no voice replies)"),
+                ("smart", r"(?:talk less|smart (?:mode|replies|speak back)|only (?:talk|speak) when (?:needed|i ask|it matters)|"
+                          r"speak back (?:smart|normally))")) if re.search(rx, t)), None):
+            self.cfg["speak_back"] = sb_mode
+            save_config(self.cfg)
+            if self.voice:
+                self.voice.say({"always": "Okay. I'll answer out loud after everything.",
+                                "off": "Okay. I'll work silently. I'll still ask before anything risky.",
+                                "smart": "Okay. I'll speak when you ask me something, and do tasks quietly."}[sb_mode])
+            return ""
+        if mm := re.search(r"\b(?:use|switch to|set|go to|change to)\b.*\b(?:(high|best|strongest|max|low|fast|quick|"
+                           r"quickest) (?:model|mode|power|reasoning)|(auto|automatic) model)\b", t):
+            mode = {"high": "best", "best": "best", "strongest": "best", "max": "best"}.get(mm[1], "fast") if mm[1] else "auto"
+            self.cfg["ai_model"] = mode
+            save_config(self.cfg)
+            return {"best": "Okay. Your apps use their strongest model now.", "fast": "Okay. Your apps use their quickest model now.",
+                    "auto": "Okay. Quick model for questions, strongest for code."}[mode]
+        t_stop = re.sub(r"^(?:(?:okay|ok|now|please|hey|alright|just|zehen)\s+)+", "", t)
         if t_stop in ("stop", "shut up", "be quiet", "quiet", "silence", "stop talking", "enough", "that's enough", "hush",
                       "never mind", "nevermind", "cancel that", "cancel", "stop waiting", "stop watching", "stop thinking",
                       "stop it", "stop that", "cancel it") and not (t_stop == "cancel" and self.pending_action is not None):
@@ -5154,10 +5814,17 @@ class Tracker:
         route = ai_route(text, self.cfg.get("ai_route", "hybrid"), self.ai_have())
         if route and time.monotonic() - AI_TELEMETRY.get(route[0], {}).get("no_credits_at", -1e9) < 1800:
             route = None  # no credits left there (checked again after 30 min): your key or the offline brain does it
+        brain = None
         if route and route[2]:  # "ask Claude to...", "tell Antigravity...": you said who
-            return self._hand_off(*route[:2])
+            job_t = fold(route[1])
+            if (self.cfg.get("ai_brain", "asked") != "off" and route[0] in self.ai_have()
+                    and (PC_JOB.search(job_t) or DESI_TASK.search(job_t)) and not DRAW_JOB.search(job_t)):
+                brain, text = route[0], route[1]  # a task on this PC: the app plans it, ZEHEN does it, step by step
+            else:
+                return self._hand_off(*route[:2])
         alts = self.voice.alts if self.voice else []
-        for heard in [text, *alts]:  # the other ear may have caught it ("click" for "like"): try every version
+        quick = None
+        for heard in ([] if brain else [text, *alts]):  # the other ear may have caught it ("click" for "like")
             quick = quick_command(heard, self.apps)
             if quick:
                 text = heard
@@ -5199,14 +5866,24 @@ class Tracker:
             if any("NOTFOUND" in o for o in out):
                 return "Jupyter isn't installed on this PC. Say: install Jupyter, and I'll add it."
             return ("I can't find that here." if bad else "")
-        if route:  # a big job (code, an email, an essay): the app you picked does it, on the plan you already have
+        if route and not brain:  # a big job (code, an email, an essay): the app you picked does it, on your plan
             return self._hand_off(*route[:2])
+        if not brain and self.cfg.get("ai_brain", "asked") == "always" and PC_JOB.search(fold(text)):
+            brain = self._brain_app()  # brain mode always on: every PC task is planned by your app
+        self._request = text  # what was asked, for a drawing that comes back too thin
         windows = "; ".join(t[:40] for _, t in list_windows()[:10]) or "none"
         earlier = "".join(f"Earlier: {e}\n" for e in self.memory)  # so "now click the first one" makes sense
         screen, image = self._look(text)
-        ask = (f"Installed apps: {', '.join(n for n, _ in self.apps[:80])}\nOpen windows: {windows}\n{screen}{earlier}"
-               + (f"Another transcript of the same audio: {alts[0]}\n" if alts else "")
-               + f"Request (from speech recognition): {text}")
+        if brain:  # what the app needs and no more: matching apps, a few window titles, the task
+            near = brain_apps(self.apps, text)
+            ask = ((f"Matching installed apps: {', '.join(near)}\n" if near else "")
+                   + f"Open windows: {'; '.join(t[:30] for _, t in list_windows()[:6]) or 'none'}\n{screen[:1200]}"
+                   + f"Task: {text}")
+            self._brain_look = bool(SCREEN_ASK.search(fold(text)) or LOOK_Q.search(fold(text)))  # about the screen
+        else:
+            ask = (f"Installed apps: {', '.join(n for n, _ in self.apps[:80])}\nOpen windows: {windows}\n{screen}{earlier}"
+                   + (f"Another transcript of the same audio: {alts[0]}\n" if alts else "")
+                   + f"Request (from speech recognition): {text}")
         msgs = [{"role": "system", "content": ASK_SYSTEM},
                 {"role": "user", "content": [{"type": "text", "text": ask},
                                              {"type": "image_url", "image_url": {"url": image}}] if image else ask}]
@@ -5217,13 +5894,18 @@ class Tracker:
         self.chatty = False
         self._som_img = None
         try:
-            for step_i in range(MAX_STEPS):
-                reply = chat(self.cfg, msgs, self._say)
+            prev_acts, self._brain_active = None, brain
+            for step_i in range(BRAIN_ROUNDS if brain else MAX_STEPS):
+                reply = self._brain_chat(brain, msgs) if brain else chat(self.cfg, msgs, self._say)
                 say, acts, done = parse_plan(reply)
+                trace("plan", f"({brain or 'zehen'} round {step_i + 1})", repr(say[:60]), acts, "done" if done else "")
+                if brain and acts and acts == prev_acts:
+                    break  # the same plan twice: it is stuck, and every round costs your plan's tokens
+                prev_acts = acts
                 if (meant := re.search(r'"think"\s*:\s*"([^"]{3,90})"', reply)) and acts:
                     self._say(meant[1][:1].upper() + meant[1][1:])  # the pill shows what it understood while it works
                 before = screen_fingerprint() if acts else None
-                out, step_ui_miss = [], False
+                out, step_ui_miss, failed_before = [], False, len(failed)
                 for a in acts:
                     executed.append(a)
                     kind, v = next(iter(a.items()))
@@ -5249,12 +5931,16 @@ class Tracker:
                 if ui_act:
                     time.sleep(0.12)
                 after = screen_fingerprint() if ui_act else None
+                if brain and (step_ui_miss or len(failed) > failed_before):
+                    self._brain_look = True  # it missed this round: next round the app sees the screen to fix it
+                if acts and len(failed) == failed_before and failed:
+                    failed.clear()  # this round worked: the earlier miss was recovered, so it isn't the answer
                 if done and step_ui_miss and recoveries < 1 and step_i < MAX_STEPS - 1:
                     recoveries += 1
                     failed.clear()
                     done = False
                     out.append("Hint: element missed. Call ui_map or click_text to locate it accurately.")
-                if done or not out or self.paused or any(o.startswith("choose:") for o in out):
+                if done or (not out and not brain) or self.paused or any(o.startswith("choose:") for o in out):
                     break  # (several videos found: you choose, not the model)
                 state_note = ""
                 if before is not None and after is not None:
@@ -5273,6 +5959,11 @@ class Tracker:
             say = str(e)
         except Exception as e:
             say = f"{type(e).__name__}: {e}"
+        finally:
+            if brain and getattr(self, "_brain_h", None):  # the app comes back where it was: behind, unless you used it
+                ghost(self._brain_h, False, bottom=not getattr(self, "_brain_front", False))
+                self._brain_h = None
+            self._brain_active = None
         if executed and not any("workflow" in a for a in executed):
             self.last_acts = executed[:10]
         say = " ".join(re.split(r"(?<=[.!?]) ", say)[:2])  # two sentences at most: she talks to be useful, not to talk
@@ -5372,7 +6063,7 @@ class Tracker:
         text = " ".join(str(text or "").split()).strip()
         if not text:
             return
-        job["phase"] = text
+        job["phase"], job["phase_at"] = text, time.monotonic()
         trail = job.setdefault("trail", [])
         base = re.sub(r"\s*[·•]\s*\d+s$", "", text)
         if trail and re.sub(r"\s*[·•]\s*\d+s$", "", trail[-1]["text"]) == base:
@@ -5384,6 +6075,155 @@ class Tracker:
         trail.append({"text": text, "state": "doing"})
         if len(trail) > 4:
             del trail[:-4]
+
+    def _brain_chat(self, key, msgs):
+        """One round of brain mode: the newest message (and a fresh screenshot) goes into the app's own chat, ZEHEN
+        waits silently for its reply and returns it. The first round starts a new chat with the brief; later rounds
+        continue that chat, so the app remembers the task. "Stop" cancels it like any app job."""
+        last = msgs[-1]["content"]
+        text = last if isinstance(last, str) else next(c["text"] for c in last if c.get("type") == "text")
+        first = len(msgs) <= 2
+        name = AI_APPS[key]["name"]
+        mine = self.ai_chats.get(key) if not first else None
+        prompt = ((BRAIN_BRIEF + f"(You are the {name} the user means: what they say to send or ask you is already "
+                                 "here, with a picture of the screen if they mean something on it.)\n" + text)
+                  if first else (text + BRAIN_NEXT))
+        image = None
+        if getattr(self, "_brain_look", False):  # the app asked to see (or a step missed): one small picture
+            self._brain_look = False
+            try:
+                image = screen_shot()[0]  # taken before the app is touched
+                image.thumbnail((BRAIN_SHOT, BRAIN_SHOT))
+            except Exception:
+                image = None
+        h = (mine or {}).get("hwnd") or app_any_window(AI_APPS[key]["exe"])
+        job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": prompt, "hwnd": h,
+               "chat_title": (mine or {}).get("title"), "model": "", "phase": f"Asking {name}…" if first else "Checking…",
+               "trail": []}
+        self.ai_job = job
+        try:
+            err = send_to_ai_app(key, prompt, first, ai_apps(self.apps).get(key), self._say, hide=True,
+                                 model={"auto": "fast"}.get(self.cfg.get("ai_model", "auto"), self.cfg.get("ai_model")),
+                                 image=image,
+                                 target_h=h, job=job, chat_title=job["chat_title"])
+            if err:
+                raise RuntimeError(f"I couldn't reach {name} just now.")
+            self._push_job_step(job, "Thinking…")
+            done, answer, h = self._await_ai(key, text, job)
+        finally:
+            if self.ai_job is job:
+                self.ai_job = None
+        if job["cancel"].is_set():
+            raise RuntimeError("Okay, stopped.")
+        if not done or answer == NO_CREDITS:
+            raise RuntimeError(f"{name} didn't answer" + (": no credits left." if answer == NO_CREDITS else "."))
+        self.ai_chats[key] = {"at": time.monotonic(), "title": window_text(h) if key == "antigravity" else None, "hwnd": h}
+        self._brain_h = h
+        if first:
+            self._brain_front = bool(job.get("was_front"))
+        return answer
+
+    def _brain_app(self):
+        """Which app thinks for PC tasks when brain mode is always on: the one you picked, else whichever is here."""
+        have = self.ai_have()
+        pick = self.cfg.get("ai_route", "hybrid")
+        return pick if pick in have else next((k for k in BRAIN_APPS if k in have), None)
+
+    def _draw(self, script):
+        """Draw a drawing script: pasted into Excalidraw when its tab is in front, else stroked into Paint (opened if
+        needed) with the pencil, the buddy showing "Drawing". A fist or the pause button stops it between strokes."""
+        if isinstance(script, list):
+            script = "\n".join(map(str, script))
+        shapes = fit_drawing(parse_draw(script))
+        if not shapes:
+            return "nothing to draw: give shapes like 'circle 500 500 300'"
+        h = u32.GetForegroundWindow()
+        if "excalidraw" in window_text(h).lower():
+            set_clipboard_text(excalidraw_clip(shapes))
+            l, t, r, b = front_window_rect()
+            agent_point((l + r) // 2, (t + b) // 2, "Drawing", icon="click", click=False)
+            pyautogui.press("escape")  # out of any text box, so Ctrl+V pastes the drawing onto the canvas
+            pyautogui.hotkey("ctrl", "v")
+            return f"drew {len(shapes)} shapes in Excalidraw"
+        if process_exe(h) != "mspaint.exe":
+            h = app_any_window("mspaint.exe")
+            if not h:
+                m = search_apps(self.apps, "Paint", 1)
+                if not m:
+                    return "Paint isn't on this PC: open excalidraw.com and ask again"
+                launch(m[0][1])
+                for _ in range(50):
+                    time.sleep(0.2)
+                    if h := app_any_window("mspaint.exe"):
+                        break
+                else:
+                    return "Paint didn't open"
+            focus_window(h)
+            time.sleep(1.0)
+        canvas = paint_canvas(front_window_rect())
+        if not canvas:
+            return "couldn't find Paint's white canvas: is a picture or menu covering it?"
+        from PIL import ImageDraw, ImageGrab
+        look = ImageGrab.grab(bbox=canvas).convert("L")
+        for x0, y0, x1, y1 in list(_hud_boxes):  # her own panel over the canvas isn't a picture of yours
+            ImageDraw.Draw(look).rectangle([x0 - canvas[0], y0 - canvas[1], x1 - canvas[0], y1 - canvas[1]], fill=255)
+        blank = np.asarray(look).min() > 245
+        if not blank and h == getattr(self, "_paint_h", None):  # her own last drawing: start it again, cleanly
+            pyautogui.hotkey("ctrl", "a")
+            pyautogui.press("delete")
+            time.sleep(0.3)
+        elif not blank:  # something of yours is in there: never draw over it, use a fresh Paint window
+            before = set(app_windows("mspaint.exe"))
+            m = search_apps(self.apps, "Paint", 1)
+            if not m:
+                return "Paint already has a picture in it: open a new one and ask again"
+            launch(m[0][1])
+            for _ in range(50):
+                time.sleep(0.2)
+                if fresh := next((w for w in app_windows("mspaint.exe") if w not in before), None):
+                    h = fresh
+                    break
+            else:
+                return "Paint already has a picture in it, and a new Paint window didn't open"
+            focus_window(h)
+            time.sleep(1.0)
+            canvas = paint_canvas(front_window_rect())
+            if not canvas:
+                return "couldn't find the new Paint window's canvas"
+        self._paint_h = h
+        x0, y0, x1, y1 = canvas
+        side = min(x1 - x0, y1 - y0) * 0.94
+        ox, oy = x0 + (x1 - x0 - side) / 2, y0 + (y1 - y0 - side) / 2
+        to_px = lambda x, y: (int(ox + min(1000, max(0, x)) / 1000 * side), int(oy + min(1000, max(0, y)) / 1000 * side))
+        strokes, texts = draw_paths(shapes)
+        ui_click("Pencil")  # Paint usually starts on it anyway
+        agent_point(*to_px(*(strokes[0][0] if strokes else (500, 500))), "Drawing", icon="click", click=False)
+        for st in strokes:
+            if self.paused:
+                return "stopped drawing"
+            pts = [to_px(x, y) for x, y in st]
+            pen(*pts[0])
+            time.sleep(0.02)
+            pen(*pts[0], 0x0002)  # press
+            time.sleep(0.03)  # Paint must see the press before the pen moves, or the stroke is a single dot
+            for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+                n = max(1, int(math.hypot(xb - xa, yb - ya) / 5))  # a real move every ~5 px
+                for i in range(1, n + 1):
+                    pen(round(xa + (xb - xa) * i / n), round(ya + (yb - ya) * i / n))
+                    time.sleep(0.002)
+            time.sleep(0.02)
+            pen(*pts[-1], 0x0004)  # release
+            time.sleep(0.012)
+        for x, y, words in texts:
+            if self.paused or ui_click("Text").startswith("no '"):
+                break
+            px_, py_ = to_px(x, y)
+            pyautogui.click(px_ - 4 * len(words), py_ - 9, _pause=False)
+            time.sleep(0.3)
+            type_text(words)
+            time.sleep(0.15)
+            ui_click("Pencil")  # picking a tool commits the text box
+        return f"drew {len(shapes)} shapes in Paint"
 
     def _hand_off(self, key, request):
         """Send a big job to Claude or Antigravity, 100% silently in the background on the plan you already have—with
@@ -5415,7 +6255,7 @@ class Tracker:
             except Exception:
                 front, seen = "", ""
             if seen:
-                prompt += f'\n\nWhat\'s on my screen ({front}):\n"""\n{seen}\n"""'
+                prompt += f'\n\nWhat\'s on my screen ({front}):\n"""\n{seen[:1500]}\n"""'
         speak = self.cfg.get("ai_reply", "speak") == "speak"
         mine = self.ai_chats.get(key)
         mine_h = mine.get("hwnd") if mine else None
@@ -5430,12 +6270,16 @@ class Tracker:
         if self.memory and (new_chat or ref_earlier):
             hist = "\n".join(f"- {m}" for m in self.memory[-4:])
             prompt = f"Recent conversation memory with me:\n{hist}\n\nCurrent request: {prompt}"
-        if new_chat:  # her own chat starts by telling the app how to answer: fast, short, said out loud
+        draw = bool(DRAW_JOB.search(fold(request)))
+        if draw:  # the app is the brain, ZEHEN the hand: it answers with a drawing script she draws
+            prompt += DRAW_BRIEF
+        elif new_chat:  # her own chat starts by telling the app how to answer: fast, short, said out loud
             prompt += AI_BRIEF
         image = None
         if self.cfg.get("screen", True) and (ON_SCREEN.search(fold(request)) or LOOK_Q.search(fold(request))):
             try:
                 image = screen_shot()[0]  # taken now, before the app is in front
+                image.thumbnail((BRAIN_SHOT, BRAIN_SHOT))  # ~790 tokens instead of ~1,850: just as readable
             except Exception:
                 pass
         want = self.cfg.get("ai_model", "auto")  # auto: the quickest model for questions, the strongest for code
@@ -5443,7 +6287,7 @@ class Tracker:
         mdl_disp = AI_TELEMETRY.get(key, {}).get("model") or (want if want not in ("fast", "best") else "")
         job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": prompt, "hwnd": h,
                "chat_title": None if new_chat else chat_title, "model": mdl_disp,
-               "phase": "Getting ready…", "trail": []}
+               "phase": "Getting ready…", "trail": [], "draw": draw}
         self._push_job_step(job, "Starting fresh…" if new_chat else "Picking up where we left off…")
         self.ai_job = job  # already, while sending: the last job's watcher then leaves the app hidden for this one
         self._say(job["phase"])
@@ -5472,71 +6316,79 @@ class Tracker:
         threading.Thread(target=self._watch_ai, args=(key, request, job), daemon=True).start()
         return ""  # she works silently in the background; the pill + holographic card stream her live progress
 
+    def _await_ai(self, key, request, job):
+        """Wait silently for Claude or Antigravity to finish answering (never unhiding or popping up its window),
+        streaming each live step into the pill. Returns (finished?, answer, its window)."""
+        app = AI_APPS[key]
+        last, still, moved, answer, done, h = None, time.monotonic(), False, "", False, job.get("hwnd")
+        told, settled, reselected = False, None, False
+        while not job["cancel"].is_set():
+            time.sleep(0.8)
+            elapsed = time.monotonic() - job["t0"]
+            pinned = job.get("hwnd")
+            h = (pinned if (pinned and u32.IsWindow(int(pinned)) and process_exe(pinned) == app["exe"])
+                 else app_any_window(app["exe"]))
+            if not h:
+                break  # you closed it
+            if key == "antigravity":
+                step_out = []
+                done, answer = ag_reply(h, request, job.get("sent", ""), out_step=step_out)
+                if done is None:  # check other open Antigravity windows first
+                    for cand in app_windows(app["exe"]):
+                        if cand != h:
+                            s2 = []
+                            cd, ca = ag_reply(cand, request, job.get("sent", ""), out_step=s2)
+                            if cd is not None:
+                                h = job["hwnd"] = cand
+                                done, answer, step_out = cd, ca, s2
+                                break
+                if done is None and job.get("chat_title") and not reselected:
+                    if ag_select_chat(h, job["chat_title"]):
+                        reselected = True
+                        step_out = []
+                        done, answer = ag_reply(h, request, job.get("sent", ""), out_step=step_out)
+                if step_out:
+                    self._push_job_step(job, step_out[-1])
+                if done and answer != settled:  # the same finished answer twice in a row: really finished
+                    settled, done = answer, False
+                    self._push_job_step(job, "Finalizing reply…")
+                if done is None and elapsed > 45:
+                    if not told:
+                        told = True
+                        trace("not in the chat yet; title", window_text(h)[:40], "| texts:",
+                              [n[:50] for k, n, _ in _ag_controls(h) if k == "TextControl" and len(n) > 12][:25])
+                    break  # message never landed in any window: release THINKING cleanly instead of hanging
+            else:  # Claude: watched silently at alpha=0 via PrintWindow
+                img = window_image(h)
+                if img is None:
+                    continue  # minimised: it keeps working, we keep waiting
+                if image_change(img, last) > 0.03:
+                    moved, still = True, time.monotonic()
+                    if elapsed > 2.0:
+                        self._push_job_step(job, "Writing response…")
+                elif moved and time.monotonic() - still > 1.4 and elapsed > 3.5:
+                    self._push_job_step(job, "Reading reply…")
+                if moved and time.monotonic() - still > 3.2 and elapsed > 5.5:
+                    lines = [t for t, _, _ in ocr(img, timeout=4.0)]
+                    c_info = parse_claude_telemetry(lines)
+                    AI_TELEMETRY["claude"] = {**AI_TELEMETRY.get("claude", {}), **{k: v for k, v in c_info.items() if v != "" or k in ("limited", "reset")}}
+                    if c_info.get("limited") and not answer:
+                        rst = f" and resets at {c_info['reset']}" if c_info.get("reset") else ""
+                        done, answer = True, f"Your Claude limit was just reached{rst}."
+                    else:
+                        done, answer = True, claude_reply(img, request)
+                last = img
+            if done:
+                break
+        return done, answer, h
+
     def _watch_ai(self, key, request, job):
         """Wait silently in the background for the app to finish (never unhiding or popping up any window), streaming
         each live step into the pill and holographic step card, then speak the answer and save it to persistent memory."""
         app = AI_APPS[key]
-        last, still, moved, answer, done, h = None, time.monotonic(), False, "", False, job.get("hwnd")
+        answer, done, h = "", False, job.get("hwnd")
         try:
-            told, settled, reselected = False, None, False
-            while not job["cancel"].is_set():
-                time.sleep(0.8)
-                elapsed = time.monotonic() - job["t0"]
-                pinned = job.get("hwnd")
-                h = (pinned if (pinned and u32.IsWindow(int(pinned)) and process_exe(pinned) == app["exe"])
-                     else app_any_window(app["exe"]))
-                if not h:
-                    break  # you closed it
-                if key == "antigravity":
-                    step_out = []
-                    done, answer = ag_reply(h, request, job.get("sent", ""), out_step=step_out)
-                    if done is None:  # check other open Antigravity windows first
-                        for cand in app_windows(app["exe"]):
-                            if cand != h:
-                                s2 = []
-                                cd, ca = ag_reply(cand, request, job.get("sent", ""), out_step=s2)
-                                if cd is not None:
-                                    h = job["hwnd"] = cand
-                                    done, answer, step_out = cd, ca, s2
-                                    break
-                    if done is None and job.get("chat_title") and not reselected:
-                        if ag_select_chat(h, job["chat_title"]):
-                            reselected = True
-                            step_out = []
-                            done, answer = ag_reply(h, request, job.get("sent", ""), out_step=step_out)
-                    if step_out:
-                        self._push_job_step(job, step_out[-1])
-                    if done and answer != settled:  # the same finished answer twice in a row: really finished
-                        settled, done = answer, False
-                        self._push_job_step(job, "Finalizing reply…")
-                    if done is None and elapsed > 45:
-                        if not told:
-                            told = True
-                            trace("not in the chat yet; title", window_text(h)[:40], "| texts:",
-                                  [n[:50] for k, n, _ in _ag_controls(h) if k == "TextControl" and len(n) > 12][:25])
-                        break  # message never landed in any window: release THINKING cleanly instead of hanging
-                else:  # Claude: watched silently at alpha=0 via PrintWindow
-                    img = window_image(h)
-                    if img is None:
-                        continue  # minimised: it keeps working, we keep waiting
-                    if image_change(img, last) > 0.03:
-                        moved, still = True, time.monotonic()
-                        if elapsed > 2.0:
-                            self._push_job_step(job, "Writing response…")
-                    elif moved and time.monotonic() - still > 1.4 and elapsed > 3.5:
-                        self._push_job_step(job, "Reading reply…")
-                    if moved and time.monotonic() - still > 3.2 and elapsed > 5.5:
-                        lines = [t for t, _, _ in ocr(img, timeout=4.0)]
-                        c_info = parse_claude_telemetry(lines)
-                        AI_TELEMETRY["claude"] = {**AI_TELEMETRY.get("claude", {}), **{k: v for k, v in c_info.items() if v != "" or k in ("limited", "reset")}}
-                        if c_info.get("limited") and not answer:
-                            rst = f" and resets at {c_info['reset']}" if c_info.get("reset") else ""
-                            done, answer = True, f"Your Claude limit was just reached{rst}."
-                        else:
-                            done, answer = True, claude_reply(img, request)
-                    last = img
-                if done:
-                    break
+            done, answer, h = self._await_ai(key, request, job)
             if job["cancel"].is_set():
                 return
             if h and key in self.ai_chats:  # remember ZEHEN's dedicated thread title across turns & restarts
@@ -5556,21 +6408,31 @@ class Tracker:
                 if self.ai_job is job:
                     self.ai_job = None
                 if self.voice:
-                    self.voice.say("You're out of AI credits for now, so I'll answer this one myself.")
+                    self.voice.say("You're out of AI credits for now, so I'll answer this one myself.") \
+                        if self.cfg.get("speak_back", "smart") != "off" else None
                 out = self._agent(request)
                 if out:
                     self._say(out)
                     if self.voice:
-                        self.voice.say(out)
+                        self.voice.say(out) if self.cfg.get("speak_back", "smart") != "off" else None
                 return
             for item in job.get("trail", []):
                 item["state"] = "done"
             job["done_at"] = time.monotonic()
-            summary = spoken_summary(answer, job.get("sent", ""))
+            if job.get("draw") and parse_draw(answer):
+                if self.ai_job is job:
+                    self.ai_job = None
+                out = self._draw(answer)
+                self._say("✓ " + out)
+                if self.voice and self.cfg.get("speak_back", "smart") == "always":
+                    self.voice.say("Done. " + out.capitalize() + ".")
+                return
+            summary = spoken_summary(answer, job.get("sent", "")) or (
+                f"{app['name']} answered, but I couldn't read it. It's there in the app.")
             self._remember(request, summary)
             self._say(summary)
             if self.voice:
-                self.voice.say(summary)
+                self.voice.say(summary) if self.cfg.get("speak_back", "smart") != "off" else None
             threading.Thread(target=lambda: probe_ai_app(key, self.cfg.get("ai_models", {}).get(key), True), daemon=True).start()
         except Exception:
             pass  # the answer is still there in the app; ZEHEN just doesn't read it out
@@ -5596,7 +6458,7 @@ class Tracker:
                      "fill_id": ("Filling field", "Filled field"), "fill_form": ("Filling form", "Filled form"),
                      "extract": ("Extracting data", "Extracted data"), "workflow": ("Running workflow", "Ran workflow"),
                      "wait": ("Waiting", "Waited"), "volume": ("Volume {}", "Volume {}"), "window": ("Window {}", "Window {}"),
-                     "media": ("Media", "Media"), "mouse": ("Clicking", "Clicked"), "zoom": ("Zooming", "Zoomed"),
+                     "media": ("Media", "Media"), "mouse": ("Clicking", "Clicked"), "zoom": ("Zooming", "Zoomed"), "draw": ("Drawing", "Drew"),
                      "focus_input": ("Finding the text box", "Ready to type"), "dictate": ("Ready to type", "Ready to type"),
                      "click_text": ("Clicking {}", "Clicked {}"), "move": ("Moving to {}", "Moved to {}"), "read_screen": ("Reading the screen", "Read the screen"),
                      "system_info": ("Checking system status", "Checked system status"),
@@ -5625,6 +6487,20 @@ class Tracker:
                 self.voice.follow = True
             return f"Warning: This will {reason}. Are you sure? Say 'confirm' to proceed or 'cancel' to abort."
 
+        if kind == "draw":
+            if (len(parse_draw(v)) < 12 and getattr(self, "_request", "") and not getattr(self, "_brain_active", None)
+                    and not BASIC_SHAPE.search(fold(self._request))):  # "a perfect circle" stays one circle
+                try:
+                    better = chat(self.cfg, [{"role": "system", "content": DRAW_SYSTEM},
+                                             {"role": "user", "content": "Draw: " + self._request}], self._say)
+                    if len(parse_draw(better)) > len(parse_draw(v)):
+                        v = better
+                except Exception:
+                    pass  # the plan's own sketch is still drawn
+            return self._draw(v)
+        if kind == "look":  # brain mode: the app wants to see the screen; it gets a picture with the next round
+            self._brain_look = True
+            return "screenshot attached next round"
         if kind == "open_app":
             if m := search_apps(self.apps, v, 1):
                 launch(m[0][1])
@@ -6215,15 +7091,19 @@ class HUD:
             ("set_glow", self._toggle_glow),
             ("set_glow_preview", self._preview_glow),
             ("set_voice", self._cycle_voice),
-            ("set_voice_test", lambda: self.t.voice and self.t.voice.say("Hi, I'm Noor. Ready when you are.")),
+            ("set_voice_test", lambda: self.t.voice and self.t.voice.say(f"Hi, I'm {HER_NAME}. Ready when you are.")),
             ("set_speed", self._cycle_speed),
             ("set_mic", self._cycle_mic),
             ("set_enroll", self._retrain_wake),
+            ("set_wake", self.open_wake_dialog),
             ("set_screen", self._toggle_screen),
             ("set_followup", self._toggle_followup),
             ("tab_ai", lambda: self.set_tab("ai")),
             ("set_talkover", lambda: self._set_cfg("talk_over", not self.cfg.get("talk_over", True))),
             *[(f"set_speed_{i}", lambda v=v: self._set_cfg("voice_speed", v)) for i, v in enumerate(SPEED_PRESETS)],
+            *[(f"set_speak_{i}", lambda m=m: self._set_cfg("speak_back", m)) for i, (m, _) in enumerate(SPEAK_MODES)],
+            *[(f"ai_brain_{i}", lambda m=m: self._set_cfg("ai_brain", m)) for i, (m, _) in enumerate(BRAIN_MODES)],
+            *[(f"ai_model_{i}", lambda m=m: self._set_cfg("ai_model", m)) for i, (m, _) in enumerate(MODEL_MODES)],
             ("ai_stop", self._stop_ai),
             ("ai_sync_all", lambda: self._sync_ai()),
             ("ai_reply", lambda: self._set_cfg("ai_reply", "handoff" if self.cfg.get("ai_reply", "speak") == "speak" else "speak")),
@@ -6337,10 +7217,51 @@ class HUD:
         save_config(self.cfg)
         self.t._say("Mic saved (applies on restart)")
 
-    def _retrain_wake(self):
+    def _retrain_wake(self, phrase=None):
+        """Record the wake phrase again, or teach a new one (it takes over only once three samples are in)."""
         if self.t.voice:
-            self.t.voice.enroll()
-            self.t.voice.say("Say Zehen, three times, with a short pause between each.")
+            self.t.voice.enroll(phrase, timeout=90)
+            self.t.voice.say(f"Say {self.t.voice.enroll_name()}, three times, with a short pause between each.")
+
+    def open_wake_dialog(self):
+        """Settings > Wake word > CHANGE: type any phrase, ZEHEN checks it can work, then you say it three times."""
+        if getattr(self, "wakewin", None) is not None and self.wakewin.winfo_exists():
+            return self.wakewin.lift()
+        if not self.t.voice:
+            return self.t._say("The microphone is off, so there is no wake word to change.")
+        win = self.wakewin = tk.Toplevel(self.root)
+        win.title("ZEHEN: wake word")
+        win.configure(bg=BG, padx=22, pady=18)
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        lab = lambda text, **kw: tk.Label(win, text=text, bg=BG, fg=kw.pop("fg", SUB), font=("Segoe UI", 10), anchor="w",
+                                          justify="left", wraplength=420, **kw)
+        lab("What should wake her? Type it the way you'll say it.", fg=TEXT).grid(row=0, column=0, columnspan=2, sticky="w")
+        lab("Best: two or three syllables you don't say often, like Hey Jarvis, Okay Nova or Hey Friday.").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        phrase = tk.StringVar(value=wake_phrase(self.cfg))
+        box = tk.Entry(win, textvariable=phrase, width=34, bg=TILE, fg=TEXT, insertbackground=CYAN, relief="flat",
+                       font=("Segoe UI", 12), highlightthickness=1, highlightbackground=DIM, highlightcolor=CYAN)
+        box.grid(row=2, column=0, columnspan=2, sticky="we", ipady=6)
+        box.select_range(0, "end")
+        box.focus_set()
+        status = lab("Next, she asks you to say it three times. It switches over once all three are in.")
+        status.grid(row=3, column=0, columnspan=2, sticky="w", pady=(10, 10))
+        btn = lambda text, cmd, **kw: tk.Button(win, text=text, command=cmd, bg=CHIP, fg=kw.pop("fg", CYAN), relief="flat",
+                                                activebackground=DARK, activeforeground=CYAN, padx=12, pady=4,
+                                                font=("Segoe UI", 10, "bold"), cursor="hand2", **kw)
+
+        def teach(p=None):
+            p = " ".join((p or phrase.get()).split())
+            why = check_wake_phrase(p)
+            if why:
+                return status.config(text=why, fg=AMBER)
+            win.destroy()
+            self._retrain_wake(p)
+        btn("Teach her", teach).grid(row=4, column=0, sticky="w")
+        btn(f"Back to {DEFAULT_WAKE}", lambda: teach(DEFAULT_WAKE), fg=SUB).grid(row=4, column=1, sticky="e")
+        box.bind("<Return>", lambda e: teach())
+        win.bind("<Escape>", lambda e: win.destroy())
 
     def _toggle_screen(self):
         self.cfg["screen"] = not self.cfg.get("screen", True)
@@ -6484,7 +7405,7 @@ class HUD:
             return
         if self.spoken != self.tut:
             self.spoken = self.tut
-            text = TUTORIAL_SPEECH[self.tut] if self.tut < len(TUTORIAL) else TUTORIAL_END
+            text = say_wake(TUTORIAL_SPEECH[self.tut] if self.tut < len(TUTORIAL) else TUTORIAL_END, self.cfg)
             v.say((random.choice(PRAISE) + " " if self.praise else "") + text)
             self.praise = False
             if self.tut < len(TUTORIAL) and TUTORIAL[self.tut][0] == "enroll":
@@ -6853,19 +7774,29 @@ class HUD:
         job = self.t.ai_job
         if mode == "working" and job and not (v and v.state == "thinking"):
             secs = int(now - job["t0"])
-            return f"THINKING · {secs // 60}:{secs % 60:02d}", fit(job.get("phase") or "Thinking…", 25), AMBER
+            line = job.get("phase") or "Thinking…"
+            quiet = now - job.get("phase_at", job["t0"])
+            if quiet > 5:  # no news for a while: honest variety, the real step every other turn
+                k = int(quiet // 3.5)
+                line = line if k % 2 == 0 else WAIT_LINES[(k // 2) % len(WAIT_LINES)]
+            head = ("THINKING", "WORKING")[int(secs // 6) % 2] if secs > 8 else "THINKING"
+            return f"{head} · {secs // 60}:{secs % 60:02d}", fit(line, 25), AMBER
         st = self.t.steps
         live = [x for x in st if x["state"] in ("todo", "doing")]
         if mode == "working" and len(st) >= 2 and live:  # a chain: which step, and what it is, in full words
             i = next((k for k, x in enumerate(st) if x["state"] == "doing"), st.index(live[0]))
             return f"STEP {i + 1}/{len(st)}", fit(st[i]["text"], 24), AMBER
+        if mode == "working" and v and v.state == "thinking" and getattr(v, "hearing_at", 0.0):
+            return "HEARING", fit(v.partial or "getting your words…", 24), GREEN  # not working yet: still listening
         if mode == "working":  # never blank: short news big, longer news on the line below, cut at a word
             msg = (self.t.reply or "").strip()
+            if not msg and v and v.state == "thinking":
+                return "THINKING", "working out what to do…", AMBER
             if len(msg) > 17:
                 return "WORKING", fit(msg, 24), AMBER
             return (msg[:26] if msg else "WORKING"), ("thinking…" if not msg else ""), AMBER
         if mode == "enrolling":
-            return "SAY ZEHEN", f"{4 - v.enroll_left} of 3", CYAN
+            return fit(f"SAY {v.enroll_name().upper()}", 18), f"{4 - v.enroll_left} of 3", CYAN
         if self.t.dictating() and mode != "speaking":
             return "TYPING", 'say "stop typing" to end', GREEN
         if mode in ("listening", "speaking"):
@@ -6876,8 +7807,9 @@ class HUD:
         if gesture and s.hands:
             return LABELS[s.active], gesture[3], CYAN
         if not self.t.camera_on:
-            return "VOICE ONLY", 'say "zehen" to talk', CYAN
-        idle = v.error if v and mode == "off" else 'say "zehen" to talk' if mode == "idle" else "waking up"
+            return "VOICE ONLY", fit(f'say "{wake_phrase(self.cfg).lower()}" to talk', 26), CYAN
+        idle = (v.error if v and mode == "off" else fit(f'say "{wake_phrase(self.cfg).lower()}" to talk', 26)
+                if mode == "idle" else "waking up")
         return ("TRACKING", idle, GREEN) if s.hands else ("SHOW YOUR HAND", idle, AMBER)
 
     def draw_wave(self, c, x, cy, mode, now, col, hands=False, tags=()):
@@ -7182,7 +8114,7 @@ class HUD:
         y += px(70)
 
         # 03 · VOICE
-        self.card(c, y, px(150), w, "03", "VOICE & HEARING", CYAN, "TEST VOICE ▸", "set_voice_test")
+        self.card(c, y, px(180), w, "03", "VOICE & HEARING", CYAN, "TEST VOICE ▸", "set_voice_test")
         ry = y + px(26)
         vspec = self.cfg.get("voice_name", VOICE_NAME)
         vlabel = next((lbl for lbl, sp in VOICE_PRESETS if sp == vspec), vspec[:12])
@@ -7205,6 +8137,23 @@ class HUD:
             c.create_text(bx + sw_ / 2, ry + px(15), text=f"{sp:.2f}×", fill=CYAN if i == cur else SUB,
                           font=self.mono(8, True), tags=f"set_speed_{i}")
         ry += px(30)
+        mode = self.cfg.get("speak_back", "smart")
+        self.row(c, ry, w, "Speak back", {"off": "silent; asks only before risky actions",
+                                          "smart": "answers questions; tasks done quietly",
+                                          "always": "replies out loud to everything"}[mode])
+        cur = next(i for i, (m, _) in enumerate(SPEAK_MODES) if m == mode)
+        bw_, bx0 = px(52), x1 - px(52) * len(SPEAK_MODES)
+        self.cut(bx0, ry + px(5), x1, ry + px(25), px(5), fill="#061219", outline=HAIR)
+        kx = self.ease("speak", bx0 + cur * bw_)
+        self.cut(kx + px(2), ry + px(7), kx + bw_ - px(2), ry + px(23), px(4), fill="#0a2e38", outline=CYAN, state="disabled")
+        for i, (m, label) in enumerate(SPEAK_MODES):
+            bx = bx0 + i * bw_
+            if i != cur:
+                self.cut(bx + px(2), ry + px(7), bx + bw_ - px(2), ry + px(23), px(4), fill="#061219", outline="",
+                         tags=f"set_speak_{i}")
+            c.create_text(bx + bw_ / 2, ry + px(15), text=label, fill=CYAN if i == cur else SUB,
+                          font=self.mono(8, True), tags=f"set_speak_{i}")
+        ry += px(30)
         if self._mics is None:
             self._mics = list_input_devices()
         mic_id = self.cfg.get("mic_device")
@@ -7213,9 +8162,10 @@ class HUD:
         c.create_text(x1, ry + px(15), text=f"{mic_name[:18]}  ↻", anchor="e", fill=TEXT if hov else CYAN,
                       font=self.font(9, True), tags="set_mic")
         ry += px(30)
-        self.row(c, ry, w, "Wake word", "teach her your own \"Zehen\"")
+        self.row(c, ry, w, "Wake word", f"say “{fit(wake_phrase(self.cfg), 20)}”")
+        self.button(c, x1 - px(158), ry + px(4), x1 - px(82), ry + px(26), "CHANGE", "set_wake")
         self.button(c, x1 - px(76), ry + px(4), x1, ry + px(26), "RETRAIN", "set_enroll")
-        y += px(158)
+        y += px(188)
 
         # 04 · CONTROLS
         self.card(c, y, px(150), w, "04", "CONTROLS", GREEN)
@@ -7296,7 +8246,7 @@ class HUD:
         y += px(160)
 
         route = self.cfg.get("ai_route", "hybrid")
-        self.card(c, y, px(128), w, "02", "WHO DOES THE BIG JOBS", CYAN)
+        self.card(c, y, px(160), w, "02", "WHO DOES THE BIG JOBS", CYAN)
         cw2 = (w - 2 * m - px(30)) / 2
         caption = {"hybrid": "auto split + fallback", "claude": "everything big", "antigravity": "everything big",
                    "zehen": "only when asked"}
@@ -7318,7 +8268,23 @@ class HUD:
                "antigravity": "silent background Antigravity   PC stuff → ZEHEN",
                "zehen": "say \"ask Claude…\" or \"tell Antigravity…\""}[route]
         c.create_text(w / 2, y + px(116), text=how, fill=SUB, font=self.mono(7))
-        y += px(136)
+        ry, bm = y + px(124), self.cfg.get("ai_brain", "asked")
+        self.row(c, ry, w, "Works your PC", {"off": "the apps only answer; ZEHEN does PC tasks",
+                                             "asked": "\"ask Claude to open…\": it plans, ZEHEN does it",
+                                             "always": "every PC task planned by your app, checked by screenshot"}[bm])
+        cur = next(i for i, (k, _) in enumerate(BRAIN_MODES) if k == bm)
+        bw_, bx0 = px(50), x1 - px(50) * len(BRAIN_MODES)
+        self.cut(bx0, ry + px(5), x1, ry + px(25), px(5), fill="#061219", outline=HAIR)
+        kx = self.ease("brain", bx0 + cur * bw_)
+        self.cut(kx + px(2), ry + px(7), kx + bw_ - px(2), ry + px(23), px(4), fill="#0a2e38", outline=CYAN, state="disabled")
+        for i, (k, label) in enumerate(BRAIN_MODES):
+            bx = bx0 + i * bw_
+            if i != cur:
+                self.cut(bx + px(2), ry + px(7), bx + bw_ - px(2), ry + px(23), px(4), fill="#061219", outline="",
+                         tags=f"ai_brain_{i}")
+            c.create_text(bx + bw_ / 2, ry + px(15), text=label, fill=CYAN if i == cur else SUB,
+                          font=self.mono(8, True), tags=f"ai_brain_{i}")
+        y += px(168)
 
         n_mem = len(self.t.memory)
         self.card(c, y, px(120), w, "03", "MEMORY & REPLIES", GREEN, f"{n_mem} TURNS SAVED" if n_mem else "MEMORY ON")
@@ -7332,11 +8298,25 @@ class HUD:
             self.switch(c, x1, ry + px(15), on, tag, hov=hov)
             ry += px(30)
         model, known = self.cfg.get("ai_model", "auto"), self._models()
-        hov = self.row(c, ry, w, "Model", "quickest for questions, strongest for code" if model == "auto" else
-                       "Antigravity answers her with this" if known else "synced automatically in background",
-                       "ai_model")
-        c.create_text(x1, ry + px(15), text=fit(model.upper(), 20) + "  ▸", anchor="e", fill=TEXT if hov else CYAN,
-                      font=self.mono(8, True), tags="ai_model")
+        tier = model if model in ("auto", "fast", "best") else ""
+        pick = (known[pick_model(known, tier)] if tier in ("fast", "best") and known else model if not tier else "")
+        self.row(c, ry, w, "Model", {"auto": "Low for questions, High for code (saves your plan)",
+                                     "fast": "Low: the app's quickest model", "best": "High: the app's strongest model"}.get(
+                                         tier, "a model you picked") + (f" · {fit(pick, 22)}" if pick else ""))
+        cur = next((i for i, (k, _) in enumerate(MODEL_MODES) if k == tier), None)
+        bw_, bx0 = px(44), x1 - px(44) * len(MODEL_MODES)
+        self.cut(bx0, ry + px(5), x1, ry + px(25), px(5), fill="#061219", outline=HAIR)
+        if cur is not None:
+            kx = self.ease("model", bx0 + cur * bw_)
+            self.cut(kx + px(2), ry + px(7), kx + bw_ - px(2), ry + px(23), px(4), fill="#0a2e38", outline=CYAN,
+                     state="disabled")
+        for i, (k, label) in enumerate(MODEL_MODES):
+            bx = bx0 + i * bw_
+            if i != cur:
+                self.cut(bx + px(2), ry + px(7), bx + bw_ - px(2), ry + px(23), px(4), fill="#061219", outline="",
+                         tags=f"ai_model_{i}")
+            c.create_text(bx + bw_ / 2, ry + px(15), text=label, fill=CYAN if i == cur else SUB,
+                          font=self.mono(8, True), tags=f"ai_model_{i}")
         y += px(128)
         c.create_text(w / 2, y + px(6), text='"Zehen, what are my AI limits?"  ·  "ask Claude…"', fill=DIM,
                       font=self.mono(7))
@@ -7425,9 +8405,10 @@ class HUD:
     def draw_voice(self, c, y, w, now, mode):
         """Voice chip: the live wave, what it is doing and a hint. Returns the height used."""
         px, m, v = self.px, self.px(14), self.t.voice
-        label, col = {"loading": ("Starting", AMBER), "idle": ('Say "Zehen"', CYAN), "listening": ("Listening", GREEN),
+        say_it = f'Say "{fit(v.enroll_name() if v else wake_phrase(self.cfg), 18)}"'
+        label, col = {"loading": ("Starting", AMBER), "idle": (say_it, CYAN), "listening": ("Listening", GREEN),
                       "working": ((self.t.reply or "Working").strip()[:26], AMBER), "speaking": ("Speaking", GREEN),
-                      "enrolling": ('Say "Zehen"', CYAN),
+                      "enrolling": (say_it, CYAN),
                       "paused": ("Paused", AMBER), "off": ("Voice off", DIM)}[mode]
         line = ("go ahead" if mode == "listening" else f"{4 - v.enroll_left} of 3" if mode == "enrolling" else
                 (v.error if v and mode == "off" else "")
@@ -7465,7 +8446,7 @@ class HUD:
         if self.tut == len(TUTORIAL):
             title, hint = "You're all set 🚀", "Point at the pill to open this panel again."
         else:
-            _, _, title, hint = TUTORIAL[self.tut]
+            _, _, title, hint = (say_wake(x, self.cfg) for x in TUTORIAL[self.tut])
         self.chip(m, y, w - m, y + px(124), px(12), fill=CHIP, outline=GREEN if great else HAIR)
         c.create_text(m + px(12), y + px(14), text=f"TUTORIAL {min(self.tut + 1, len(TUTORIAL))}/{len(TUTORIAL)}",
                       anchor="w", fill=SUB, font=self.mono(9, True))
@@ -7978,7 +8959,8 @@ def selftest():
     assert len(parse_plan('{"do": [' + ", ".join(['{"type": "a"}'] * 8) + "]}")[1]) == 5
     assert run_powershell("Write-Output hello") == "hello"
     fake = SimpleNamespace(tokenizer=SimpleNamespace(phonemize=lambda t, lang: f"<{lang}:{t.strip()}>"))
-    assert tts_phonemes(fake, "I'm Noor. Say Zehen!") == "<en-us:I'm> <hi:नूर> <en-us:. Say> <hi:ज़ेहेन> <en-us:!>"
+    assert tts_phonemes(fake, "I'm नूर. Say Zehen!") == "<en-us:I'm> <hi:नूर> <en-us:. Say> <hi:ज़ेहेन> <en-us:!>"
+    assert SECRET_NAME.search("hey nur") and SECRET_NAME.search("is your name nour") and not SECRET_NAME.search("tour journal")
     assert run_powershell("Start-Sleep 5", timeout=1).startswith("(timed out")
     assert llm_endpoint({}) is None or os.environ.get("ZEHEN_API_KEY")
     assert llm_endpoint({"llm": {"api_key": "AIza" + "x" * 30}})[0].startswith("https://generativelanguage")
@@ -8027,6 +9009,7 @@ def selftest():
     assert unicode_events("é") == [(0x00E9, 0x0004), (0x00E9, 0x0006)]
     if sys.platform == "win32":
         assert ctypes.sizeof(_INPUT) == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
+        assert ctypes.sizeof(_MINPUT) == ctypes.sizeof(_INPUT)  # SendInput checks the size: mouse and keys alike
         assert isinstance(clipboard_text(), str)
     sent2 = []
     real_io = pyautogui.scroll, pyautogui.click, pyautogui.press
@@ -8172,6 +9155,93 @@ def selftest():
     assert strip_wake_prefix("the hen scroll down") == ("scroll down", True)
     assert strip_wake_prefix("open notepad") == ("open notepad", False)
     assert strip_wake_prefix("send message") == ("send message", False)
+    assert strip_wake_prefix("He Zehen opens Spotify.") == ("opens Spotify.", True)
+    # brain mode sends only the apps that match the task, never the whole list
+    fake_apps = [("Spotify", "s"), ("Defragment and Optimize Drives", "d"), ("VLC media player", "v"), ("Notepad", "n")]
+    assert brain_apps(fake_apps, "open Spotify and play lofi beats") == ["Spotify"]
+    assert brain_apps(fake_apps, "open notepad and write a list") == ["Notepad"]
+    assert brain_apps(fake_apps, "play some music") == []
+    # brain mode: the plan as lines, as Claude (read by OCR) or Antigravity writes it
+    say_l, acts_l, done_l = parse_plan("SAY: Opening Spotify.\nDO: open_app Spotify\nD0: wait 2\nDO: click text Search\n"
+                                       "DO: type lofi beats\nDONE: no")
+    assert say_l == "Opening Spotify." and done_l is False
+    assert acts_l == [{"open_app": "Spotify"}, {"wait": "2"}, {"click_text": "Search"}, {"type": "lofi beats"}]
+    assert parse_plan("SAY: Done, it's playing.\nDONE: yes") == ("Done, it's playing.", [], True)
+    assert parse_plan("SAY: Redrawing it. DO: draw circle 500 500 300 DO: wait 1 DONE: no") == (
+        "Redrawing it.", [{"draw": "circle 500 500 300"}, {"wait": "1"}], False)  # Antigravity's one-line reply
+    assert parse_plan("DO: `open app` Notepad\nDO: fly to the moon\nDO: fill_id 3: hello")[1] == [
+        {"open_app": "Notepad"}, {"fill_id": "3: hello"}]
+    assert parse_plan('{"say": "Hi.", "do": [{"press": "ctrl+t"}], "done": true}') == ("Hi.", [{"press": "ctrl+t"}], True)
+    # drawing: a forgiving script, the same shapes as strokes and as Excalidraw's clipboard
+    clock = parse_draw("Here you go:\ncircle 500 500 400; line 500 500 500 250\narrow 500,500 650,500\ntext 500 140 12\n"
+                       "rectangle 100 100 50 50\npoly 1 2 3 4 5 6\nbanana 1 2 3\ncircle 5O0 500 l00\ntext 10 10")
+    assert [k for k, _, _ in clock] == ["circle", "line", "arrow", "text", "rect", "poly", "circle"]
+    assert clock[3] == ("text", [500.0, 140.0], "12") and clock[6][1] == [500.0, 500.0, 100.0]
+    st, tx = draw_paths(clock)
+    assert len(st) == 8 and len(st[0]) == 73 and tx == [(500.0, 140.0, "12")]  # the arrow adds two head strokes
+    ex = json.loads(excalidraw_clip(clock))
+    assert ex["type"] == "excalidraw/clipboard" and [e["type"] for e in ex["elements"]][:4] == ["ellipse", "line", "arrow", "text"]
+    assert ex["elements"][3]["originalText"] == "12" and ex["elements"][2]["points"][-1] == [120.0, 0.0]
+    assert DRAW_JOB.search("ask claude to draw a cat") and not DRAW_JOB.search("open the drawer")
+    assert DRAW_JOB.search("c make a perfect circle in my painting and make a clock")
+    assert BASIC_SHAPE.search("open the painting and make a perfect circle") and not BASIC_SHAPE.search("draw a house")
+    assert DRAW_JOB.search("now make a square") and not DRAW_JOB.search("make a list of my files")
+    assert DRAW_JOB.search("zehen drawhouse this should be") and not DRAW_JOB.search("open the drawer") and not DRAW_JOB.search("they were drawn in")
+    assert ai_route("now make a square and a circle", "antigravity", ("claude", "antigravity")) is None
+    assert ai_route("ask antigravity to draw a cat", "antigravity", ("claude", "antigravity"))[0] == "antigravity"
+    one_line = parse_draw("line 80 820 920 820 rect 240 450 520 370 polygon 620 300 620 225 685 225 circle 685 140 20 text 500 60 My house")
+    assert [k for k, _, _ in one_line] == ["line", "rect", "polygon", "circle", "text"] and one_line[4][2] == "My house"
+    piped = parse_draw("rect 200 300 400 200 | line 200 300 400 300 | poly 1 2 3 4 | text 300 250 House")
+    assert piped[0][1] == [200.0, 300.0, 400.0, 200.0] and piped[2][1] == [1.0, 2.0, 3.0, 4.0] and piped[3][2] == "House"
+    small = fit_drawing(parse_draw("rect 300 300 200 200; line 300 300 400 200; line 500 300 400 200"))
+    xs = [v for _, n, _ in small for v in (n[0::2] if _ != "rect" else [n[0], n[0] + n[2]])]
+    assert round(min(xs)) == 213 and round(max(xs)) == 787 and round(small[1][1][3]) == 70  # fills the canvas, centred
+    assert not DRAW_JOB.search("make a new folder in documents") and not DRAW_JOB.search("open paint")
+    # speak back: smart answers questions and trouble, does tasks quietly
+    assert not speak_back("smart", "open spotify", "Opened Spotify.")
+    assert not speak_back("smart", "Can you open Notepad?", "Opened Notepad.")
+    assert not speak_back("smart", "search for flights to Goa", "Searching flights to Goa.")
+    assert speak_back("smart", "what time is it", "It's five o'clock.")
+    assert speak_back("smart", "open spotify", "I couldn't find Spotify on this PC.")
+    assert speak_back("smart", "play lofi on youtube", "Which one should I play? Say one, two or three?")
+    assert speak_back("smart", "read this", "The page says the meeting moved to Friday.")
+    assert speak_back("smart", "मौसम कैसा है", "आज मौसम साफ़ है।") and speak_back("smart", "weather kaisa hai", "Sunny.")
+    assert speak_back("smart", "I'm feeling tired today", "Take a short break.")
+    assert not speak_back("smart", "youtube kholo", "Opened YouTube.") and not speak_back("smart", "गाना चलाओ", "Playing.")
+    assert speak_back("smart", "kya time hai", "Five o'clock.")
+    assert not speak_back("off", "what time is it", "Five o'clock.")
+    assert speak_back("off", "delete my downloads", "That deletes 5 files. Say confirm or cancel.")
+    assert speak_back("always", "open spotify", "Opened Spotify.") and not speak_back("smart", "open spotify", "")
+    assert speak_back("smart", "click on the search bar", "Ready to type.")
+    assert not sane_transcript("PowerShell Prompt", ["Anaconda PowerShell Prompt"], "the house")
+    assert sane_transcript("open Spotify", ["Spotify"], "open spot if i") and sane_transcript("Spotify", ["Spotify"], "spotify")
+    assert strip_wake_prefix("He is going home") == ("He is going home", False)
+    # your own wake phrase: checked, learned word by word, and taken off the front of what Whisper heard
+    assert check_wake_phrase("Hey Jarvis") is None and check_wake_phrase("Hey Zehen") is None
+    assert all(check_wake_phrase(x) for x in ("hi", "hey", "open", "Hey you", "नूर", "Jarvis 2", "a b c d e"))
+    assert wake_core("Hey Jarvis") == ["jarvis"] and wake_core("Okay Mister Robot") == ["mister", "robot"]
+    assert wake_vosk_words({"wake_phrase": "Hey Jarvis"}) == ["jarvis", "hey jarvis", "ok jarvis", "okay jarvis"]
+    assert wake_vosk_words({}) == WAKE_WORDS and wake_vosk_words({"wake_phrase": "Hey Zehen"}) == WAKE_WORDS
+    assert say_wake("Just say Zehen.", {"wake_phrase": "Hey Jarvis"}) == "Just say Hey Jarvis."
+    assert say_wake("Just say Zehen.", {}) == "Just say Hey Zehen."
+    lw = Voice.__new__(Voice)
+    lw.words = wake_vosk_words({"wake_phrase": "Okay Mister Robot"})
+    assert lw._wake_start(["mister", "robot", "open"]) and lw._wake_start(["hey", "mister", "robot"])
+    assert not lw._wake_start(["mister", "open"])
+    try:
+        set_wake("Hey Jarvis")
+        assert strip_wake_prefix("Hey, Jarvis. Open Notepad") == ("Open Notepad", True)
+        assert strip_wake_prefix("Jervis, what time is it?") == ("what time is it?", True)
+        assert strip_wake_prefix("Jarvis") == ("", True)
+        assert strip_wake_prefix("open notepad") == ("open notepad", False)
+        assert strip_wake_prefix("Hey Zehen, open Spotify") == ("Hey Zehen, open Spotify", False)  # Zehen no longer
+        set_wake("Okay Mister Robot")
+        assert strip_wake_prefix("OK, Mister Robot, play some music") == ("play some music", True)
+        assert strip_wake_prefix("Mr. Robot play some music") == ("play some music", True)
+        set_wake("Hey Zehen")
+        assert WAKE_CORE == [] and strip_wake_prefix("Hey Zehen, open Spotify") == ("open Spotify", True)
+    finally:
+        set_wake(DEFAULT_WAKE)
     assert is_hallucination("Thank you for watching.", 0.3) and not is_hallucination("open spotify", 0.6)
     cleaned_say = clean_for_speech("Check **Dr. Smith** at https://example.com/a/b — 50% & more.")
     assert "**" not in cleaned_say and "https://" not in cleaned_say and "50 percent and more" in cleaned_say, cleaned_say
@@ -8373,6 +9443,19 @@ def selftest():
         stop_t = Tracker(None, {}, start=False)
         stop_t.ai_job = {"app": "claude", "t0": 0.0, "cancel": threading.Event(), "hwnd": None}
         assert stop_t._agent("Okay, now stop it.") == "Okay, stopped." and stop_t.ai_job is None
+        # her other name gets the secret line; with a request after it, the request is what runs
+        assert stop_t._agent("Hey Nur") in SECRET_REPLIES and stop_t._agent("Is your name Nour?") in SECRET_REPLIES
+        assert stop_t._agent("Nour, stop") not in SECRET_REPLIES
+        # brain mode: "ask Claude to <a PC task>" is planned round by round by the app (a fake one here) and done by ZEHEN
+        rounds, brain_t = [], Tracker(None, {}, start=False)
+        brain_t.ai_have = lambda: {"claude"}
+        replies = iter(["SAY: Opening it.\nDO: wait 0\nDONE: no", "SAY: Spotify is open.\nDONE: yes"])
+        brain_t._brain_chat = lambda key, msgs: (rounds.append((key, len(msgs))), next(replies))[1]
+        assert brain_t._agent("Ask Claude to open Spotify") == "Spotify is open."
+        assert rounds == [("claude", 2), ("claude", 4)] and brain_t.last_acts == [{"wait": "0"}]
+        brain_t.cfg["ai_brain"] = "off"  # switched off: the same request is not planned by the app
+        brain_t._hand_off = lambda key, req: f"handed {key}: {req}"
+        assert brain_t._agent("Ask Claude to open Spotify") == "handed claude: open Spotify"
         # Live step extraction, standalone "and Zehen." wake strip, and Claude telemetry parser
         assert strip_wake_prefix("and Zehen.") == ("", True)
         step_probe = []

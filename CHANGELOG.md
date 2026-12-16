@@ -4,6 +4,40 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.5.0] · 2026-12-16 · "Brain and hands"
+
+### Added
+- Drawing: "draw a clock", or "ask Claude to draw a cat". A short drawing script (one shape per line, safe to read
+  back by OCR) is pasted into Excalidraw as real shapes, or drawn stroke by stroke in Paint with the pencil and text tool
+- Brain mode: "ask Claude to <a PC task>" has Claude or Antigravity plan it while ZEHEN does it, with a screenshot
+  when it asks to look (or a step failed), so the app checks the result, until it says done. AI APPS › Works your PC:
+  Off / Asked / Always. Token diet: a typical task costs about 800 tokens of your plan, not 32,000: small
+  screenshots only when needed, only the apps that match the task, at most 5 rounds, a repeated plan stops it
+- Speak back: Off / Smart / Always (Settings, or say "talk less", "always talk back", "work silently"). Smart, the
+  default, answers questions in English or Hindi, speaks up when something went wrong or needs you, and does tasks
+  quietly with a tick in the pill
+- Hindi and Hinglish hearing offline: the quick English ear stays first (0.4 s); when it can't make sense of what
+  you said, Whisper small hears it again in Hindi (~2 s on a laptop CPU). Downloaded in the background after start
+- Groq hears English or Hindi by itself (`whisper-large-v3-turbo`); anything in another script falls back to the PC
+- Silero VAD v6.3, pinned by SHA-256: notices the end of a sentence over fan noise in 64 ms instead of 1.3 s
+- openWakeWord support for a trained "Hey Zehen" model (tools/train_hey_zehen.md), run on onnxruntime directly
+- Your own wake phrase: Settings › Wake word › CHANGE, type it, say it three times. It takes over only once all
+  three samples are in, and an unfinished try gives up after 90 s, so she is never left deaf
+- Website: a rope-swing game for the buddy in the Free AI grid, and a voice-first headline
+
+### Fixed
+- "Hey Zehen" now wakes her through the offline check too (before, only plain "Zehen" did until you trained
+  your voice), and sound-alike starts such as "He's going..." or "Hey, can you..." wake her only when Whisper
+  confirms the wake word
+- Drawing in Paint uses real mouse input, so no stroke is lost; a drawing fills the canvas, her own last drawing is
+  redrawn cleanly and yours is never drawn over (she opens a fresh Paint window instead)
+- Antigravity's replies arrive as one line: brain-mode steps and drawings in them are no longer lost
+- A bare "Zehen" can no longer make the online ear invent a request, and app names read back from Whisper's hints
+  are ignored instead of opened
+- Unclear English is no longer heard as Hindi: the multilingual model decides the language first
+- The pill says HEARING while it turns your words into text and THINKING while it plans, not WORKING
+- An AI app you have in front stays where it is; one behind your windows works unseen
+
 ## [0.4.0] · 2026-12-16 · "Your own plan"
 
 ### Added
@@ -91,7 +125,7 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   better speech recognition when the key is Groq's
 - Voice chip in the panel with a live orb: listening, thinking, speaking
 - Click and type inside any app by name through Windows UI Automation (`ui_list`, `click`), no vision model
-- Her name is Noor: she greets you at start-up and replies in a calm, quick style
+- She greets you at start-up and replies in a calm, quick style
 - The wake word only counts at the start of a phrase, so ordinary talk never wakes her
 - She learns how you say "Zehen" (three samples, MFCC and dynamic time warping, fully on the PC): accent-proof
   and far fewer false wakes than a speech model that has never heard the word

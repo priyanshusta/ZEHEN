@@ -79,7 +79,7 @@
       "description": "A one-minute film: say Hey Zehen and what you need, and ZEHEN fills in a spreadsheet, writes and sends an email with the file attached, books meetings, messages your team, files receipts and takes notes, using the Claude or Antigravity plan you already pay for.",
       "thumbnailUrl": "https://priyanshusta.github.io/ZEHEN/media/zehen-film.jpg",
       "contentUrl": "https://priyanshusta.github.io/ZEHEN/media/zehen-film.mp4",
-      "embedUrl": "https://priyanshusta.github.io/ZEHEN/#demo",
+      "embedUrl": "https://priyanshusta.github.io/ZEHEN/#new",
       "duration": "PT62S",
       "uploadDate": "2026-12-17"
     },
@@ -217,15 +217,13 @@
   body { background: var(--bg); color: var(--text); font: 17px/1.65 var(--body); overflow-x: hidden; }
   a { color: var(--cyan); text-decoration: none; }
 
-  /* atmosphere: perspective grid, vignette, scanlines */
+  /* atmosphere: perspective grid */
   .grid { position: fixed; inset: 0; z-index: -2; pointer-events: none;
     background:
       radial-gradient(ellipse at 50% 0%, rgba(0,229,255,.16), transparent 55%),
       linear-gradient(rgba(0,229,255,.06) 1px, transparent 1px) 0 0 / 64px 64px,
       linear-gradient(90deg, rgba(0,229,255,.06) 1px, transparent 1px) 0 0 / 64px 64px;
     mask-image: radial-gradient(ellipse at 50% 30%, #000 30%, transparent 80%); }
-  .scan { position: fixed; inset: 0; z-index: 50; pointer-events: none; opacity: .5;
-    background: repeating-linear-gradient(0deg, rgba(0,0,0,.18) 0 1px, transparent 1px 3px); }
 
   .wrap { width: min(1180px, 92vw); margin: 0 auto; }
   nav { display: flex; justify-content: space-between; align-items: center; padding: 26px 0; }
@@ -283,9 +281,6 @@
   .frame video { display: block; width: 100%; border: 1px solid var(--cyan-deep); }
   .frame .meta { display: flex; justify-content: space-between; font: 400 12px var(--mono); color: var(--muted); margin-top: 12px; letter-spacing: .08em; }
   .film-stage { position: relative; }
-  .sound-on { position: absolute; right: 18px; top: 18px; padding: 12px 24px; border-radius: 40px; border: 0; cursor: pointer;
-    font: 600 18px var(--sans, system-ui); color: #fff; background: linear-gradient(95deg, #06b6d4, #7c3aed); box-shadow: 0 12px 34px rgba(124, 58, 237, .45); }
-  .sound-on:hover { filter: brightness(1.08); }
   .reels { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-top: 36px; }
   .reels .frame { margin: 0; }
   .reels .meta span:first-child { color: var(--text); }
@@ -516,7 +511,7 @@
 </style>
 </head>
 <body>
-<div class="grid"></div><div class="scan"></div>
+<div class="grid"></div>
 
 <div class="wrap">
   <nav class="in">
@@ -539,7 +534,7 @@
       <p class="lede in d3">Free, open-source <b>J.A.R.V.I.S.</b> for Windows. Say <b>"Hey Zehen"</b> to control apps, read your screen, code, and draw — powered by your existing <b>Claude</b> or <b>Google Antigravity</b> plan, at zero extra cost.</p>
       <div class="cta in d4">
         <a class="btn solid" href="https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe">⬇ Download for Windows</a>
-        <a class="btn ghost" href="#demo">▶ Watch the film</a>
+        <a class="btn ghost" href="#new">▶ Watch the film</a>
         <a class="btn ghost" href="https://github.com/priyanshusta/ZEHEN">★ GitHub</a>
       </div>
       <div class="dl-note in d4">Free · Windows 10/11 · installs in one click · updates itself</div>
@@ -638,15 +633,12 @@
   <div class="wrap reveal">
     <div class="eyebrow">// What she does · v0.5</div>
     <h2>Watch her work.</h2>
-    <p class="sub">ZEHEN's glass cursor glides to every click, reads your screen on-device, and works in English, Hindi, or Hinglish.</p>
-    <div class="stage" id="stage" aria-label="Animated illustration of ZEHEN's cursor at work">
-      <div class="bar"><i></i><i></i><i></i><span>youtube.com</span></div>
-      <div class="search" data-t="search"></div>
-      <div class="signin">Sign in</div>
-      <div class="vids"><div class="vid" data-t="first"></div><div class="vid"></div><div class="vid"></div></div>
-      <div class="say" id="say"></div>
-      <div class="buddy" id="worker"><div class="chip"><span class="ico"></span><span class="txt"></span></div></div>
-      <span class="note">ILLUSTRATION</span>
+    <p class="sub">Say “Hey Zehen”, then what you need. She fills the spreadsheet, writes the email, attaches the file and sends it, then books your meetings, answers your team, files receipts and takes the notes.</p>
+    <div class="frame film">
+      <div class="film-stage">
+        <video id="film" src="media/zehen-film.mp4" poster="media/zehen-film.jpg" playsinline controls preload="metadata" aria-label="Meet ZEHEN: a one-minute film of ZEHEN doing everyday computer work from a spoken request"></video>
+      </div>
+      <div class="meta"><span class="rec">Meet ZEHEN · 1920×1080 · 1 min</span><span>press play · with sound</span></div>
     </div>
     <div class="features">
       <div class="feature"><div class="n">01</div><h3>Your existing AI plan</h3><p>Hands coding, writing, and drawings to your Claude or Antigravity app silently—or runs offline with Qwen3.</p></div>
@@ -661,17 +653,8 @@
 
 <section id="demo">
   <div class="wrap reveal">
-    <div class="eyebrow">// Meet ZEHEN · one minute</div>
+    <div class="eyebrow">// Real screen recordings</div>
     <h2>Say it. Watch your PC do it.</h2>
-    <p class="sub">Say “Hey Zehen”, then what you need. She fills the spreadsheet, writes the email, attaches the file and sends it, and handles the rest of your busywork too.</p>
-    <div class="frame film">
-      <div class="film-stage">
-        <video id="film" src="media/zehen-film.mp4" poster="media/zehen-film.jpg" autoplay muted loop playsinline controls preload="metadata" aria-label="Meet ZEHEN: a one-minute film of ZEHEN doing everyday computer work from a spoken request"></video>
-        <button class="sound-on" type="button" onclick="const v=document.getElementById('film');v.muted=false;v.currentTime=0;v.play();this.remove();">🔊 Sound on</button>
-      </div>
-      <div class="meta"><span class="rec">Meet ZEHEN · 1920×1080 · 1 min</span><span>with voice and music</span></div>
-    </div>
-    <div class="eyebrow" style="margin-top:64px">// Real screen recordings</div>
     <p class="sub">You just talk. Your own Claude plan does the thinking inside Antigravity, hidden in the background, and ZEHEN does the work on your screen with a real mouse: colours, fills, charts, one after another.</p>
     <div class="reels">
       <figure class="frame">
@@ -864,59 +847,6 @@ cd ZEHEN
     if (href.includes("github.com/priyanshusta/ZEHEN/fork")) return ["Fork on GitHub", "go"];
     if (href.includes("github.com")) return ["Open on GitHub", "go"];
     return [text.length > 26 ? "Open link" : text || "Open link", "go"];
-  }
-  {
-    const stage = document.getElementById("stage"), w = document.getElementById("worker");
-    w.insertAdjacentHTML("afterbegin", drop("bg-worker"));
-    const chip = w.querySelector(".chip"), sayEl = document.getElementById("say"), pupils = w.querySelector(".pupils");
-    const search = stage.querySelector("[data-t=search]"), first = stage.querySelector("[data-t=first]");
-    const wait = ms => new Promise(r => setTimeout(r, ms));
-    let seen = false, pos = [24, 60], look = null, gx = 0, gy = 0, mx = innerWidth / 2, my = innerHeight / 2;
-    addEventListener("pointermove", e => { mx = e.clientX; my = e.clientY; }, { passive: true });
-    new IntersectionObserver(([e]) => seen = e.isIntersecting, { threshold: .3 }).observe(stage);
-    const place = ([x, y]) => w.style.transform = `translate(${x - 8}px, ${y - 8}px)`;  // its tip on the spot
-    place(pos);
-    (function eyes() {
-      const r = w.getBoundingClientRect(), s = stage.getBoundingClientRect();
-      const [tx, ty] = look ? [s.left + look[0], s.top + look[1]] : [mx, my];
-      const dx = tx - (r.left + r.width * .54), dy = ty - (r.top + r.height * .56), d = Math.hypot(dx, dy) || 1;
-      const k = Math.min(1, d / (r.width * 2)) * 2.4;
-      gx += (dx / d * k - gx) * .2; gy += (dy / d * k - gy) * .2;
-      pupils.setAttribute("transform", `translate(${gx.toFixed(2)} ${gy.toFixed(2)})`);
-      requestAnimationFrame(eyes);
-    })();
-    async function glide(to, label, icon) {
-      chip.querySelector(".txt").textContent = label || "";
-      chip.querySelector(".ico").innerHTML = ICON[icon] || "";
-      chip.classList.toggle("on", !!label);
-      look = to;
-      if (!still) await w.animate([{ transform: `translate(${pos[0] - 8}px, ${pos[1] - 8}px)` },
-        { transform: `translate(${to[0] - 8}px, ${to[1] - 8}px)` }], { duration: 520, easing: "cubic-bezier(.77,0,.175,1)" }).finished;
-      pos = to; place(to);
-    }
-    function tap([x, y]) {
-      const r = document.createElement("div"); r.className = "ripple"; r.style.left = x + "px"; r.style.top = y + "px";
-      stage.appendChild(r); setTimeout(() => r.remove(), 400);
-      w.classList.add("happy"); setTimeout(() => w.classList.remove("happy"), 450);
-    }
-    const spot = el => { const s = stage.getBoundingClientRect(), r = el.getBoundingClientRect();
-      return [r.left - s.left + Math.min(60, r.width / 3), r.top - s.top + r.height / 2]; };
-    (async function work() {
-      for (;;) {
-        while (!seen) await wait(300);
-        search.textContent = ""; search.classList.remove("focus"); first.classList.remove("playing"); look = null;
-        sayEl.innerHTML = "<b>YOU ›</b> Zehen, search lofi beats and play the first one"; await wait(1600);
-        let at = spot(search);
-        await glide(at, "Typing", "type"); tap(at); search.classList.add("focus");
-        for (const ch of "lofi beats") { search.textContent += ch; await wait(still ? 0 : 55); }
-        await wait(500);
-        at = spot(first);
-        await glide(at, "Playing the first video", "play"); tap(at); first.classList.add("playing");
-        sayEl.innerHTML = "<b>ZEHEN ›</b> Playing it now."; await wait(1600);
-        chip.classList.remove("on");
-        await glide([24, 60]); look = null; await wait(2600);
-      }
-    })();
   }
   if (matchMedia("(hover: hover) and (pointer: fine)").matches) {
     const c = document.createElement("div");

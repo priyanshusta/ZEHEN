@@ -20,9 +20,9 @@
 
 <br>
 
-<a href="https://priyanshusta.github.io/ZEHEN/#demo"><img src="docs/media/zehen-film.jpg" alt="Meet ZEHEN: your PC, by voice. Say Hey Zehen, and ZEHEN fills in the spreadsheet, writes the email, attaches the file and sends it" width="100%"></a>
+<a href="https://priyanshusta.github.io/ZEHEN/#new"><img src="docs/media/zehen-film.jpg" alt="Meet ZEHEN: your PC, by voice. Say Hey Zehen, and ZEHEN fills in the spreadsheet, writes the email, attaches the file and sends it" width="100%"></a>
 
-<b><a href="https://priyanshusta.github.io/ZEHEN/#demo">▶ Watch the one-minute film, with sound</a></b><br><sub>One sentence, and the spreadsheet, the email and the attachment are done, plus the rest of your busywork.</sub>
+<b><a href="https://priyanshusta.github.io/ZEHEN/#new">▶ Watch the one-minute film, with sound</a></b><br><sub>One sentence, and the spreadsheet, the email and the attachment are done, plus the rest of your busywork.</sub>
 
 <br><br>
 

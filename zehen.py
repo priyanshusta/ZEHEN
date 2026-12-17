@@ -99,7 +99,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.5.1"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.2"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -3350,8 +3350,12 @@ CAN_DO = ("I run your PC by voice. I open apps and websites, click, type, fill i
           "windows and files, play music and videos, and do whole tasks step by step. Bigger jobs, like writing, research "
           "or code, I hand to your own Claude or Antigravity and do the steps on your PC. I can paint and draw diagrams too, "
           "in English or Hindi. Just tell me what you need.")
-DRAW_SHORT = ("\n\n(Drawing script only, same format as before. To change your last drawing, send the whole new "
-              "version: I repaint it.)")
+# the follow-up brief: short, yet whole on its own. Claude keeps whatever chat you last opened, so "same format as
+# before" could land in a chat that never saw the format (it answered "paste it once"): the grammar always goes along
+DRAW_SHORT = ("\n\n(ZEHEN draws your reply: ONLY a drawing script, one shape per line, on a 1600 x 900 canvas: "
+              "circle cx cy r | ellipse cx cy rx ry | line x1 y1 x2 y2 | rect x y w h | polygon, curve or blob x1 y1 x2 y2 "
+              "x3 y3 ... | text x y words. Colour: end a shape with fill <colour> and/or color <colour>; list shapes back "
+              "to front. To change your last drawing, send the whole new version: I repaint it.)")
 NEW_PICTURE = re.compile(r"\b(?:new|another|fresh|blank|separate|second)\s+(?:painting|picture|drawing|canvas|page|"
                          r"paint|one|sketch|image)\b")
 DRAW_EDIT = re.compile(r"\b(?:make|change|add|remove|erase|delete|move|put|replace|recolou?r|colou?r|fill|bigger|"
@@ -9694,6 +9698,7 @@ def selftest():
     assert strip_wake_prefix("wake me up at 7") == ("wake me up at 7", False)
     assert is_prompt_echo("Zehen, Claude, Antigravity.", "") and is_prompt_echo("Claude, Antigravity.", "the hen")
     assert not is_prompt_echo("ask Claude to review this file", "ask claude")
+    assert "1600 x 900" in DRAW_SHORT and "circle cx cy r" in DRAW_SHORT and len(DRAW_SHORT) < len(DRAW_BRIEF) / 2
     import tempfile
     global BASE, INSTALLED
     real_base, real_inst = BASE, INSTALLED

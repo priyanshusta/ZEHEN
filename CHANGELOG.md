@@ -4,6 +4,18 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-17
+
+### Fixed
+- Drawing follow-ups to Claude or Antigravity now carry a compact version of the drawing format, so a request
+  that lands in a chat that never saw the format (for example after you switched conversations) still gets a
+  drawing script back instead of "paste the format first".
+
+### Changed
+- Installer: light theme in ZEHEN's colours, the mascot acting out each task live, and a finish that always
+  reaches 100%. Site: the swing game's trail is a short motion blur.
+
+
 ## [0.5.1] - 2026-12-17
 
 ### Changed

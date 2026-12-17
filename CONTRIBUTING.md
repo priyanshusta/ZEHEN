@@ -52,3 +52,8 @@ the HUD draws it. Keep it that way, and keep new feel-related numbers in the tun
 ## Code of conduct
 
 Be kind. See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+
+## Licence
+
+ZEHEN is under the [GNU AGPL-3.0](LICENSE). By sending a pull request you agree that your contribution is shared under
+the same licence. The ZEHEN name, logo and mascot stay the author's: see [TRADEMARKS.md](TRADEMARKS.md).

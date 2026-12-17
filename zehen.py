@@ -8,6 +8,10 @@ Quit:     the X on the guide panel. Touch the real mouse/touchpad and ZEHEN lets
 Settings: %USERPROFILE%\.zehen.json  ("main_hand": "Left" for left-handers, "apps": [names for the launcher])
 Voice:    say "Zehen, open Spotify". Free cloud key (faster): panel > Get key > Paste key, or env ZEHEN_API_KEY.
           No key: a small offline model downloads on first use (needs ~1.6 GB free disk). "voice": false turns it off
+
+Copyright (C) 2026 priyanshusta. Free software under the GNU Affero General Public License v3.0 only (LICENSE):
+use it, change it and share it, but every copy you share or run for others stays under the same licence, with
+its source and this notice. The name ZEHEN, its logo and the buddy mascot are not part of the licence (TRADEMARKS.md).
 """
 import ast
 import collections

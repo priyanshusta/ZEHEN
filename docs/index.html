@@ -60,7 +60,7 @@
         "Built-in offline Qwen3 fallback plus optional free-tier Ollama, Groq, Gemini, OpenRouter, NVIDIA or OpenAI-compatible servers",
         "Bonus: webcam hand-gesture mouse with pinch click, scroll, two-hand zoom and air-writing"
       ],
-      "license": "https://opensource.org/licenses/MIT",
+      "license": "https://www.gnu.org/licenses/agpl-3.0.html",
       "isAccessibleForFree": true,
       "offers": {
         "@type": "Offer",
@@ -125,7 +125,7 @@
           "name": "Is ZEHEN a free, open-source Tony Stark / J.A.R.V.I.S. for Windows?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. ZEHEN is MIT licensed, completely free with no paid tier or account, and inspired by Tony Stark's J.A.R.V.I.S. and holographic HUD. You can control the cursor with hand gestures through your webcam and command Windows by voice with local or free cloud AI planning."
+            "text": "Yes. ZEHEN is open source under AGPL-3.0, completely free with no paid tier or account, and inspired by Tony Stark's J.A.R.V.I.S. and holographic HUD. You can control the cursor with hand gestures through your webcam and command Windows by voice with local or free cloud AI planning."
           }
         },
         {
@@ -739,7 +739,7 @@ cd ZEHEN
     <div class="faq">
       <details id="subscription"><summary>Does ZEHEN work with my Claude or Google Antigravity subscription?</summary><p>Yes, at no extra cost and with no API key. Install the <a href="https://claude.com/download" target="_blank" rel="noopener">Claude</a> or <a href="https://antigravity.google/download" target="_blank" rel="noopener">Antigravity</a> desktop app and sign in once. Then say &quot;Hey Zehen, ask Claude to write a cover letter&quot; or &quot;tell Antigravity to fix the login bug&quot;: ZEHEN runs it silently in the background, waits for the reply, and speaks the gist back to you. In Hybrid mode code goes to Antigravity, writing to Claude, and quick PC tasks stay with ZEHEN. Say &quot;use Claude from now on&quot; to send it everything, or &quot;stop&quot; to cancel. Out of credits? ZEHEN warns you and falls back automatically to your API key or offline brain. If the app is open on your screen, ZEHEN leaves your window alone. It works the app through Windows UI Automation, which Anthropic and Google don't officially support, so check their terms before relying on it.</p></details>
       <details id="no-new-sub"><summary>Do I need to buy a new AI subscription or API key to use ZEHEN?</summary><p>No. ZEHEN is free and open-source and runs directly on the Claude or Google Antigravity desktop subscription you already pay for—no API key and no second subscription needed. Without either plan, it also works offline with its built-in Qwen3 model, local Ollama, or optional free-tier API keys.</p></details>
-      <details><summary>Is ZEHEN a free, open-source Tony Stark / J.A.R.V.I.S. for Windows?</summary><p>Yes. ZEHEN is MIT licensed, completely free with no paid tier or account, and inspired by Tony Stark's J.A.R.V.I.S. and holographic HUD. You can control the cursor with hand gestures through your webcam and command Windows by voice with local or free cloud AI planning.</p></details>
+      <details><summary>Is ZEHEN a free, open-source Tony Stark / J.A.R.V.I.S. for Windows?</summary><p>Yes. ZEHEN is open source under AGPL-3.0, completely free with no paid tier or account, and inspired by Tony Stark's J.A.R.V.I.S. and holographic HUD. You can control the cursor with hand gestures through your webcam and command Windows by voice with local or free cloud AI planning.</p></details>
       <details><summary>Can I control my computer as a webcam virtual mouse without gloves or Leap Motion?</summary><p>Yes. ZEHEN uses MediaPipe to track 21 landmarks per hand from any standard laptop or USB webcam and drives the real Windows mouse cursor, clicks, dragging, scrolling, zoom, app switching, and air-writing. No gloves, IR sensors, or depth cameras are required.</p></details>
       <details><summary>Does ZEHEN work offline with a local LLM or Ollama?</summary><p>Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-to-text (<code>faster-whisper</code>), neural TTS (Kokoro 82M), and planning via the built-in 1.1 GB Qwen3 1.7B model all run offline. You can also point the <code>llm</code> config at any local OpenAI-compatible server such as Ollama or LM Studio.</p></details>
       <details><summary>Can ZEHEN see my screen?</summary><p>Yes, when you ask about it. For requests like &quot;what's on my screen&quot;, &quot;summarise this page&quot; or &quot;explain this error&quot;, ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini or OpenAI key it also sends a screenshot so the model can see layout and images. &quot;Click on Download now&quot; finds the words on screen even in pictures or apps with no accessible names. Turn it off with &quot;screen&quot;: false, or keep pictures local with &quot;vision&quot;: false.</p></details>
@@ -756,7 +756,7 @@ cd ZEHEN
 <div class="wrap">
   <footer>
     <span>◉ ZEHEN · created by <a href="https://github.com/priyanshusta">@priyanshusta</a></span>
-    <span>MIT License · 2026</span>
+    <span>AGPL-3.0 License · 2026</span>
   </footer>
 </div>
 <div class="bigname" aria-hidden="true">ZEHEN</div>

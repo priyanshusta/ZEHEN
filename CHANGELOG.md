@@ -4,6 +4,11 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+### Changed
+- Licence: ZEHEN is now under the GNU AGPL-3.0 (it was MIT). Free to use, change and share; every copy
+  shared or run for others stays open under the same licence. Releases before this change stay MIT. The name,
+  logo and mascot are covered by TRADEMARKS.md
+
 ### Added
 - Stop anything: press Esc (your own key; hers don't count) or say "stop". A drawing ends at its next stroke,
   a job in Claude or Antigravity is cancelled, and the pill says "Stopped."

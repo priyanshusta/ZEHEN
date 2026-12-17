@@ -10,7 +10,7 @@
 
 [![GitHub stars](https://img.shields.io/github/stars/priyanshusta/ZEHEN?style=flat-square&labelColor=08121a&color=00e5ff)](https://github.com/priyanshusta/ZEHEN/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/priyanshusta/ZEHEN?style=flat-square&labelColor=08121a&color=00e5ff)](https://github.com/priyanshusta/ZEHEN/network/members)
-[![License: MIT](https://img.shields.io/badge/license-MIT-00e5ff?style=flat-square&labelColor=08121a)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-00e5ff?style=flat-square&labelColor=08121a)](LICENSE)
 ![Windows 10 and 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-00e5ff?style=flat-square&labelColor=08121a)
 ![Python 3.10 or newer](https://img.shields.io/badge/python-3.10%2B-00e5ff?style=flat-square&labelColor=08121a)
 ![Camera stays local](https://img.shields.io/badge/camera-never%20leaves%20PC-3dff9a?style=flat-square&labelColor=08121a)
@@ -86,7 +86,7 @@ Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robot
 | **Spoken replies** | Offline Kokoro 82M (`int8`) neural TTS | Robotic `pyttsx3` system voice | None |
 | **Your existing AI plan** | Hands big jobs to the **Claude** or **Google Antigravity** desktop app you already pay for, no API key | None | None |
 | **AI brain flexibility** | Free cloud (Groq, Gemini, OpenRouter, NVIDIA), Ollama on your PC, OpenAI, custom **or** offline Qwen3 1.7B via `llama.cpp` | Single paid OpenAI key hardcoded | None |
-| **Setup &amp; footprint** | Single file `zehen.py`, automatic first-run checklist (`~0.7 GB` RAM), MIT license | Fragile manual dependencies | Toy script |
+| **Setup &amp; footprint** | Single file `zehen.py`, automatic first-run checklist (`~0.7 GB` RAM), AGPL-3.0 license | Fragile manual dependencies | Toy script |
 
 ## Quick Start
 
@@ -331,7 +331,7 @@ Report vulnerabilities or review full security guidelines in [SECURITY.md](SECUR
 <details>
 <summary><b>Is ZEHEN a free, open-source Tony Stark / J.A.R.V.I.S. for Windows?</b></summary>
 <br>
-Yes. ZEHEN is MIT-licensed, completely free with no paid tier or account, and inspired by Tony Stark's J.A.R.V.I.S. and holographic HUD. You can control the cursor with hand gestures through your webcam and command Windows by voice with local or free cloud AI planning.
+Yes. ZEHEN is open source under AGPL-3.0, completely free with no paid tier or account, and inspired by Tony Stark's J.A.R.V.I.S. and holographic HUD. You can control the cursor with hand gestures through your webcam and command Windows by voice with local or free cloud AI planning.
 </details>
 
 <details>
@@ -382,7 +382,8 @@ Not yet. Window automation, Start menu lookup, Windows ink handwriting recogniti
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Dev setup, architecture map, and pull request checklist.
 - [CHANGELOG.md](CHANGELOG.md) — Release notes and development history.
 - [SECURITY.md](SECURITY.md) — Local execution risks and responsible disclosure.
-- [MIT License](LICENSE) — Permissive open-source license.
+- [AGPL-3.0 License](LICENSE) — Free to use, change and share; every copy you share or run for others stays open under the same licence.
+- [TRADEMARKS.md](TRADEMARKS.md) — The ZEHEN name, logo and mascot belong to the author: forks say "based on ZEHEN".
 
 If ZEHEN inspired an experiment or saved you clicks, star the repository to help more Windows users find it, or [fork ZEHEN](https://github.com/priyanshusta/ZEHEN/fork) to add custom gestures, HUD widgets, or macOS/Linux support.
 
@@ -391,5 +392,5 @@ If ZEHEN inspired an experiment or saved you clicks, star the repository to help
 [MediaPipe](https://github.com/google-ai-edge/mediapipe) (hand landmarks), [Vosk](https://alphacephei.com/vosk/) (offline wake word), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (local speech-to-text), [Kokoro](https://github.com/hexgrad/kokoro) &amp; [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) (offline neural voice), [Qwen3](https://github.com/QwenLM/Qwen3) &amp; [llama.cpp](https://github.com/ggml-org/llama.cpp) (local CPU inference), [Python-UIAutomation-for-Windows](https://github.com/yinkaisheng/Python-UIAutomation-for-Windows) (accessible UI control), and the One Euro filter by Casiez, Roussel, and Vogel.
 
 <div align="center">
-<sub>Created by <a href="https://github.com/priyanshusta">@priyanshusta</a> · <a href="LICENSE">MIT License</a></sub>
+<sub>Created by <a href="https://github.com/priyanshusta">@priyanshusta</a> · <a href="LICENSE">AGPL-3.0 License</a></sub>
 </div>

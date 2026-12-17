@@ -70,7 +70,7 @@
       <circle cx="299" cy="345" r="5" fill="#00e5ff"><animate attributeName="opacity" values="1;.25;1" dur="2.1s" repeatCount="indefinite"/></circle>
       <text x="314" y="350" fill="#00e5ff">VOICE AGENT</text>
       <rect x="456" y="326" width="224" height="38" rx="19" fill="none" stroke="#007a8a"/>
-      <text x="478" y="350" fill="#6f9aa3">MIT · FREE FOREVER</text>
+      <text x="478" y="350" fill="#6f9aa3">AGPL-3.0 · FREE FOREVER</text>
     </g>
   </g>
   <rect x=".5" y=".5" width="1279" height="419" rx="22" fill="none" stroke="#00e5ff" stroke-opacity=".35"/>

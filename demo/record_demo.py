@@ -351,7 +351,7 @@ def main():
         hud.panel.withdraw()
         put()
         outro = card(root, W, H, [("◉ ZEHEN", 64, zehen.CYAN), ("github.com/priyanshusta/ZEHEN", 24, zehen.TEXT),
-                                  ("open source · MIT · real app, scripted hand", 13, zehen.DIM)])
+                                  ("open source · AGPL-3.0 · real app, scripted hand", 13, zehen.DIM)])
         yield from hold(3.0)
         outro.destroy()
 

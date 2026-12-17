@@ -4,6 +4,20 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-17
+
+### Changed
+- Wake-up: after "Hey Zehen" (or "Wake up") on its own, she keeps listening for what you say next instead of
+  ending the turn; more ways of hearing her name; Whisper reading back its own spelling prompt is ignored.
+- Antigravity: requests are sent through UI Automation in the background; your open window is never hidden,
+  moved, minimised or taken off the taskbar.
+- First run is faster: models download in parallel, and the 1.1 GB offline brain is skipped when Claude or
+  Antigravity is installed (it still downloads on demand).
+- Installer: files download in parallel, copies already on the PC are reused, only missing libraries are installed
+  (with uv when present), and a live demo, spinner, percentage and timer show it working.
+- Site: the footer wordmark and the mascot react when you rest the pointer on them.
+
+
 ### Added
 - Site and README: a "ZEHEN vs ChatGPT Skydive" comparison (table and FAQ), clearer film captions.
 - "Meet ZEHEN", a one-minute launch film (Remotion), on the site and in the README: one spoken request fills a

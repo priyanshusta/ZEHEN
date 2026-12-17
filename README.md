@@ -27,7 +27,13 @@
 </tr>
 </table>
 
-<sub>Real screen recordings of ZEHEN on Windows 11. Your own Claude plan thinks inside Antigravity, hidden in the background. <a href="https://priyanshusta.github.io/ZEHEN/#demo">Watch them in 1080p</a> · <a href="docs/media/zehen-demo.gif">Hand-gesture demo</a></sub>
+<sub>Real screen recordings of ZEHEN on Windows 11. Your own Claude plan thinks inside Antigravity, hidden in the background. <a href="https://priyanshusta.github.io/ZEHEN/#demo">Watch them in 1080p</a></sub>
+
+<br><br>
+
+<a href="https://priyanshusta.github.io/ZEHEN/#demo"><img src="docs/media/zehen-demo.gif" alt="ZEHEN bonus: hand-gesture mouse on Windows, moving the cursor, clicking, scrolling, zooming and writing in the air with a webcam" width="100%"></a>
+
+<sub><b>Bonus: your webcam becomes a mouse.</b> Point, pinch to click, scroll, zoom with two hands, write in the air. Recorded live on a standard laptop webcam.</sub>
 
 </div>
 

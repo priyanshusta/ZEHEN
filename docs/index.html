@@ -276,10 +276,8 @@
   .reels .frame { margin: 0; }
   .reels .meta span:first-child { color: var(--text); }
   @media (max-width: 900px) { .reels { grid-template-columns: 1fr; } }
-  .bonus { margin-top: 34px; }
-  .bonus summary { cursor: pointer; font: 500 14px var(--mono); color: var(--muted); letter-spacing: .06em; }
-  .bonus summary span { opacity: .6; }
-  .bonus[open] summary { color: var(--cyan); }
+  .bonus { margin-top: 64px; }
+  .bonus h3 { font-size: clamp(22px, 2.6vw, 30px); margin: 8px 0 6px; }
   .rec::before { content: "● "; color: #ff4d6d; animation: blink 1s steps(2) infinite; }
 
   /* features */
@@ -662,13 +660,15 @@
         <figcaption class="meta"><span class="rec">“…a bar chart… now a pie chart… a flowchart”</span><span>Excalidraw</span></figcaption>
       </figure>
     </div>
-    <details class="bonus">
-      <summary>Bonus: the hand-gesture mouse <span>· 41s</span></summary>
+    <div class="bonus">
+      <div class="eyebrow">// Bonus · hands instead of voice</div>
+      <h3>Your webcam becomes a mouse.</h3>
+      <p class="sub">Point to move, pinch to click, two fingers to scroll, two hands to zoom, and write words in the air. Captured live in 1080p.</p>
       <div class="frame">
-        <video src="media/zehen-demo.mp4" poster="media/zehen-demo.gif" muted loop playsinline controls preload="none"></video>
+        <video src="media/zehen-demo.mp4" poster="media/zehen-demo.gif" autoplay muted loop playsinline controls preload="metadata" aria-label="ZEHEN hand-gesture mouse: moving the cursor, clicking, scrolling, zooming and writing in the air with a webcam"></video>
         <div class="meta"><span class="rec">REC · 1920×1080 · 41s</span><span>hand gestures, air-writing, launcher</span></div>
       </div>
-    </details>
+    </div>
   </div>
 </section>
 

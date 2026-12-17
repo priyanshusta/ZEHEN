@@ -20,6 +20,12 @@
 
 <br>
 
+<a href="https://priyanshusta.github.io/ZEHEN/#demo"><img src="docs/media/zehen-film.webp" alt="Meet ZEHEN: say Hey Zehen, and ZEHEN fills in the spreadsheet, writes the email, attaches the file and sends it" width="100%"></a>
+
+<sub><b>Meet ZEHEN.</b> One sentence, and the spreadsheet, the email and the attachment are done. <a href="https://priyanshusta.github.io/ZEHEN/#demo">Watch the 51-second film in 1080p with sound</a>.</sub>
+
+<br><br>
+
 <table>
 <tr>
 <td width="50%" align="center"><a href="https://priyanshusta.github.io/ZEHEN/#demo"><img src="docs/media/zehen-paints.webp" alt="ZEHEN demo: one sentence, and ZEHEN paints a colourful outer-space scene across a whole Microsoft Paint page with the real mouse" width="100%"></a><br><sub><b>“Hey Zehen, paint an outer-space scene”</b><br>A whole page in Paint: real strokes, colours, fills.</sub></td>
@@ -389,7 +395,7 @@ If ZEHEN inspired an experiment or saved you clicks, star the repository to help
 
 ## Acknowledgements
 
-[MediaPipe](https://github.com/google-ai-edge/mediapipe) (hand landmarks), [Vosk](https://alphacephei.com/vosk/) (offline wake word), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (local speech-to-text), [Kokoro](https://github.com/hexgrad/kokoro) &amp; [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) (offline neural voice), [Qwen3](https://github.com/QwenLM/Qwen3) &amp; [llama.cpp](https://github.com/ggml-org/llama.cpp) (local CPU inference), [Python-UIAutomation-for-Windows](https://github.com/yinkaisheng/Python-UIAutomation-for-Windows) (accessible UI control), and the One Euro filter by Casiez, Roussel, and Vogel.
+[MediaPipe](https://github.com/google-ai-edge/mediapipe) (hand landmarks), [Vosk](https://alphacephei.com/vosk/) (offline wake word), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (local speech-to-text), [Kokoro](https://github.com/hexgrad/kokoro) &amp; [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) (offline neural voice), [Qwen3](https://github.com/QwenLM/Qwen3) &amp; [llama.cpp](https://github.com/ggml-org/llama.cpp) (local CPU inference), [Python-UIAutomation-for-Windows](https://github.com/yinkaisheng/Python-UIAutomation-for-Windows) (accessible UI control), and the One Euro filter by Casiez, Roussel, and Vogel. The launch film uses "Unpretentious Reveal" by [Drakensson](https://freesound.org/people/Drakensson/sounds/529381) (CC0), sound effects made with [earshot](https://github.com/Leonxlnx/earshot), and a Kokoro voice.
 
 <div align="center">
 <sub>Created by <a href="https://github.com/priyanshusta">@priyanshusta</a> · <a href="LICENSE">AGPL-3.0 License</a></sub>

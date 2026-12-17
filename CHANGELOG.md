@@ -5,6 +5,12 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 ## [Unreleased]
 
 ### Added
+- Stop anything: press Esc (your own key; hers don't count) or say "stop". A drawing ends at its next stroke,
+  a job in Claude or Antigravity is cancelled, and the pill says "Stopped."
+- Change the same picture: "make the sun bigger", "add a cloud", "erase the tree" go back to your AI app, which
+  sends the whole new version; ZEHEN repaints it on her own canvas. "A new painting" opens a fresh Paint window,
+  and a picture of yours is never painted over
+- Shorter prompts: the AI app gets the full drawing brief once per chat, then a one-line reminder
 - Colour: "paint a colourful…" gives every shape a fill and outline colour (`fill gold color orange`). In Excalidraw
   they're solid fills; in Paint ZEHEN picks the nearest palette colour by eye and pours the Fill bucket, checking on
   a screenshot first that it can't spill, and undoing it at once if it ever does
@@ -18,6 +24,7 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   so clouds, trees, hills, smoke and water come out hand-sketched instead of boxy, in Paint and in Excalidraw
 
 ### Fixed
+- Whisper looping on background noise ("I'm not going to be. I'm not going to be.") is ignored, not sent to your app
 - A drawing script from Claude or Antigravity was thrown away as an "echo" of the request when it reused its words
 - Drawing stops the moment Paint isn't the window in front, so the mouse never draws on anything else
 - Excalidraw ignored Shift+1 and Shift+0 from ZEHEN (they now carry the real key codes)

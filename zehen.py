@@ -1526,6 +1526,10 @@ def is_hallucination(text, speech_s=1.0):
         return True
     if speech_s < 0.45 and norm in {"thank you", "thanks", "you", "bye", "mbc", "peace"}:
         return True
+    parts = [" ".join(re.sub(r"[^\w\s']", " ", c.lower()).split()) for c in re.split(r"[.?!,;।]+", text or "")]
+    parts = [c for c in parts if len(c.split()) >= 4]  # "make it bigger, make it bigger" is still you
+    if any(len(re.findall(rf"(?<!\w){re.escape(c)}(?!\w)", norm)) >= 2 for c in parts):  # "I'm not going to be. I'm not going to be.": a loop
+        return True
     return False
 
 
@@ -3114,7 +3118,7 @@ def ai_switch(text):
 _CLAUDE_REF = r"(?:claude|claud|clawd|cloud\s+(?:ai(?:\s+app)?|app))"
 
 
-def ai_route(text, mode="hybrid", have=("claude", "antigravity")):
+def ai_route(text, mode="hybrid", have=("claude", "antigravity"), drew_recently=False):
     """Who does this request: (app, what to send it, said out loud?), or None for ZEHEN herself.
     Said out loud always wins ("ask Claude to...", "tell Antigravity...", "Claude, ..."). In Hybrid only a big job
     moves (code to Antigravity, writing and thinking to Claude); with one app picked, everything but working the PC
@@ -3139,6 +3143,7 @@ def ai_route(text, mode="hybrid", have=("claude", "antigravity")):
             return explicit, text, True
     if mode in ("claude", "antigravity"):
         picture = DRAW_JOB.search(t) and not BASIC_SHAPE.search(t)  # a scene or chart: your app plans it
+        picture = picture or (drew_recently and DRAW_EDIT.search(t))  # "make the sun bigger": same app, same picture
         kind = (None if (PC_JOB.search(t) and not picture) or SMALL_TALK.fullmatch(t) or SELF_Q.search(t)
                 or (DRAW_JOB.search(t) and not picture) or len(set(t.split())) < 3 else mode)
     else:
@@ -3295,7 +3300,7 @@ DRAW_HELP = ("one shape per line, numbers on a 1600 x 900 canvas (x right 0-1600
 DRAW_BRIEF = ("\n\n(ZEHEN, my assistant, will draw your answer for me. Reply with ONLY a drawing script, no other words: "
               + DRAW_HELP + ". Separate shapes with ; or new lines. Draw it like a picture-book illustration: 15 to 40 "
               "shapes with real details (a house: walls, roof, door and knob, windows with panes, chimney, path), using "
-              "the whole canvas. Sketch like a person: curve and blob for anything natural or soft (clouds, trees, bushes, "
+              "the whole canvas. To change an earlier drawing, send the whole new version: it's repainted. Sketch like a person: curve and blob for anything natural or soft (clouds, trees, bushes, "
               "hills, smoke, faces, hair, animals, petals, water), straight lines and rects only for built things. "
               "A scene fills the canvas edge to edge, its background first. Lines show through fills: no hill or ground line drawn across the house, and a full-canvas "
               "sky or ground box only when it's filled with colour.)")
@@ -3310,6 +3315,12 @@ DRAW_SYSTEM = ("You are an illustrator for a drawing robot. Reply with ONLY a dr
                "line 240 54 240 27\nline 384 135 432 135\nline 344 76 384 54\npoly 1376 792 1384 630\npoly 1416 792 1408 630\n"
                "blob 1392 468 1504 504 1536 576 1440 630 1328 621 1264 558 1304 495\n"
                "curve 0 792 192 774 400 788\ncurve 1200 788 1408 774 1600 792")
+DRAW_SHORT = ("\n\n(Drawing script only, same format as before. To change your last drawing, send the whole new "
+              "version: I repaint it.)")
+NEW_PICTURE = re.compile(r"\b(?:new|another|fresh|blank|separate|second)\s+(?:painting|picture|drawing|canvas|page|"
+                         r"paint|one|sketch|image)\b")
+DRAW_EDIT = re.compile(r"\b(?:make|change|add|remove|erase|delete|move|put|replace|recolou?r|colou?r|fill|bigger|"
+                       r"smaller|larger|darker|brighter|redraw|fix|improve|better|more|less|instead|without)\b")
 BASIC_SHAPE = re.compile(r"\b(?:circle|circles|square|squares|rectangle|triangle|line|lines|arrow|star|oval|ellipse|"
                          r"box|dot|spiral|hexagon|pentagon)\b")
 DRAW_JOB = re.compile(r"\b(?:draw|drawing|sketch|diagram|illustrat\w*|doodle|paint (?:a|an|me))\b|\bdraw(?!er|n\b|s\b)[a-z]{3,}"
@@ -3397,6 +3408,43 @@ def hotkey_code(*vks):
         u32.keybd_event(vk, u32.MapVirtualKeyW(vk, 0), 0, 0)
     for vk in reversed(vks):
         u32.keybd_event(vk, u32.MapVirtualKeyW(vk, 0), 2, 0)  # KEYEVENTF_KEYUP
+
+
+def real_escape(vk, flags):
+    """Is this key event you pressing Esc? Windows marks keys a program sends (hers too) as injected."""
+    return vk == 0x1B and not flags & 0x10  # LLKHF_INJECTED
+
+
+def watch_escape(on_escape):
+    """Call on_escape() whenever you press Esc on your keyboard (her own Esc presses don't count)."""
+    if sys.platform != "win32":
+        return
+    def run():
+        lresult = ctypes.c_ssize_t
+        proc_t = ctypes.WINFUNCTYPE(lresult, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+        class KBD(ctypes.Structure):
+            _fields_ = [("vk", wintypes.DWORD), ("scan", wintypes.DWORD), ("flags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("extra", ctypes.c_size_t)]
+        user = ctypes.WinDLL("user32", use_last_error=True)  # its own handle: the hook's signatures stay here
+        user.SetWindowsHookExW.argtypes = [ctypes.c_int, proc_t, wintypes.HINSTANCE, wintypes.DWORD]
+        user.SetWindowsHookExW.restype = wintypes.HHOOK
+        user.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        user.CallNextHookEx.restype = lresult
+
+        def proc(code, wparam, lparam):
+            if code == 0 and wparam in (0x100, 0x104):  # WM_KEYDOWN, WM_SYSKEYDOWN
+                k = ctypes.cast(lparam, ctypes.POINTER(KBD)).contents
+                if real_escape(k.vk, k.flags):
+                    threading.Thread(target=on_escape, daemon=True).start()  # the hook returns at once
+            return user.CallNextHookEx(None, code, wparam, lparam)
+        cb = proc_t(proc)
+        if not user.SetWindowsHookExW(13, cb, None, 0):  # WH_KEYBOARD_LL; Esc still reaches your app as usual
+            return
+        msg = wintypes.MSG()
+        while user.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            pass
+    threading.Thread(target=run, daemon=True, name="escape").start()
 
 
 def board_spot(img, new_wh, old_h, ui=(70, 165, 70, 80), gap=60):
@@ -5467,6 +5515,7 @@ class Tracker:
     def __init__(self, cam, cfg, start=True):
         self.cam, self.cfg = cam, cfg
         self.running, self.paused, self.error, self.mouse_down = True, False, None, False
+        self.stop_now = threading.Event()  # Esc or "stop": whatever she's doing ends at the next stroke or step
         self.lock = threading.Lock()  # guards self.ink: the recognizer thread trims it while we draw into it
         self.mode, self.search = None, False  # mode: None | "launcher" | "pad" | "keyboard"
         self.reply, self.reply_at, self.dl = "", -99.0, None  # voice: what it last said, or what went wrong, and when
@@ -5970,6 +6019,8 @@ class Tracker:
             return {"best": "Okay. Your apps use their strongest model now.", "fast": "Okay. Your apps use their quickest model now.",
                     "auto": "Okay. Quick model for questions, strongest for code."}[mode]
         t_stop = re.sub(r"^(?:(?:okay|ok|now|please|hey|alright|just|zehen)\s+)+", "", t)
+        if t_stop in ("stop", "stop it", "stop that", "stop drawing", "stop painting", "cancel", "cancel it", "cancel that"):
+            self.stop_now.set()  # a drawing on another thread stops at its next stroke
         if t_stop in ("stop", "shut up", "be quiet", "quiet", "silence", "stop talking", "enough", "that's enough", "hush",
                       "never mind", "nevermind", "cancel that", "cancel", "stop waiting", "stop watching", "stop thinking",
                       "stop it", "stop that", "cancel it") and not (t_stop == "cancel" and self.pending_action is not None):
@@ -5978,7 +6029,8 @@ class Tracker:
             if self.ai_job:
                 self._stop_ai_job()
                 return "Okay, stopped."
-            return ""
+            return "Okay, stopped." if getattr(self, "_drawing", False) else ""
+        self.stop_now.clear()  # a new request: an old Esc doesn't stop it
         if t in PLEASANT:  # "thanks", "okay", "cool": no reply, and certainly no chat
             return ""
         if self.dictating() and (r := self._dictate(text)) is not None:
@@ -6045,7 +6097,8 @@ class Tracker:
             self._say(ans)
             self._remember(text, ans)
             return ans
-        route = ai_route(text, self.cfg.get("ai_route", "hybrid"), self.ai_have())
+        route = ai_route(text, self.cfg.get("ai_route", "hybrid"), self.ai_have(),
+                         time.monotonic() - getattr(self, "_drew_at", -1e9) < 900)
         if route and time.monotonic() - AI_TELEMETRY.get(route[0], {}).get("no_credits_at", -1e9) < 1800:
             route = None  # no credits left there (checked again after 30 min): your key or the offline brain does it
         brain = None
@@ -6174,7 +6227,7 @@ class Tracker:
                     failed.clear()
                     done = False
                     out.append("Hint: element missed. Call ui_map or click_text to locate it accurately.")
-                if done or (not out and not brain) or self.paused or any(o.startswith("choose:") for o in out):
+                if done or (not out and not brain) or self.paused or self.stop_now.is_set() or any(o.startswith("choose:") for o in out):
                     break  # (several videos found: you choose, not the model)
                 state_note = ""
                 if before is not None and after is not None:
@@ -6258,6 +6311,15 @@ class Tracker:
                 out.append(o)
         self.steps_at = time.monotonic()
         return out
+
+    def escape(self):
+        """You pressed Esc: whatever she's doing stops (a drawing at its next stroke, a job in the app at once)."""
+        busy = bool(self.ai_job or getattr(self, "_drawing", False) or (self.voice and self.voice.state == "thinking"))
+        self.stop_now.set()
+        if self.ai_job:
+            threading.Thread(target=self._stop_ai_job, daemon=True).start()
+        if busy:
+            self._say("Stopped.")
 
     def _stop_ai_job(self):
         """Stop the job she handed off: the app stops thinking, and she stops waiting for it."""
@@ -6363,7 +6425,7 @@ class Tracker:
         pick = self.cfg.get("ai_route", "hybrid")
         return pick if pick in have else next((k for k in BRAIN_APPS if k in have), None)
 
-    def _draw(self, script):
+    def _draw(self, script, new=False):
         """Draw a drawing script: pasted into Excalidraw when its tab is in front, else stroked into Paint (opened if
         needed) with the pencil, the buddy showing "Drawing". A fist or the pause button stops it between strokes."""
         if isinstance(script, list):
@@ -6371,6 +6433,16 @@ class Tracker:
         shapes = fit_drawing(parse_draw(script))
         if not shapes:
             return "nothing to draw: give shapes like 'circle 500 500 300'"
+        self._drawing = True
+        try:
+            out = self._draw_now(shapes, new)
+        finally:
+            self._drawing = False
+        if not out.startswith("stopped"):
+            self._drew_at = time.monotonic()
+        return out
+
+    def _draw_now(self, shapes, new=False):
         self._say("Getting the canvas ready", 0.0)  # the pill stays busy from the answer to the first stroke
         h = u32.GetForegroundWindow()
         if "excalidraw" in window_text(h).lower():
@@ -6406,8 +6478,9 @@ class Tracker:
                 pyautogui.press("escape")
                 hotkey_code(0x10, 0x31)  # the whole board, grown by one
             return f"drew {len(shapes)} shapes in Excalidraw"
-        if process_exe(h) != "mspaint.exe":
-            h = app_any_window("mspaint.exe")
+        mine = getattr(self, "_paint_h", None)
+        if process_exe(h) != "mspaint.exe":  # her own Paint window first, so a change lands on the same picture
+            h = mine if (mine and u32.IsWindow(int(mine)) and process_exe(mine) == "mspaint.exe") else app_any_window("mspaint.exe")
             if not h:
                 m = search_apps(self.apps, "Paint", 1)
                 if not m:
@@ -6430,7 +6503,7 @@ class Tracker:
                 ImageDraw.Draw(look).rectangle([x0 - canvas[0], y0 - canvas[1], x1 - canvas[0], y1 - canvas[1]],
                                                fill=255)
             blank = np.asarray(look).min() > 245
-        if not blank and canvas and h == getattr(self, "_paint_h", None):  # her own last drawing: start it again, cleanly
+        if not blank and canvas and h == getattr(self, "_paint_h", None) and not new:  # her own last drawing: start it again, cleanly
             pyautogui.hotkey("ctrl", "a")
             pyautogui.press("delete")
             time.sleep(0.3)
@@ -6482,10 +6555,15 @@ class Tracker:
         agent_point(*to_px(*(strokes[0][0] if strokes else (500, 500))), "Drawing", icon="click", click=False)
         verb = "Painting" if any(draw_style(look)[1] for kind, _, look in shapes if kind != "text") else "Drawing"
         for done, (kind, n, look) in enumerate(shapes):
+            if self.paused or self.stop_now.is_set():
+                use("Pencil")
+                self._say("Stopped.")
+                return "stopped drawing"
             self._say(f"{verb} {done + 1}/{len(shapes)}", (done + 1) / len(shapes))  # the pill shows it, with a bar
             if kind == "text":
                 continue
-            if self.paused:
+            if self.paused or self.stop_now.is_set():
+                use("Pencil")
                 return "stopped drawing"
             if u32.GetForegroundWindow() != h:  # you moved to another window: her pen never draws on it
                 use("Pencil")
@@ -6502,7 +6580,7 @@ class Tracker:
                 if seeds:
                     use("Fill", fill)
                 for sx, sy in seeds:
-                    if u32.GetForegroundWindow() != h:
+                    if u32.GetForegroundWindow() != h or self.stop_now.is_set():
                         break
                     before = ImageGrab.grab(bbox=canvas)
                     tap(sx, sy)
@@ -6514,7 +6592,7 @@ class Tracker:
         if texts:
             use(ink="#000000")
         for x, y, words in texts:
-            if self.paused or ("Text" not in tools and ui_click("Text").startswith("no '")):
+            if self.paused or self.stop_now.is_set() or ("Text" not in tools and ui_click("Text").startswith("no '")):
                 break
             now["tool"] = None
             use("Text")
@@ -6586,11 +6664,16 @@ class Tracker:
         if self.memory and (new_chat or ref_earlier):
             hist = "\n".join(f"- {m}" for m in self.memory[-4:])
             prompt = f"Recent conversation memory with me:\n{hist}\n\nCurrent request: {prompt}"
-        draw = bool(DRAW_JOB.search(fold(request)))
+        recent = time.monotonic() - getattr(self, "_drew_at", -1e9) < 900  # "make the sun bigger", just after one
+        draw = bool(DRAW_JOB.search(fold(request)) or (recent and DRAW_EDIT.search(fold(request))))
+        briefed = self.__dict__.setdefault("_draw_briefed", set())
         if draw:  # the app is the brain, ZEHEN the hand: it answers with a drawing script she draws
-            prompt += DRAW_BRIEF
+            prompt += DRAW_SHORT if (not new_chat and key in briefed) else DRAW_BRIEF  # the full brief once a chat
+            briefed.add(key)
         elif new_chat:  # her own chat starts by telling the app how to answer: fast, short, said out loud
             prompt += AI_BRIEF
+        if new_chat:
+            briefed.discard(key) if not draw else None
         image = None
         if self.cfg.get("screen", True) and (ON_SCREEN.search(fold(request)) or LOOK_Q.search(fold(request))):
             try:
@@ -6743,8 +6826,8 @@ class Tracker:
             if job.get("draw") and parse_draw(answer):
                 if self.ai_job is job:
                     self.ai_job = None
-                out = self._draw(answer)
-                self._say("✓ " + out)
+                out = self._draw(answer, new=bool(NEW_PICTURE.search(fold(request))))
+                self._say("Stopped." if out.startswith("stopped") else "✓ " + out)
                 if self.voice and self.cfg.get("speak_back", "smart") == "always":
                     self.voice.say("Done. " + out.capitalize() + ".")
                 return
@@ -6818,7 +6901,7 @@ class Tracker:
                         v = better
                 except Exception:
                     pass  # the plan's own sketch is still drawn
-            return self._draw(v)
+            return self._draw(v, new=bool(NEW_PICTURE.search(fold(getattr(self, "_request", "")))))
         if kind == "look":  # brain mode: the app wants to see the screen; it gets a picture with the next round
             self._brain_look = True
             return "screenshot attached next round"
@@ -9013,6 +9096,7 @@ def main(forced_camera=None):
         cam = None  # voice only: the camera is never touched, so its light never comes on
     root.deiconify()
     t = Tracker(cam, cfg)
+    watch_escape(t.escape)  # Esc on your keyboard stops whatever she's doing
     _hud = HUD(root, t, cfg)  # kept alive on main's frame for the life of mainloop
 
     def update_later():
@@ -9526,6 +9610,11 @@ def selftest():
     assert wave[0] == (0.0, 500.0) and wave[-1] == (1000.0, 500.0) and (250.0, 400.0) in wave and len(wave) > 30
     assert ring[0] == ring[-1] == (400.0, 300.0) and min(x for x, _ in ring) < 400  # rounded, bulging past the points
     assert json.loads(excalidraw_clip(soft))["elements"][1]["roundness"] == {"type": 2}
+    assert is_hallucination("I will, but I'm not going to be. I'm not going to be.", 2.85)
+    assert not is_hallucination("Open Chrome and play some music", 1.8) and not is_hallucination("make it bigger, make it bigger", 1.4)
+    assert real_escape(0x1B, 0) and not real_escape(0x1B, 0x10) and not real_escape(0x41, 0)  # only your own Esc
+    assert NEW_PICTURE.search("paint a new picture of a cat") and not NEW_PICTURE.search("make the sun bigger")
+    assert ai_route("make the sun bigger", "antigravity", ("claude", "antigravity"), drew_recently=True)[0] == "antigravity"
     from PIL import Image as _Bi, ImageDraw as _Bd
     board = _Bi.new("RGB", (1200, 800), "white")
     _Bd.Draw(board).rectangle([300, 300, 500, 450], outline="black")

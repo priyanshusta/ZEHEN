@@ -24,6 +24,9 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   so clouds, trees, hills, smoke and water come out hand-sketched instead of boxy, in Paint and in Excalidraw
 
 ### Fixed
+- Your own wake phrase (Settings > Wake word) never woke her: she judged it while you were still saying it
+  ("hey sky…" isn't "hey skydive") and then ignored the rest. Now she waits for the whole word; a word her
+  quick listener doesn't know is also listened for in parts ("sky dive")
 - While she talks, only "Hey Zehen" interrupts her. "Talk over her" (any speech cuts her off) is now off by
   default (Settings > Controls), and "stop" / "quiet" must be heard twice in a row, never on one guess
 - Whisper looping on background noise ("I'm not going to be. I'm not going to be.") is ignored, not sent to your app

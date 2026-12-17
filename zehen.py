@@ -945,8 +945,11 @@ def wake_vosk_words(cfg):
     core = wake_core(wake_phrase(cfg))
     if core == ["zehen"]:
         return cfg.get("wake", WAKE_WORDS)
-    c = " ".join(core)
-    return [c] + [f"{g} {c}" for g in ("hey", "ok", "okay")]
+    forms = [" ".join(core)]
+    for k, w in enumerate(core):  # "skydive" isn't in Vosk's words but "sky dive" is: Vosk drops the splits it can't
+        if len(w) >= 5:          # say and keeps the real ones, and every later check compares letters without spaces
+            forms += [" ".join(core[:k] + [w[:i], w[i:]] + core[k + 1:]) for i in range(2, len(w) - 1)]
+    return [f for c in forms for f in (c, *(f"{g} {c}" for g in ("hey", "ok", "okay")))]
 
 
 def say_wake(text, cfg):
@@ -4901,7 +4904,9 @@ class Voice:
                     if stable >= WAKE_STABLE and not woke:  # the trained detector already decided: no second guess
                         cand_pcm = b"".join(speech_buf)
                         like = self._wake_like(model, cand_pcm)
-                        if like:
+                        if like == "wait":
+                            stable = 0
+                        elif like:
                             woke, pre, strict = True, cand_pcm, like == "maybe"
                         else:
                             stable = -10 ** 6
@@ -4980,7 +4985,13 @@ class Voice:
         if not words:
             return ""
         if WAKE_CORE:
-            return "sure" if difflib.SequenceMatcher(None, "".join(words[:len(WAKE_CORE)]), "".join(WAKE_CORE)).ratio() >= 0.7 else ""
+            target, n = "".join(WAKE_CORE), len(WAKE_CORE)
+            if any(difflib.SequenceMatcher(None, "".join(words[:k]), target).ratio() >= 0.7 for k in (n, n + 1)):
+                return "sure"  # "sky dive" is "skydive"
+            heard = "".join(words[:n + 1])
+            if len(heard) < len(target) and difflib.SequenceMatcher(None, heard, target[:len(heard)]).ratio() >= 0.75:
+                return "wait"  # "hey sky...": the start of your phrase, still being said: check again in a moment
+            return ""
         return "sure" if words[0] in WAKE_LIKE else "maybe" if words[0] in WAKE_MAYBE else ""
 
     def _command(self, model, q, phrase=b"", cut=None, confirm=False, manual=False, strict=False):
@@ -9678,7 +9689,8 @@ def selftest():
     assert check_wake_phrase("Hey Jarvis") is None and check_wake_phrase("Hey Zehen") is None
     assert all(check_wake_phrase(x) for x in ("hi", "hey", "open", "Hey you", "नूर", "Jarvis 2", "a b c d e"))
     assert wake_core("Hey Jarvis") == ["jarvis"] and wake_core("Okay Mister Robot") == ["mister", "robot"]
-    assert wake_vosk_words({"wake_phrase": "Hey Jarvis"}) == ["jarvis", "hey jarvis", "ok jarvis", "okay jarvis"]
+    assert wake_vosk_words({"wake_phrase": "Hey Jarvis"})[:4] == ["jarvis", "hey jarvis", "ok jarvis", "okay jarvis"]
+    assert "hey sky dive" in wake_vosk_words({"wake_phrase": "hey skydive"})  # a word Vosk doesn't know, split
     assert wake_vosk_words({}) == WAKE_WORDS and wake_vosk_words({"wake_phrase": "Hey Zehen"}) == WAKE_WORDS
     assert say_wake("Just say Zehen.", {"wake_phrase": "Hey Jarvis"}) == "Just say Hey Jarvis."
     assert say_wake("Just say Zehen.", {}) == "Just say Hey Zehen."

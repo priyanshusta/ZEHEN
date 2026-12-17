@@ -6,7 +6,8 @@ Settings > Apps, and opens ZEHEN. Each step checks first and skips what is alrea
 is quick. ZEHEN updates itself after that.
 
 Build: python -m PyInstaller --onefile --windowed --name ZEHEN-Setup --icon zehen.ico
-       --add-data "installer/buddy.png;." --add-data "zehen.ico;." installer/zehen_setup.py
+       --add-data "installer/buddy.png;." --add-data "installer/mascot.png;." --add-data "installer/mascot_click.png;."
+       --add-data "installer/mascot_blink.png;." --add-data "zehen.ico;." installer/zehen_setup.py
 """
 import hashlib
 import json
@@ -23,7 +24,6 @@ import tkinter as tk
 import urllib.request
 import winreg
 from pathlib import Path
-from tkinter import ttk
 
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # same as zehen.py
@@ -33,7 +33,9 @@ START_MENU = Path(os.environ.get("APPDATA", Path.home())) / "Microsoft/Windows/S
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZEHEN"
 NO_WINDOW = 0x08000000
 STEPS = ("Python", "ZEHEN files", "Libraries", "Shortcuts", "Settings › Apps entry")
-BG, PANEL, TEXT, SUB, CYAN, GREEN, RED = "#03070a", "#08121a", "#cfeff4", "#6f9aa3", "#00e5ff", "#3dff9a", "#ff6b6b"
+# light, like the site's film: warm paper, white cards, ink text, and ZEHEN's cyan-to-violet
+BG, CARD, LINE, TEXT, SUB = "#f7f5f1", "#ffffff", "#e8e3da", "#0d0e12", "#6b6f78"
+CYAN, VIOLET, PINK, GREEN, RED = "#06b6d4", "#7c3aed", "#ec4899", "#16a34a", "#dc2626"
 
 
 def bundled(name):
@@ -309,23 +311,40 @@ def uninstall(remove_data):
     subprocess.Popen(f'cmd /c timeout /t 2 /nobreak >nul & rmdir /s /q "{HOME}"', creationflags=NO_WINDOW)
 
 
-# what plays in the window while it installs: real things ZEHEN does, said the way you'd say them
+# what plays in the window while it installs: ZEHEN's buddy doing real things ZEHEN does, said the way you'd say them
 SHOWCASE = (
-    ("Hey Zehen, add these invoices to the tracker", "Fills the sheet in Excel, row by row"),
-    ("Hey Zehen, play lo-fi beats on YouTube", "Finds it, skips the ad, plays it"),
-    ("Hey Zehen, summarise this page", "Reads your screen and answers out loud"),
-    ("Hey Zehen, ask Claude to draw a rocket", "Your Claude plan thinks, ZEHEN draws it"),
-    ("Zehen, kal ka weather batao", "English, Hindi and Hinglish"),
-    ("Scroll down. Zoom in. Go back.", "Instant, offline, no AI needed"),
-    ("Pinch your fingers in the air", "Webcam mouse: the camera never leaves your PC"),
+    ("sheet", "Invoices.xlsx", "Hey Zehen, add these invoices to the tracker", "Fills the sheet in Excel, row by row"),
+    ("music", "YouTube", "Hey Zehen, play lo-fi beats on YouTube", "Finds it, skips the ad, plays it"),
+    ("read", "Article", "Hey Zehen, summarise this page", "Reads your screen, answers out loud"),
+    ("draw", "Paint", "Hey Zehen, ask Claude to draw a rocket", "Claude plans it, ZEHEN draws it"),
+    ("weather", "Weather", "Zehen, kal ka weather batao", "English, Hindi and Hinglish"),
+    ("scroll", "Browser", "Scroll down. Zoom in. Go back.", "Instant and offline, no AI needed"),
+    ("pinch", "Camera", "Pinch your fingers in the air", "Webcam mouse; video stays on this PC"),
 )
-W, H = 470, 150
+W, H = 470, 200
+LOOP = 165  # frames per example (5.5 s at 30 fps)
+
+
+def ease(x):
+    x = max(0.0, min(1.0, x))
+    return 4 * x * x * x if x < 0.5 else 1 - (-2 * x + 2) ** 3 / 2
 
 
 def round_rect(c, x0, y0, x1, y1, r, **kw):
     pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r,
            x0, y0 + r, x0, y0]
     return c.create_polygon(pts, smooth=True, **kw)
+
+
+def mix(a, b, t):
+    """The colour t of the way from a to b ('#rrggbb')."""
+    t = max(0.0, min(1.0, t))
+    return "#%02x%02x%02x" % tuple(round(int(a[i:i + 2], 16) * (1 - t) + int(b[i:i + 2], 16) * t) for i in (1, 3, 5))
+
+
+def accent(t):
+    """ZEHEN's gradient: cyan, through violet, to a touch of pink."""
+    return mix(CYAN, VIOLET, t / 0.75) if t < 0.75 else mix(VIOLET, PINK, (t - 0.75) / 0.25 * 0.6)
 
 
 class App:
@@ -347,94 +366,331 @@ class App:
             pass
         words = tk.Frame(top, bg=BG)
         words.pack(side="left")
-        tk.Label(words, text="ZEHEN", bg=BG, fg=CYAN, font=("Segoe UI", 22, "bold")).pack(anchor="w")
+        title = tk.Canvas(words, width=150, height=40, bg=BG, highlightthickness=0)  # the name, cyan into violet
+        x = 0
+        for n, ch in enumerate("ZEHEN"):
+            item = title.create_text(x, 20, text=ch, anchor="w", fill=accent(n / 4 * 0.75), font=("Segoe UI", 22, "bold"))
+            x = title.bbox(item)[2] + 1
+        title.pack(anchor="w")
         tk.Label(words, text="Your voice and hand-gesture assistant for Windows. Free and open source.",
                  bg=BG, fg=SUB, font=("Segoe UI", 10)).pack(anchor="w")
+        self.sprites = {}
+        for name in ("mascot", "mascot_click", "mascot_blink"):  # the real buddy art, smooth at this size
+            try:
+                self.sprites[name] = tk.PhotoImage(file=str(bundled(name + ".png")))
+            except tk.TclError:
+                self.sprites = {}
+                break
         self.stage = None
         if not uninstalling:
             self.stage = tk.Canvas(r, width=W, height=H, bg=BG, highlightthickness=0)
-            self.stage.pack(fill="x", pady=(20, 4))
+            self.stage.pack(fill="x", pady=(18, 4))
         line = tk.Frame(r, bg=BG)
-        line.pack(fill="x", pady=(14, 6))
+        line.pack(fill="x", pady=(14, 8))
         self.spin = tk.Canvas(line, width=16, height=16, bg=BG, highlightthickness=0)
-        self.arc = self.spin.create_arc(2, 2, 14, 14, start=90, extent=0, style="arc", outline=CYAN, width=2)
+        self.arc = self.spin.create_arc(2, 2, 14, 14, start=90, extent=0, style="arc", outline=VIOLET, width=2)
         self.spin.pack(side="left", padx=(0, 8))
         self.status = tk.Label(line, bg=BG, fg=TEXT, font=("Segoe UI", 10), anchor="w", justify="left",
                                text=("Removes ZEHEN, its shortcuts and its entry in Settings > Apps." if uninstalling else
                                      "No admin needed. Takes a few minutes the first time."))
         self.status.pack(side="left", fill="x", expand=True)
-        self.pct = tk.Label(line, text="", bg=BG, fg=CYAN, font=("Segoe UI", 11, "bold"))
+        self.pct = tk.Label(line, text="", bg=BG, fg=VIOLET, font=("Segoe UI", 11, "bold"))
         self.pct.pack(side="right")
-        style = ttk.Style(r)
-        style.theme_use("clam")
-        style.configure("Z.Horizontal.TProgressbar", troughcolor=PANEL, background=CYAN, bordercolor=PANEL,
-                        lightcolor=CYAN, darkcolor=CYAN, thickness=6)
-        self.bar = ttk.Progressbar(r, style="Z.Horizontal.TProgressbar", length=W, maximum=1.0)
+        self.bar = tk.Canvas(r, width=W, height=8, bg=BG, highlightthickness=0)  # drawn: a gradient fill
         self.bar.pack(fill="x")
+        self.bar.bind("<Configure>", lambda e: self.draw_bar(1.0 if self.pct.cget("text") == "100%" else self.shown))
         self.sub = tk.Label(r, text=f"Installs to {HOME}" if not uninstalling else "", bg=BG, fg=SUB,
                             font=("Segoe UI", 9), anchor="w")
         self.sub.pack(fill="x", pady=(6, 0))
         self.opt = tk.IntVar(value=0 if uninstalling else 1)
         tk.Checkbutton(r, text="Also delete downloaded voices, models and settings" if uninstalling else
-                       "Add a desktop shortcut", variable=self.opt, bg=BG, fg=SUB, selectcolor=BG, activebackground=BG,
+                       "Add a desktop shortcut", variable=self.opt, bg=BG, fg=SUB, selectcolor=CARD, activebackground=BG,
                        activeforeground=TEXT, font=("Segoe UI", 10)).pack(anchor="w", pady=(10, 0))
         row = tk.Frame(r, bg=BG)
         row.pack(fill="x", pady=(16, 0))
-        self.go = tk.Button(row, text="Uninstall" if uninstalling else "Install", bg=CYAN, fg=BG, relief="flat",
-                            activebackground=GREEN, font=("Segoe UI", 11, "bold"), padx=26, pady=6, cursor="hand2",
+        self.go = tk.Button(row, text="Uninstall" if uninstalling else "Install", bg=VIOLET, fg="#ffffff", relief="flat",
+                            activebackground="#6d28d9", activeforeground="#ffffff", disabledforeground="#e9ddff",
+                            font=("Segoe UI", 11, "bold"), padx=26, pady=6, cursor="hand2",
                             command=self.run_uninstall if uninstalling else self.run_install)
         self.go.pack(side="right")
-        tk.Button(row, text="Close", bg=PANEL, fg=SUB, relief="flat", font=("Segoe UI", 10), padx=16, pady=6,
+        tk.Button(row, text="Close", bg=CARD, fg=SUB, relief="flat", font=("Segoe UI", 10), padx=16, pady=6,
+                  highlightthickness=1, highlightbackground=LINE, activebackground=BG,
                   command=r.destroy).pack(side="right", padx=8)
+        for n, (rx, ry, anchor) in enumerate(((0, 0, "nw"), (1, 0, "ne"), (0, 1, "sw"), (1, 1, "se"))):
+            corner = tk.Canvas(r, width=22, height=22, bg=BG, highlightthickness=0)  # ZEHEN's colours, corners only
+            x, y = (19 if rx else 3), (19 if ry else 3)
+            col = accent((0.0, 0.5, 0.75, 1.0)[n])
+            corner.create_line(x, 3 if ry == 0 else 19, x, 11 if ry == 0 else 11, fill=col, width=3, capstyle="round")
+            corner.create_line(3 if rx == 0 else 19, y, 11, y, fill=col, width=3, capstyle="round")
+            corner.place(relx=rx, rely=ry, x=(18 if rx else -18), y=(14 if ry else -14), anchor=anchor)
         self.target = self.shown = 0.0
         self.busy, self.started, self.t, self.step_text = False, 0.0, 0, ""
+        self.told, self.result, self.result_at = None, None, 0.0  # set by the install thread, shown by tick()
         r.update_idletasks()
         r.geometry(f"+{(r.winfo_screenwidth() - r.winfo_width()) // 2}+{(r.winfo_screenheight() - r.winfo_height()) // 3}")
+        self.draw_bar(0.0)
         self.tick()
 
-    # ---- the live parts, redrawn 30 times a second ----
+    # ---- the live parts, redrawn 30 times a second, all on the window's own thread ----
     def tick(self):
         self.t += 1
+        if self.told:
+            text, col = self.told
+            self.told = None
+            self.status.config(text=text, fg=col)
         if self.busy:  # the ring spins and the bar glides; within a long step it keeps creeping, so it never sits still
             self.spin.itemconfig(self.arc, start=90 - self.t * 12 % 360, extent=-100)
             nxt = next((c for c in (0.12, 0.25, 0.88, 1.0) if c > self.target + 1e-6), 1.0)
             self.target += (nxt - 0.015 - self.target) * 0.0025 if self.target < nxt - 0.015 else 0
             self.shown += (self.target - self.shown) * 0.12
-            self.bar.config(value=self.shown)
+            self.draw_bar(self.shown)
             self.pct.config(text=f"{int(self.shown * 100)}%")
             secs = int(time.time() - self.started)
             self.sub.config(text=f"{self.step_text}  ·  {secs // 60}:{secs % 60:02d}")
+            if self.result and time.monotonic() - self.result_at > 0.5:  # let the bar reach the end first
+                self.finish(*self.result)
         if self.stage:
             self.draw_stage()
         self.root.after(33, self.tick)
 
+    def draw_bar(self, v):
+        c = self.bar
+        c.delete("all")
+        w = max(W, c.winfo_width())
+        round_rect(c, 0, 0, w, 8, 4, fill="#ece8e1", outline="")
+        end = int(w * max(0.0, min(1.0, v)))
+        if end > 4:
+            for x in range(0, end, 6):  # cyan into violet into a little pink, along the whole width
+                c.create_rectangle(x, 0, min(x + 6, end), 8, fill=accent(x / w), outline="")
+            c.create_oval(end - 8, 0, end, 8, fill=accent(end / w), outline="")
+
     def draw_stage(self):
         c, t, w = self.stage, self.t, max(W, self.stage.winfo_width())
         c.delete("all")
-        say, does = SHOWCASE[(t // 150) % len(SHOWCASE)]
-        k = t % 150  # 5 s per example: type it, show what happens, hold, fade
-        round_rect(c, 2, 2, w - 2, H - 2, 18, fill=PANEL, outline="#123040")
-        round_rect(c, 20, 18, 190, 52, 16, fill="#050b10", outline="#1d4a57")  # ZEHEN's pill
-        heard = k < 92
-        for b in range(6):
-            amp = (0.35 + 0.65 * abs(math.sin(t * 0.21 + b * 1.3))) if heard else 0.25
-            h = 4 + 18 * amp
-            c.create_line(38 + b * 7, 35 - h / 2, 38 + b * 7, 35 + h / 2, fill=GREEN if heard else SUB, width=3,
-                          capstyle="round")
-        c.create_text(92, 35, text="HEARING" if heard else "DONE", anchor="w", fill=GREEN if heard else CYAN,
-                      font=("Consolas", 11, "bold"))
-        n = min(len(say), max(0, (k - 6) * len(say) // 60))
-        caret = "|" if k < 70 and (t // 8) % 2 == 0 else ""
-        c.create_text(22, 82, text=f"“{say[:n]}{caret}”", anchor="w", fill=TEXT, font=("Segoe UI", 13), width=w - 44)
-        if k >= 78:
-            fade = min(1.0, (k - 78) / 10) * (1.0 if k < 140 else max(0.0, (150 - k) / 10))
-            col = "#%02x%02x%02x" % tuple(int(int(a, 16) * fade + int(b, 16) * (1 - fade)) for a, b in
-                                          zip(("3d", "ff", "9a"), ("08", "12", "1a")))
-            c.create_text(22, 122, text=f"✓  {does}", anchor="w", fill=col, font=("Segoe UI", 11, "bold"))
+        kind, app, say, does = SHOWCASE[(t // LOOP) % len(SHOWCASE)]
+        k = t % LOOP  # listen, type it out, fly over, click, the app does it, result, rest
+        round_rect(c, 2, 2, w - 2, H - 2, 18, fill=CARD, outline=LINE)
+        for g in range(3):  # a soft colour wash drifting along the card's foot
+            gx = w * (0.2 + 0.3 * g) + math.sin(t * 0.02 + g * 2) * 60
+            c.create_oval(gx - 130, H - 30, gx + 130, H + 70, fill=mix(CARD, accent(g / 2), 0.07), outline="")
+        round_rect(c, 2, 2, w - 2, H - 2, 18, fill="", outline=LINE)
 
-    # ---- what install() reports, shown on the UI thread ----
+        # the little app on the left
+        x0, y0, x1, y1 = 18, 16, 300, H - 16
+        round_rect(c, x0 + 3, y0 + 4, x1 + 3, y1 + 4, 12, fill=mix(CARD, TEXT, 0.05), outline="")  # its shadow
+        round_rect(c, x0, y0, x1, y1, 12, fill="#fcfcfd", outline=LINE)
+        c.create_line(x0 + 1, y0 + 24, x1 - 1, y0 + 24, fill=LINE)
+        for n, col in enumerate(("#ff5f57", "#febc2e", "#28c840")):
+            c.create_oval(x0 + 12 + n * 13, y0 + 8, x0 + 21 + n * 13, y0 + 17, fill=col, outline="")
+        c.create_text((x0 + x1) / 2, y0 + 12, text=app, fill=SUB, font=("Segoe UI", 8, "bold"))
+        work = ease((k - 78) / 60)  # 0 until the click, then the job runs
+        tx, ty = getattr(self, "scene_" + kind)(c, x0 + 12, y0 + 34, x1 - 12, y1 - 10, work, t)
+
+        # the buddy, like the site's cursor: its pointed tip (bx, by) is exactly where it clicks.
+        # It listens beside the window, flies to the spot, clicks, then floats back.
+        rx, ry = x1 - 4, y1 - 40
+        go = ease((k - 40) / 30) - ease((k - 100) / 30)
+        bx, by = rx + (tx - rx) * go, ry + (ty - ry) * go - math.sin(go * math.pi) * 18
+        squish = 1 - 0.18 * max(0.0, 1 - abs(k - 74) / 5)
+        if 72 <= k < 92:  # the click: a ring opening out from the tip
+            r = (k - 72) * 2.2
+            c.create_oval(tx - r, ty - r, tx + r, ty + r, outline=mix(CARD, VIOLET, 1 - (k - 72) / 20), width=2)
+        by += math.sin(t * 0.16) * 2 * (1 - go)  # a gentle float while it waits
+        cx, cy = bx + 21, by + 21  # the middle of its round body
+        if k < 40:  # hearing you: little sound arcs beside it
+            for a in range(3):
+                rr = 14 + a * 6 + (t % 12) * 0.6
+                c.create_arc(cx - rr, cy - rr, cx + rr, cy + rr, start=-35, extent=70, style="arc",
+                             outline=mix(CARD, CYAN, 0.9 - a * 0.28), width=2)
+        c.create_oval(cx - 15, cy + 19, cx + 17, cy + 25, fill=mix(CARD, TEXT, 0.07), outline="")  # its shadow
+        if self.sprites:
+            if squish < 0.95:
+                c.create_image(bx - 6, by - 4, image=self.sprites["mascot_click"], anchor="nw")
+            else:
+                c.create_image(bx - 5, by - 5, anchor="nw", image=self.sprites["mascot_blink" if (t % 96) < 4 else "mascot"])
+        else:
+            look = (tx - bx, ty - by) if 30 <= k < 80 else (-1, -0.4)
+            self.buddy(c, bx + 15, by + 15, 0.55, squish, look, blink=(t % 96) < 4)
+
+        # what you said, and what she did
+        right = 322
+        heard = k < 78
+        round_rect(c, right, 18, right + 150, 50, 15, fill=mix(CARD, CYAN if heard else VIOLET, 0.08),
+                   outline=mix(CARD, CYAN if heard else VIOLET, 0.45))
+        for b in range(6):
+            amp = (0.35 + 0.65 * abs(math.sin(t * 0.21 + b * 1.3))) if heard else 0.22
+            h = 4 + 16 * amp
+            c.create_line(right + 16 + b * 7, 34 - h / 2, right + 16 + b * 7, 34 + h / 2, width=3, capstyle="round",
+                          fill=accent(b / 5 * 0.75) if heard else mix(CARD, VIOLET, 0.45))
+        c.create_text(right + 66, 34, text="HEARING" if heard else "WORKING" if k < 120 else "DONE", anchor="w",
+                      fill="#0e7490" if heard else VIOLET, font=("Consolas", 10, "bold"))
+        n = min(len(say), max(0, (k - 4) * len(say) // 34))
+        caret = "|" if k < 40 and (t // 8) % 2 == 0 else ""
+        said = c.create_text(right, 64, text=f"“{say[:n]}{caret}”", anchor="nw", fill=TEXT, font=("Segoe UI", 12),
+                             width=w - right - 20)
+        if k >= 118:
+            fade = min(1.0, (k - 118) / 10) * (1.0 if k < LOOP - 10 else max(0.0, (LOOP - k) / 10))
+            c.create_text(right, c.bbox(said)[3] + 10, text=f"✓  {does}", anchor="nw", fill=mix(CARD, GREEN, fade),
+                          font=("Segoe UI", 10, "bold"), width=w - right - 20)
+
+    def buddy(self, c, x, y, s, squish, look, blink):
+        """ZEHEN's glass drop (the site's cursor), drawn at (x, y): centre of its round body, s = size."""
+        def P(px, py):  # the drop's own 0-100 box, squashed when it clicks
+            return x + (px - 40) * s, y + (py - 40) * s * squish
+        tip = [*P(13, 13), *P(60.3, 21.8), *P(21.8, 60.3)]
+        c.create_oval(*P(7, 47), *P(73, 79), fill=mix(CARD, TEXT, 0.06), outline="")  # its soft shadow below
+        c.create_polygon(tip, fill="#2fd6ee", outline="#0ea5c6", width=1)
+        c.create_oval(*P(7, 7), *P(73, 73), fill="#2fd6ee", outline="#0ea5c6", width=1)
+        c.create_polygon([*P(15, 15), *P(58, 24), *P(24, 58)], fill="#2fd6ee", outline="")
+        c.create_oval(*P(18, 14), *P(52, 40), fill="#7ef0ff", outline="")  # glassy light
+        c.create_oval(*P(32, 33), *P(45, 41), fill="#effeff", outline="")
+        d = math.hypot(*look) or 1
+        lx, ly = look[0] / d * 1.6, look[1] / d * 1.6
+        for ex in (43, 64.2):
+            if blink:
+                c.create_line(*P(ex - 5, 55.6), *P(ex + 5, 55.6), fill="#06222b", width=2, capstyle="round")
+            else:
+                c.create_oval(*P(ex - 5.6, 48), *P(ex + 5.6, 63.2), fill="#ffffff", outline="")
+                px, py = P(ex, 55.6)
+                c.create_oval(px + lx - 3.3 * s, py + ly - 3.3 * s, px + lx + 3.3 * s, py + ly + 3.3 * s,
+                              fill="#06222b", outline="")
+        for cx in (42.3, 63.5):
+            c.create_oval(*P(cx - 3.6, 65.5), *P(cx + 3.6, 68.7), fill="#ff9ec0", outline="")
+
+    # ---- the little apps: each draws itself at progress p (0 before the click, 1 done) and says where to click ----
+    def scene_sheet(self, c, x0, y0, x1, y1, p, t):
+        rows = (("Northwind Supplies", "INV-1041", "$1,240"), ("Acme Logistics", "INV-1042", "$2,860"),
+                ("Brightline Print", "INV-1043", "$640"), ("Cloudway Hosting", "INV-1044", "$1,980"),
+                ("Delta Freight", "INV-1045", "$3,450"))
+        cols = (0.0, 0.5, 0.76)
+        rh = (y1 - y0 - 14) / (len(rows) + 1)  # room for the total under the table
+        c.create_rectangle(x0, y0, x1, y0 + rh, fill=mix(CARD, GREEN, 0.12), outline="")
+        for n, h in enumerate(("Client", "Invoice", "Amount")):
+            c.create_text(x0 + (x1 - x0) * cols[n] + 5, y0 + rh / 2, text=h, anchor="w", fill=GREEN,
+                          font=("Segoe UI", 7, "bold"))
+        for r in range(len(rows) + 1):
+            c.create_line(x0, y0 + (r + 1) * rh, x1, y0 + (r + 1) * rh, fill=LINE)
+        for n in (1, 2):
+            c.create_line(x0 + (x1 - x0) * cols[n], y0, x0 + (x1 - x0) * cols[n], y0 + (len(rows) + 1) * rh, fill=LINE)
+        filled = p * len(rows) * 1.15
+        for r, row in enumerate(rows):
+            f = max(0.0, min(1.0, filled - r))
+            if f > 0:
+                if f < 1:
+                    c.create_rectangle(x0, y0 + (r + 1) * rh + 1, x1, y0 + (r + 2) * rh - 1,
+                                       fill=mix(CARD, CYAN, 0.08), outline="")
+                for n, cell in enumerate(row):
+                    c.create_text(x0 + (x1 - x0) * cols[n] + 5, y0 + (r + 1.5) * rh, text=cell[:round(len(cell) * f)],
+                                  anchor="w", fill=GREEN if n == 2 else TEXT, font=("Segoe UI", 7))
+        if p >= 1:
+            c.create_text(x1 - 4, y1 + 2, text="Total  $10,170", anchor="se", fill=GREEN, font=("Segoe UI", 8, "bold"))
+        return x0 + (x1 - x0) * 0.25, y0 + rh * 1.5
+
+    def scene_music(self, c, x0, y0, x1, y1, p, t):
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2 - 12
+        round_rect(c, x0, y0, x1, y1 - 30, 8, fill=mix(CARD, PINK, 0.12 + 0.1 * p), outline="")
+        c.create_text(x0, y1 - 20, text="lofi hip hop radio · beats to relax / study", anchor="w", fill=TEXT,
+                      font=("Segoe UI", 8, "bold"))
+        if 0.05 < p < 0.35:  # the ad, skipped
+            round_rect(c, x1 - 62, y1 - 56, x1 - 6, y1 - 38, 6, fill=mix(CARD, TEXT, 0.75), outline="")
+            c.create_text(x1 - 34, y1 - 47, text="Skip ad ›", fill="#ffffff", font=("Segoe UI", 7, "bold"))
+        if p < 0.3:
+            round_rect(c, cx - 22, cy - 14, cx + 22, cy + 14, 8, fill="#ef4444", outline="")
+            c.create_polygon(cx - 6, cy - 8, cx - 6, cy + 8, cx + 9, cy, fill="#ffffff")
+        else:
+            for b in range(9):  # it plays: an equaliser, and notes drifting up
+                h = 5 + 22 * abs(math.sin(t * 0.25 + b * 0.9)) * p
+                c.create_line(cx - 40 + b * 10, cy + 14, cx - 40 + b * 10, cy + 14 - h, width=5, capstyle="round",
+                              fill=accent(b / 8 * 0.9))
+            for m in range(3):
+                ph = (t * 0.02 + m / 3) % 1
+                c.create_text(cx - 50 + m * 50, cy + 6 - ph * 30, text="♪", fill=mix(CARD, VIOLET, 1 - ph),
+                              font=("Segoe UI", 12, "bold"))
+        c.create_line(x0, y1 - 4, x1, y1 - 4, fill=LINE, width=4, capstyle="round")
+        c.create_line(x0, y1 - 4, x0 + (x1 - x0) * 0.6 * p, y1 - 4, fill="#ef4444", width=4, capstyle="round")
+        return cx, cy
+
+    def scene_read(self, c, x0, y0, x1, y1, p, t):
+        c.create_text(x0, y0 + 4, text="How voice agents run your PC", anchor="w", fill=TEXT, font=("Segoe UI", 9, "bold"))
+        lines = 5
+        for n in range(lines):
+            yy = y0 + 22 + n * 13
+            ww = (x1 - x0) * (0.95 if n % 3 != 2 else 0.6)
+            hl = max(0.0, min(1.0, p * lines - n))
+            if hl > 0:
+                c.create_line(x0, yy, x0 + ww * hl, yy, fill="#fde68a", width=10)
+            c.create_line(x0, yy, x0 + ww, yy, fill=mix(CARD, TEXT, 0.25), width=3, capstyle="round")
+        if p >= 1:
+            round_rect(c, x1 - 92, y1 - 26, x1, y1, 10, fill=mix(CARD, VIOLET, 0.12), outline=mix(CARD, VIOLET, 0.4))
+            c.create_text(x1 - 46, y1 - 13, text="In short: …", fill=VIOLET, font=("Segoe UI", 8, "bold"))
+        return x0 + 30, y0 + 22
+
+    def scene_draw(self, c, x0, y0, x1, y1, p, t):
+        cx, base = (x0 + x1) / 2, y1 - 4
+        lift = max(0.0, p - 0.8) / 0.2 * 16
+        pts = [(0, -62), (14, -36), (14, -6), (24, 8), (10, 4), (0, 10), (-10, 4), (-24, 8), (-14, -6), (-14, -36), (0, -62)]
+        seg = p * 1.25 * (len(pts) - 1)
+        done = [pt for n, pt in enumerate(pts) if n <= seg]
+        if len(done) >= 2:
+            c.create_line(*[v for x, y in done for v in (cx + x, base - 10 + y - lift)], fill=VIOLET, width=3,
+                          capstyle="round", joinstyle="round")
+        if p > 0.6:
+            c.create_oval(cx - 5, base - 50 - lift, cx + 5, base - 40 - lift, outline=CYAN, width=2)
+        if p > 0.8:
+            fl = 8 + 6 * abs(math.sin(t * 0.6))
+            c.create_polygon(cx - 7, base - lift, cx + 7, base - lift, cx, base + fl - lift, fill="#fb923c", outline="")
+        return cx + 40, base - 20
+
+    def scene_weather(self, c, x0, y0, x1, y1, p, t):
+        cx, cy = x0 + 60, (y0 + y1) / 2
+        r = 16 + 2 * p
+        for a in range(8):
+            ang = a * math.pi / 4 + t * 0.03
+            c.create_line(cx + math.cos(ang) * (r + 5), cy + math.sin(ang) * (r + 5), cx + math.cos(ang) * (r + 12),
+                          cy + math.sin(ang) * (r + 12), fill="#f59e0b", width=3, capstyle="round")
+        c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#fbbf24", outline="")
+        drift = math.sin(t * 0.04) * 8
+        for ox, oy, rr in ((0, 0, 14), (14, -6, 16), (28, 0, 13)):
+            c.create_oval(cx + 18 + ox + drift - rr, cy + 12 + oy - rr, cx + 18 + ox + drift + rr, cy + 12 + oy + rr,
+                          fill="#ffffff", outline="")
+        if p > 0:
+            c.create_text(x1 - 4, cy - 8, text=f"{round(24 * p)}°", anchor="e", fill=mix(CARD, TEXT, p),
+                          font=("Segoe UI", 20, "bold"))
+            c.create_text(x1 - 4, cy + 16, text="Kal: dhoop", anchor="e", fill=mix(CARD, SUB, p), font=("Segoe UI", 9))
+        return cx, cy
+
+    def scene_scroll(self, c, x0, y0, x1, y1, p, t):
+        off = (t * 1.4 * p) % 18
+        for n in range(8):
+            yy = y0 + n * 18 - off
+            if y0 <= yy <= y1 - 6:
+                c.create_rectangle(x0, yy, x0 + 22, yy + 10, fill=mix(CARD, accent(n / 7), 0.35), outline="")
+                c.create_line(x0 + 30, yy + 5, x1 - 20 - (n % 3) * 30, yy + 5, fill=mix(CARD, TEXT, 0.2), width=3,
+                              capstyle="round")
+        c.create_line(x1 - 4, y0, x1 - 4, y1, fill=LINE, width=4, capstyle="round")
+        th = y0 + (y1 - y0 - 30) * ((t * 0.01 * p) % 1)
+        c.create_line(x1 - 4, th, x1 - 4, th + 30, fill=VIOLET, width=4, capstyle="round")
+        return x1 - 40, (y0 + y1) / 2
+
+    def scene_pinch(self, c, x0, y0, x1, y1, p, t):
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        c.create_oval(x0 + 6, y0 + 4, x0 + 26, y0 + 24, outline=CYAN, width=2)  # the webcam
+        c.create_oval(x0 + 12, y0 + 10, x0 + 20, y0 + 18, fill=CYAN, outline="")
+        gap = 26 * (1 - p) + 4 * abs(math.sin(t * 0.2)) * (1 - p)
+        for sgn, col in ((-1, CYAN), (1, VIOLET)):  # thumb and finger tips, drawing together
+            fx, fy = cx + sgn * gap, cy
+            c.create_line(fx + sgn * 40, fy + 34, fx, fy, fill=mix(CARD, col, 0.5), width=10, capstyle="round")
+            c.create_oval(fx - 7, fy - 7, fx + 7, fy + 7, fill=col, outline="")
+        if p >= 1:
+            for a in range(6):
+                ang = a * math.pi / 3 + t * 0.05
+                c.create_line(cx + math.cos(ang) * 14, cy + math.sin(ang) * 14, cx + math.cos(ang) * 22,
+                              cy + math.sin(ang) * 22, fill=PINK, width=2, capstyle="round")
+        return cx, cy - 26
+
+    # ---- what install() reports from its thread: only stored here, tick() shows it ----
     def note(self, text, col=TEXT):
-        self.root.after(0, lambda: self.status.config(text=text, fg=col))
+        self.told = (text, col)
 
     def step(self, i, state, text):
         if state == "work":
@@ -445,43 +701,49 @@ class App:
 
     def run_install(self):
         self.go.config(state="disabled", text="Installing…")
-        self.busy, self.started = True, time.time()
+        self.busy, self.started, self.result = True, time.time(), None
 
         def work():
             try:
                 pyw, blocked = install(self.note, self.progress, bool(self.opt.get()), self.step)
+                self.target = 1.0
+                self.result = ("ok", pyw, blocked)
             except Exception as e:
-                self.busy = False
-                self.note(f"Install stopped: {e}", RED)
-                self.root.after(0, lambda: self.go.config(state="normal", text="Try again"))
-                return
-            self.root.after(600, self.finish)
-            self.note("ZEHEN is installed. Say \"Hey Zehen\" and tell her what to do." +
-                      ("\nWindows' ransomware protection keeps apps off your Desktop folder, so ZEHEN is in your Start"
-                       " menu. That folder is open now: drag ZEHEN onto your desktop if you want an icon there."
-                       if blocked else ""), GREEN)
-            if blocked:  # Explorer is trusted by that protection: your own drag works where ours was refused
-                subprocess.Popen(f'explorer /select,"{START_MENU / "ZEHEN.lnk"}"')
-
-            def open_it():
-                subprocess.Popen([str(pyw), str(HOME / "zehen.py")], cwd=str(HOME))
-                self.root.destroy()
-            self.root.after(0, lambda: self.go.config(state="normal", text="Open ZEHEN", command=open_it))
+                self.result = ("failed", str(e), False)
+            self.result_at = time.monotonic()
         threading.Thread(target=work, daemon=True).start()
 
-    def finish(self):
-        self.busy = False
-        self.bar.config(value=1.0)
-        self.pct.config(text="100%", fg=GREEN)
-        self.spin.delete("all")
-        self.spin.create_line(3, 8, 7, 12, 14, 4, fill=GREEN, width=2, capstyle="round", joinstyle="round")
-        self.status.config(wraplength=self.bar.winfo_width() - 80)
+    def finish(self, how, what, blocked):
+        self.busy, self.result = False, None
         secs = int(time.time() - self.started)
+        self.status.config(wraplength=self.bar.winfo_width() - 80)
+        self.spin.delete("all")
+        if how != "ok":
+            self.status.config(text=f"Install stopped: {what}", fg=RED)
+            self.pct.config(text="", fg=VIOLET)
+            self.sub.config(text="Nothing was lost: check your internet connection, then try again.")
+            self.arc = self.spin.create_arc(2, 2, 14, 14, start=90, extent=0, style="arc", outline=VIOLET, width=2)
+            self.go.config(state="normal", text="Try again")
+            return
+        self.draw_bar(1.0)
+        self.pct.config(text="100%", fg=GREEN)
+        self.spin.create_line(3, 8, 7, 12, 14, 4, fill=GREEN, width=2, capstyle="round", joinstyle="round")
         self.sub.config(text=f"Done in {secs // 60}:{secs % 60:02d}")
+        self.status.config(fg=GREEN, text="ZEHEN is installed. Say \"Hey Zehen\" and tell her what to do." +
+                           ("\nWindows' ransomware protection keeps apps off your Desktop folder, so ZEHEN is in your"
+                            " Start menu. That folder is open now: drag ZEHEN onto your desktop if you want an icon."
+                            if blocked else ""))
+        if blocked:  # Explorer is trusted by that protection: your own drag works where ours was refused
+            subprocess.Popen(f'explorer /select,"{START_MENU / "ZEHEN.lnk"}"')
+
+        def open_it():
+            subprocess.Popen([str(what), str(HOME / "zehen.py")], cwd=str(HOME))
+            self.root.destroy()
+        self.go.config(state="normal", text="Open ZEHEN", command=open_it)
 
     def run_uninstall(self):
         uninstall(bool(self.opt.get()))
-        self.note("ZEHEN is removed. Thanks for trying her.", GREEN)
+        self.status.config(text="ZEHEN is removed. Thanks for trying her.", fg=GREEN)
         self.go.config(state="disabled")
         self.root.after(2500, self.root.destroy)
 

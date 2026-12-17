@@ -1128,9 +1128,15 @@ cd ZEHEN
         g.fillStyle = "#ffffff"; g.beginPath(); g.arc(px, py, 2.5, 0, 6.283); g.fill();
       }
     }
+    // motion blur, not a rope: only the last tenth of a second, a soft glow that shrinks and fades behind her
+    while (trail.length && now - trail[0].t > 110) trail.shift();
     for (let i = 1; i < trail.length; i++) {
-      g.strokeStyle = `rgba(0,229,255,${(i / trail.length * .5).toFixed(2)})`; g.lineWidth = 6 * i / trail.length;
-      g.beginPath(); g.moveTo(trail[i - 1].x, trail[i - 1].y); g.lineTo(trail[i].x, trail[i].y); g.stroke();
+      const a = trail[i - 1], b = trail[i], steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 3));
+      for (let s = 0; s < steps; s++) {
+        const f = s / steps, u = (i - 1 + f) / (trail.length - 1);
+        g.fillStyle = `rgba(0,229,255,${(.22 * u * u).toFixed(3)})`;
+        g.beginPath(); g.arc(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, 2 + 9 * u, 0, 6.283); g.fill();
+      }
     }
     for (const s of sparks) {
       g.fillStyle = s.col; g.globalAlpha = Math.max(0, s.life);
@@ -1203,7 +1209,7 @@ cd ZEHEN
     const w = Math.sqrt(GRAV / Math.max(60, L)), t = (now - t0Idle) / 1000, a = .98 * Math.sin(w * t), da = .98 * w * Math.cos(w * t);
     p = { x: hook.x - L * Math.sin(a), y: hook.y + L * Math.cos(a) };
     v = { x: -L * da * Math.cos(a), y: -L * da * Math.sin(a) };
-    trail.push({ x: p.x, y: p.y }); if (trail.length > 16) trail.shift();
+    trail.push({ x: p.x, y: p.y, t: now });
     draw(now); requestAnimationFrame(idle);
   }
   function wake() {
@@ -1245,7 +1251,7 @@ cd ZEHEN
     if (hook && pumping > .25 && Math.random() < .35) sparks.push({ x: p.x, y: p.y, vx: -v.x * .15, vy: -v.y * .15, life: .65, col: CYAN, r: 1.8 });
     stepFx(frameDt);
     cam += (Math.max(cam, p.x - W * .35) - cam) * .2; grow();
-    trail.push({ x: p.x, y: p.y }); if (trail.length > 20) trail.shift();
+    trail.push({ x: p.x, y: p.y, t: now });
     far = Math.max(far, meters());
     if (hardNotice < 1 && far >= 300) { hardNotice = 1; note = "300 m · HARD MODE!"; noteCol = AMBER; noteAt = now; emit(p.x, p.y, AMBER, 18, 230); }
     else if (hardNotice < 2 && far >= 600) { hardNotice = 2; note = "600 m · EXTREME!"; noteCol = VIOLET; noteAt = now; emit(p.x, p.y, VIOLET, 22, 250); }

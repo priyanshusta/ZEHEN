@@ -4805,7 +4805,7 @@ class Voice:
                     woke, pre, cut = False, b"", None
                     # her voice is already taken out of the mic: real speech left for ~0.25 s is you, talking over her
                     talk_n = talk_n + 1 if (self.aec is not None and in_speech and p >= 0.6 and rms > 200) else 0
-                    if talk_n >= 8 and self.cfg.get("talk_over", True):
+                    if talk_n >= 8 and self.cfg.get("talk_over", False):
                         self.shush()  # no draining here: every word you're saying is still in the queue
                         pre = b"".join(speech_buf) or b"".join(list(preroll)[-10:])
                         in_speech = False
@@ -4835,11 +4835,13 @@ class Voice:
                             done_b = brec.AcceptWaveform(bchunk)
                             bw = json.loads(brec.Result() if done_b else brec.PartialResult()).get(
                                 "text" if done_b else "partial", "").split()
-                            if bw and bw[0] in {"stop", "quiet", "cancel"}:
-                                self.shush()
-                            elif bw and self._wake_start(bw):
-                                bstable += 1
-                                if bstable >= 2:
+                            stop_word = bool(bw) and bw[0] in {"stop", "quiet", "cancel"}
+                            if stop_word or (bw and self._wake_start(bw)):
+                                bstable += 1  # heard twice in a row, never on one guess from random words
+                                if bstable >= 2 and stop_word:
+                                    self.shush()
+                                    bstable = 0
+                                elif bstable >= 2:
                                     woke = True
                                     pre = b"".join(speech_buf) or b"".join(list(preroll)[-15:])
                             else:
@@ -7503,7 +7505,7 @@ class HUD:
             ("set_screen", self._toggle_screen),
             ("set_followup", self._toggle_followup),
             ("tab_ai", lambda: self.set_tab("ai")),
-            ("set_talkover", lambda: self._set_cfg("talk_over", not self.cfg.get("talk_over", True))),
+            ("set_talkover", lambda: self._set_cfg("talk_over", not self.cfg.get("talk_over", False))),
             *[(f"set_speed_{i}", lambda v=v: self._set_cfg("voice_speed", v)) for i, v in enumerate(SPEED_PRESETS)],
             *[(f"set_speak_{i}", lambda m=m: self._set_cfg("speak_back", m)) for i, (m, _) in enumerate(SPEAK_MODES)],
             *[(f"ai_brain_{i}", lambda m=m: self._set_cfg("ai_brain", m)) for i, (m, _) in enumerate(BRAIN_MODES)],
@@ -8580,8 +8582,8 @@ class HUD:
                 ("set_screen", "Screen reading", "she reads the window for \"this\"", self.cfg.get("screen", True), True),
                 ("set_followup", "Follow-up listening", "keeps listening after her questions",
                  not self.cfg.get("no_follow_up", False), True),
-                ("set_talkover", "Talk over her", "just speak to interrupt" if tov_ok else "needs the livekit package",
-                 self.cfg.get("talk_over", True), tov_ok)):
+                ("set_talkover", "Talk over her", "any speech interrupts; off: only \"Hey Zehen\"" if tov_ok else "needs the livekit package",
+                 self.cfg.get("talk_over", False), tov_ok)):
             hov = self.row(c, ry, w, label, hint, tag)
             self.switch(c, x1, ry + px(15), on, tag, ok, hov)
             ry += px(30)

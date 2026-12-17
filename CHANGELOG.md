@@ -24,6 +24,8 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   so clouds, trees, hills, smoke and water come out hand-sketched instead of boxy, in Paint and in Excalidraw
 
 ### Fixed
+- While she talks, only "Hey Zehen" interrupts her. "Talk over her" (any speech cuts her off) is now off by
+  default (Settings > Controls), and "stop" / "quiet" must be heard twice in a row, never on one guess
 - Whisper looping on background noise ("I'm not going to be. I'm not going to be.") is ignored, not sent to your app
 - A drawing script from Claude or Antigravity was thrown away as an "echo" of the request when it reused its words
 - Drawing stops the moment Paint isn't the window in front, so the mouse never draws on anything else

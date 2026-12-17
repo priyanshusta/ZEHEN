@@ -99,7 +99,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.5.0"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.1"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -890,7 +890,7 @@ def list_input_devices():
 # Vosk's small model has no word "zehen" (it hears "the him"), but it hears "Zehen" as "zane" every time and almost
 # nothing else as "zane", so that is the wake grammar. Say it differently? Set "wake": ["your", "spellings"] in the config
 WAKE_WORDS = ["zane", "zain", "zayn", "zen", "hey zane", "hey zain", "hey zayn", "hey zen",
-              "ok zane", "ok zen", "okay zane", "okay zen"]
+              "ok zane", "ok zen", "okay zane", "okay zen", "wake up", "hey wake up"]
 # her name, written so the voice says it right (in Hindi script); the English spelling stays out of the source
 HER_NAME = "नूर"
 GREETINGS = ["Good {part}. " + HER_NAME + " online, running on electricity and mild sarcasm. Say Zehen, and I'll handle the rest.",
@@ -905,7 +905,8 @@ SECRET_REPLIES = ["Yes? नूर here. What can I do for you?",
                   "That's me, नूर. What do you need?",
                   "नूर, at your service. Go ahead."]
 WAKE_SPELLINGS = ["zehen", "zen", "zane", "zayn", "zain", "zahen", "zahan", "sehen", "sehan",
-                  "zayan", "sen", "zayed", "zhen", "zeen", "jehan", "jayen", "zehn"]
+                  "zayan", "sen", "zayed", "zhen", "zeen", "jehan", "jayen", "zehn",
+                  "zehem", "zahem", "sehem", "zeham", "zaham"]
 DEFAULT_WAKE = "Hey Zehen"
 WAKE_GREET = {"hey", "hi", "ok", "okay"}
 WAKE_CORE = []  # your own wake phrase from Settings without its greeting ("Hey Jarvis" -> ["jarvis"]); [] = "Zehen"
@@ -963,7 +964,8 @@ def say_wake(text, cfg):
 
 WAKE_STABLE = 2  # Silero VAD gates non-speech, so 2 frames (~0.2 s) is crisp without dropping short wakes
 WAKE_LIKE = {"hey", "ok", "okay", "zain", "zayn", "zane", "zen", "the", "then", "this", "he", "him",
-             "head", "hen", "sane", "said", "saint", "zayed", "a", "is", "seen", "jane", "shane", "sehen"}
+             "head", "hen", "sane", "said", "saint", "zayed", "a", "is", "seen", "jane", "shane", "sehen",
+             "zehem", "sehem", "wake"}
 # Also how free hearing writes the start of "Hey Zehen" ("he's that", "they had", "se han"), but just as much "He's
 # going home": a wake through one of these counts only if Whisper then hears the wake word too (tested on 3 voices)
 WAKE_MAYBE = {"hes", "they", "se", "san", "han"}
@@ -1458,7 +1460,8 @@ def strip_wake_prefix(text):
         return unicodedata.normalize("NFC", s)[m_dev.end():].strip(), True
     matched = False
     # Fused forms like "Zehenclick" or "Hey Zehenopen"
-    m_fused = re.match(r"^(?:(?:hey|ok|okay)[\s,]+)?(?:zehen|zehn|zahen|zahan|sehen|sehan)([a-z]{2,}.*)$", s, flags=re.I)
+    m_fused = re.match(r"^(?:(?:hey|ok|okay)[\s,]+)?(?:zehen|zehn|zahen|zahan|sehen|sehan|zehem|zahem|sehem|zeham|zaham)"
+                       r"([a-z]{2,}.*)$", s, flags=re.I)
     if m_fused:
         return m_fused.group(1).lstrip(" ,.:!-"), True
     # Multi-word Whisper homophones for "Hey Zehen" / "Zehen"
@@ -1499,6 +1502,9 @@ def strip_wake_prefix(text):
             matched = True
             continue
         break
+    # "Wake up" wakes her too: "Wake up, open Notepad", "Hey Zehen, wake up.", "Hey wake up"
+    if m_wu := re.match(r"^(?:(?:hey|hi|ok|okay)[\s,]+)?wake\s+up\b[\s,.:;!?-]*(?:and\s+|then\s+)?(.*)$", s, flags=re.I):
+        return m_wu.group(1).strip(), True
     return s.strip(), matched
 
 
@@ -1538,6 +1544,21 @@ def is_hallucination(text, speech_s=1.0):
     if any(len(re.findall(rf"(?<!\w){re.escape(c)}(?!\w)", norm)) >= 2 for c in parts):  # "I'm not going to be. I'm not going to be.": a loop
         return True
     return False
+
+
+PROMPT_ECHO = {"zehen", "zehem", "claude", "antigravity", "voice", "commands", "for", "a", "pc", "assistant", "hey",
+               "hi", "ok", "okay"}
+
+
+def is_prompt_echo(text, vosk_text=""):
+    """True when Whisper just read its own spelling prompt back ("Zehen, Claude, Antigravity.") instead of you: fed a
+    short "Hey Zehen" and silence, it finishes the prompt. Real only if Vosk also heard Claude or Antigravity."""
+    cleaned = strip_wake_prefix(text or "")[0]
+    w = re.findall(r"[a-z]+", (cleaned or text or "").lower())
+    if not w or not set(w) <= PROMPT_ECHO or not any(x in w for x in ("claude", "antigravity", "commands", "assistant")):
+        return False
+    vw = set(re.findall(r"[a-z]+", (vosk_text or "").lower()))
+    return not vw & {"claude", "claud", "cloud", "clawd", "antigravity", "anti", "gravity"}
 
 
 def clean_for_speech(text):
@@ -3885,7 +3906,8 @@ def ghost(h, on, bottom=True):
         if ex & 0x80000:
             u.GetLayeredWindowAttributes(h, ctypes.byref(cr), ctypes.byref(al), ctypes.byref(fl))
         GHOST[h] = (ex, was_vis, cr.value, al.value & 0xFF if fl.value else 255, fl.value or 2)
-        u.SetWindowLongW(h, -20, ex | 0x80000 | 0x20 | 0x80)  # LAYERED | TRANSPARENT | TOOLWINDOW (no taskbar flash)
+        # a window you already had open keeps its taskbar button: only a tray/new window is taken off the taskbar
+        u.SetWindowLongW(h, -20, ex | 0x80000 | 0x20 | (0 if was_vis else 0x80))  # LAYERED | TRANSPARENT (| TOOLWINDOW)
         u.SetLayeredWindowAttributes(h, 0, 0, 2)  # LWA_ALPHA = 0 (100% invisible)
     elif not on and h in GHOST:
         ex, was_vis, cr_v, al_v, fl_v = GHOST.pop(h)
@@ -3905,13 +3927,20 @@ atexit.register(lambda: [ghost(h, False) for h in list(GHOST)])
 
 
 def unghost_ai_apps():
-    """A crash mid-job could leave an app see-through: put any such window back the next time ZEHEN starts."""
-    u = ctypes.windll.user32
-    for a in AI_APPS.values():
-        for h in app_windows(a["exe"]):
-            if u.GetWindowLongW(int(h), -20) & 0x80020 == 0x80020:
+    """A crash mid-job could leave an app see-through: put any such window back the next time ZEHEN starts. Every
+    top-level window is checked, since a see-through one is also off the taskbar (so app_windows can't see it)."""
+    if sys.platform != "win32":
+        return
+    u, exes, found = ctypes.windll.user32, {a["exe"] for a in AI_APPS.values()}, []
+    u.EnumWindows(WNDENUMPROC(lambda hw, _: found.append(hw) or True), 0)
+    for h in found:
+        try:
+            ex = u.GetWindowLongW(int(h), -20)
+            if ex & 0x80020 == 0x80020 and process_exe(h) in exes and int(h) not in GHOST:
                 u.SetLayeredWindowAttributes(int(h), 0, 255, 2)
-                u.SetWindowLongW(int(h), -20, u.GetWindowLongW(int(h), -20) & ~0x800A0)
+                u.SetWindowLongW(int(h), -20, ex & ~0x800A0)
+        except Exception:
+            continue
 
 
 AI_TELEMETRY = {}  # live per-user status: {"claude": {user, plan, model, quota, limited, reset, state}, "antigravity": ...}
@@ -4143,6 +4172,57 @@ def quiet_click(ctrl=None, xy=None):
         ctypes.windll.user32.SetCursorPos(p.x, p.y)
 
 
+def ag_send_background(h, prompt, new_chat=False, model=None, chat_title=None):
+    """Send to Antigravity purely through UI Automation: the text is set straight into its box and its Send button is
+    pressed, so the window is never focused, hidden, moved or taken off the taskbar, and the clipboard is never
+    touched. True when it left; False (box cleared again) so the caller falls back to the paste path."""
+    box = ag_send_box(h, new_chat, chat_title=chat_title)
+    if box is None:
+        return False
+    if model:  # only when the chat isn't on it already, and only by pressing (no keyboard, no focus)
+        try:
+            btn = next((c for k, n, c in _ag_controls(h) if n.startswith("Select model")), None)
+            cur = (re.search(r"current: (.+?)(?:\.(?:\s|$)|$)", (btn.Name if btn else "") or "") or [None, ""])[1].strip()
+            names = AI_MODELS.get("antigravity") or []
+            i = pick_model(names, model) if names else None
+            if btn is not None and i is not None and model_name(cur) != names[i] and ui_press(btn):
+                time.sleep(0.5)
+                item = next((c for k, n, c in _ag_controls(h) if k == "MenuItemControl" and model_name(n) == names[i]), None)
+                if item is None or not ui_press(item):
+                    ui_press(btn)  # close the menu again: the chat keeps the model it has
+                time.sleep(0.4)
+                box = ag_send_box(h) or box
+        except Exception:
+            pass
+    try:
+        if ag_box_text(box):
+            return False  # something of yours is typed there: never overwritten
+        for k, n, c in _ag_controls(h):  # a picture still attached from a message that never left
+            if k == "ButtonControl" and re.match(r"Remove .+\.(png|jpe?g|gif|webp|bmp)$", n, re.I):
+                ui_press(c)
+        box.GetValuePattern().SetValue(prompt)
+        probe = " ".join(prompt.split())[:24]
+        t_end, landed = time.monotonic() + 0.8, False
+        while time.monotonic() < t_end and not landed:
+            landed = probe in " ".join(ag_box_text(box).split())
+            landed or time.sleep(0.1)
+        send = ag_button(h, r"send message$") if landed else None
+        if send is not None and send.IsEnabled and ui_press(send):
+            t_end = time.monotonic() + 2.0
+            while time.monotonic() < t_end:
+                time.sleep(0.2)
+                if not ag_box_text(box):
+                    trace("sent in the background (UIA), window untouched")
+                    return True
+        box.GetValuePattern().SetValue("")  # didn't take: leave the box as it was
+    except Exception:
+        try:
+            box.GetValuePattern().SetValue("")
+        except Exception:
+            pass
+    return False
+
+
 def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None, hide=True, model=None, image=None,
                    target_h=None, job=None, chat_title=None):
     """Put the request in the app's chat box and send it, 100% out of sight (hide): never opens a claude:// link,
@@ -4153,9 +4233,21 @@ def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None
     h = (target_h if (target_h and u32.IsWindow(int(target_h)) and process_exe(target_h) == app["exe"])
          else app_any_window(app["exe"]))
     on_screen = bool(h and h == u32.GetForegroundWindow() and h not in GHOST)  # you're using it: left as it is
+    was_open = bool(h and u32.IsWindowVisible(h) and h not in GHOST)  # open on your screen or taskbar
+    was_min = bool(was_open and u32.IsIconic(h))
     if job is not None:
-        job["was_front"] = on_screen  # yours, open on screen: left where it is when she's done
-    do_ghost = hide and not on_screen
+        job["was_front"] = was_open  # yours, open: left exactly where it is when she's done (never sent to tray)
+    if key == "antigravity" and h and image is None:  # the clean way: nothing on screen changes at all
+        if job is not None:
+            job["hwnd"] = h
+        try:
+            if ag_send_background(h, prompt, new_chat, model, chat_title):
+                note("Thinking")
+                return ""
+        except Exception:
+            pass
+        new_chat = False  # the attempt above already opened the new conversation: the fallback uses it
+    do_ghost = hide and not on_screen and not (was_open and not was_min)  # never your open window
     if h and do_ghost:
         ghost(h, True)  # alpha=0 BEFORE ShowWindow/focus: not a single pixel ever renders visibly
         if not u32.IsWindowVisible(h):
@@ -4279,7 +4371,10 @@ def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None
                 back = next((hw for hw, _ in list_windows() if hw != h and hw not in GHOST), None)
             if back:
                 focus_window(back)  # your active window keeps keyboard focus
-            if h in GHOST:
+            if was_min and key == "antigravity" and h in GHOST:
+                u32.ShowWindow(h, 7)  # SW_SHOWMINNOACTIVE: back on your taskbar, minimised, as you left it
+                ghost(h, False, bottom=False)
+            elif h in GHOST:
                 ctypes.windll.user32.SetWindowPos(int(h), 0, 0, 0, 0, 0, 0x13)  # alpha=0 on top so Chromium keeps rendering
         elif prev and prev != h and u32.IsWindow(prev):
             focus_window(prev)  # the app stays open as you had it; you go back to what you were doing
@@ -5023,11 +5118,25 @@ class Voice:
         feed = [phrase[i:i + 1024] for i in range(0, len(phrase), 1024)]
         cut_frames = int(round((cut or 0.0) / 0.032)) if cut is not None else None
         n_pre, cmd_speech, silence_n, turn = 0, 0, 0, None
+        n_pre_total, wake_only_pre, checked_pre = len(feed), False, not feed
         in_sp, vad_on, vad_off = False, 0, 0
         t0 = time.monotonic()
         max_wait_s = 10.0 if self.keep() else (7.0 if manual else 6.0)
         while time.monotonic() - t0 < 18.0:
             live = not feed
+            if live and not checked_pre:  # the buffered wake audio is used up: was it only "Hey Zehen"?
+                checked_pre = True
+                if vosk_acc:
+                    if rec.AcceptWaveform(bytes(vosk_acc)):
+                        words += json.loads(rec.Result()).get("result", [])
+                    vosk_acc.clear()
+                pre_raw = (" ".join(w["word"] for w in words) + " "
+                           + json.loads(rec.PartialResult()).get("partial", "")).strip()
+                paused = not any(sp for _, sp in frames[-8:])  # you stopped after her name (not mid-sentence)
+                if phrase and not manual and paused and not strip_wake_prefix(pre_raw)[0].strip():
+                    # only her name so far: stay LISTENING for what you say next, never end on "Hey Zehen."
+                    wake_only_pre, cmd_speech, silence_n, turn = True, 0, 0, None
+                    t0, max_wait_s = time.monotonic(), max(max_wait_s, 7.0)
             if feed:
                 block = feed.pop(0)
                 n_pre += 1
@@ -5098,7 +5207,7 @@ class Voice:
                     if silence_n == 0:
                         turn = None  # you spoke again: ask afresh at the next pause
                     elif silence_n == 8:  # 0.26 s of quiet: did that sound finished?
-                        turn = end_of_turn(b"".join(b for b, _ in frames))
+                        turn = end_of_turn(b"".join(b for b, _ in (frames[n_pre_total:] if wake_only_pre else frames)))
                     if not ptoks:
                         need_silence = 60  # only her name so far ("Zehen... "): ~2 s for you to say what you want
                     elif last_w in DANGLING_WORDS:
@@ -5117,14 +5226,19 @@ class Voice:
             self.partial = ""
             return
 
-        sp_idxs = [i for i, (_, sp) in enumerate(frames) if sp]
+        if wake_only_pre:  # only what you said after her name: Whisper never gets a lone "Hey Zehen" to finish
+            sp_idxs = [i for i in range(n_pre_total, len(frames)) if frames[i][1]]
+        else:
+            sp_idxs = [i for i, (_, sp) in enumerate(frames) if sp]
         if not sp_idxs:
             self.state = "idle"
             self.partial = ""
             return
-        i0 = max(0, sp_idxs[0] - 7)
+        i0 = max(n_pre_total if wake_only_pre else 0, sp_idxs[0] - 7)
         i1 = min(len(frames), sp_idxs[-1] + 8)
         pcm = b"".join(b for b, _ in frames[i0:i1])
+        if wake_only_pre and (strict or confirm):  # these check the wake word itself: keep it in front
+            pcm = phrase + b"\0\0" * 2400 + pcm
         speech_s = len(sp_idxs) * 0.032
 
         cut_s = 0.0 if cut is None else cut
@@ -5152,11 +5266,16 @@ class Voice:
         self.state, self.hearing_at = "thinking", time.monotonic()  # turning your words into text: the pill says so
         small = text
         heard = whisper(self.cfg, pcm)
+        if heard and (is_prompt_echo(heard, small) or is_hallucination(heard, speech_s)):
+            heard = ""  # "Zehen, Claude, Antigravity.": its spelling prompt read back, not you
+            self.state = "idle"
+            return
         if not heard:
             try:
                 hints = self.hints()
                 heard = hear_local(self.cfg, pcm, hints)
-                if heard and (not sane_transcript(heard, hints, small) or is_hallucination(heard, speech_s)):
+                if heard and (not sane_transcript(heard, hints, small) or is_hallucination(heard, speech_s)
+                              or is_prompt_echo(heard, small)):
                     self.state = "idle"  # made up from silence or its own hints: nothing is run
                     return
             except Exception:
@@ -5174,6 +5293,10 @@ class Voice:
             cleaned, matched_wake = strip_wake_prefix(heard)
             if not manual and phrase and confirm and not matched_wake and speech_s < 0.9:
                 self.state = "idle"
+                return
+            if matched_wake and not cleaned.strip():
+                self.state = "idle"  # only "Hey Zehen" / "Wake up": never sent on as if it were a request
+                self.follow = not manual  # listen straight away for what you say next
                 return
             text = cleaned or heard
         if is_hallucination(text, speech_s):
@@ -5450,6 +5573,23 @@ def _fetch_all(base, folder, files, label):
     return run
 
 
+def ai_installed():
+    """Claude or Antigravity is on this PC (open, in the tray, or installed): then their plan thinks, and the 1.1 GB
+    offline brain isn't fetched up front (it still comes on demand if you ever pick ZEHEN-only)."""
+    try:
+        if sys.platform == "win32" and any(app_any_window(a["exe"]) for a in AI_APPS.values()):
+            return True
+        local = Path(os.environ.get("LOCALAPPDATA", ""))
+        if any(p.exists() for p in (local / "Programs/Antigravity/Antigravity.exe", local / "AnthropicClaude/claude.exe",
+                                    local / "Programs/claude/Claude.exe")):
+            return True
+        if shutil.which("antigravity") or shutil.which("claude"):
+            return True
+        return bool(ai_apps(installed_apps()))
+    except Exception:
+        return False
+
+
 def setup_items(cfg):
     """The checklist, in order. check(): already here? skip(): not needed right now. run(note): get it."""
     name = cfg.get("stt_model", "base.en")
@@ -5474,7 +5614,9 @@ def setup_items(cfg):
                  check=lambda: all((whisper_dir / f).exists() for f in WHISPER_FILES),
                  run=_fetch_all(WHISPER_URL % name, whisper_dir, WHISPER_FILES, "Hearing")),
             dict(key="brain", name="Offline brain (Qwen3)", core=False,
-                 skip=lambda: "using your cloud key" if llm_endpoint(cfg) else "",
+                 skip=lambda: ("using your cloud key" if llm_endpoint(cfg) else
+                               "using your Claude / Antigravity plan"
+                               if cfg.get("ai_route", "hybrid") != "zehen" and ai_installed() else ""),
                  check=lambda: LOCAL_FILE.exists() and _llama_ready(),
                  run=lambda note: local_llm(note, load=False))]
     return items
@@ -5507,23 +5649,36 @@ class Setup:
             it["state"], it["msg"] = "pending", ""
         threading.Thread(target=self._run, daemon=True).start()
 
+    def _run_one(self, it):
+        it["state"] = "working"
+        try:
+            if why := it["skip"]():
+                it["state"], it["msg"] = "skipped", why
+            elif it["check"]():
+                it["state"], it["msg"] = "found", "already here"
+            else:
+                it["run"](lambda msg, frac=None, it=it: it.update(msg=msg, frac=frac))
+                it["state"], it["msg"] = "done", ""
+        except Exception as e:
+            it["state"], it["msg"] = "failed", (str(e) or type(e).__name__)[:70]
+        it["frac"] = None
+        it["finished"].set()
+        if all(i["finished"].is_set() for i in self.items if i.get("core")):
+            self.core.set()
+
     def _run(self):
-        for it in self.items:
-            it["state"] = "working"
-            try:
-                if why := it["skip"]():
-                    it["state"], it["msg"] = "skipped", why
-                elif it["check"]():
-                    it["state"], it["msg"] = "found", "already here"
-                else:
-                    it["run"](lambda msg, frac=None, it=it: it.update(msg=msg, frac=frac))
-                    it["state"], it["msg"] = "done", ""
-            except Exception as e:
-                it["state"], it["msg"] = "failed", (str(e) or type(e).__name__)[:70]
-            it["frac"] = None
-            it["finished"].set()
-            if all(i["finished"].is_set() for i in self.items if i.get("core")):
-                self.core.set()
+        """Packages first (everything else needs them), then the models all at once, then the offline brain."""
+        from concurrent.futures import ThreadPoolExecutor
+        first = [i for i in self.items if i.get("key") == "packages"]
+        last = [i for i in self.items if i.get("key") == "brain"]
+        middle = [i for i in self.items if i not in first and i not in last]
+        for it in first:
+            self._run_one(it)
+        if middle:
+            with ThreadPoolExecutor(max_workers=4) as ex:
+                list(ex.map(self._run_one, middle))
+        for it in last:
+            self._run_one(it)
         self.core.set()
         self.running = False
         self.done.set()
@@ -6442,6 +6597,9 @@ class Tracker:
         finally:
             if self.ai_job is job:
                 self.ai_job = None
+            gh = job.get("hwnd") or h
+            if sys.exc_info()[0] is not None and gh and gh in GHOST:  # failed half way: never left invisible
+                ghost(gh, False, bottom=not job.get("was_front", False))
         if job["cancel"].is_set():
             raise RuntimeError("Okay, stopped.")
         if not done or answer == NO_CREDITS:
@@ -6744,6 +6902,8 @@ class Tracker:
         job["chat_title"] = keep_title
         self._push_job_step(job, "Thinking…")
         if not speak:
+            if h and h in GHOST:  # nobody watches this one: the app goes straight back where it was
+                ghost(h, False, bottom=not job.get("was_front", False))
             return f"Sent to {name}."
         if job["cancel"].is_set():
             return ""  # stopped while it was being sent
@@ -8193,7 +8353,8 @@ class HUD:
         if v and v.enroll_left:
             return "enrolling"
         state = v.state if v else "off"
-        if state == "thinking" or (self.t.dl is not None and now - self.t.reply_at < 30):
+        if state == "thinking" or (state not in ("listening", "speaking") and self.t.dl is not None
+                                   and now - self.t.reply_at < 30):  # a download never hides "listening"
             return "working"
         if self.t.ai_job and state in ("idle", "off", "loading"):
             return "working"  # Claude or Antigravity is on it: the wave keeps rippling until she reads the answer
@@ -9525,7 +9686,14 @@ def selftest():
         import zehen_setup  # the installer's checks: what's already right gets skipped
         assert zehen_setup.blob_sha(b"hello\n") == "ce013625030ba8dba906f756967f9e9ca394464a"  # git's own id
         assert zehen_setup.missing_libs(sys.executable, "pip\nnot-a-real-package-zz==1.0\n# note") == ["not-a-real-package-zz"]
+        assert zehen_setup.missing_libs(sys.executable, "pip==0.0.1\nnot-a-real-package-zz==1.0") == ["not-a-real-package-zz"]
         sys.path.remove(str(setup_src.parent))
+    assert strip_wake_prefix("Hey Zehem, open Spotify") == ("open Spotify", True)
+    assert strip_wake_prefix("Wake up, open Notepad") == ("open Notepad", True)
+    assert strip_wake_prefix("Hey Zehen, wake up.") == ("", True)
+    assert strip_wake_prefix("wake me up at 7") == ("wake me up at 7", False)
+    assert is_prompt_echo("Zehen, Claude, Antigravity.", "") and is_prompt_echo("Claude, Antigravity.", "the hen")
+    assert not is_prompt_echo("ask Claude to review this file", "ask claude")
     import tempfile
     global BASE, INSTALLED
     real_base, real_inst = BASE, INSTALLED

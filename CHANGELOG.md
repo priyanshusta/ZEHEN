@@ -24,6 +24,14 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   so clouds, trees, hills, smoke and water come out hand-sketched instead of boxy, in Paint and in Excalidraw
 
 ### Fixed
+- The pill could stay on SPEAKING forever after a long answer: the end of her speech was dropped when the audio
+  queue was full, and the player waited for it in silence
+- Custom wake phrases ("Hey Jarvis", "Hey Nova"...) are judged only once the name itself is heard, not after
+  "hey" alone: 10 of 12 test wakes now, against 3 of 12, still with no false wakes in 84 other sentences
+- "What can you do?" gets her full answer at once (apps, clicking, typing, forms, screen, files, multi-step tasks,
+  your Claude or Antigravity for big jobs, drawing), even when Whisper writes "Hey Zehen" as "As a hand"
+- A question sent to an AI-app chat that has been drawing is answered in plain words, not as a drawing
+- Noise heard as made-up Hindi is dropped: Hindi only when it's clearly Hindi
 - Your own wake phrase (Settings > Wake word) never woke her: she judged it while you were still saying it
   ("hey sky…" isn't "hey skydive") and then ignored the rest. Now she waits for the whole word; a word her
   quick listener doesn't know is also listened for in parts ("sky dive")

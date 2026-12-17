@@ -1458,7 +1458,7 @@ def strip_wake_prefix(text):
     if m_fused:
         return m_fused.group(1).lstrip(" ,.:!-"), True
     # Multi-word Whisper homophones for "Hey Zehen" / "Zehen"
-    m_hom = re.match(r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:he's\s+a\s+hen|he\s+is\s+a\s+hen|is\s+a\s+hen|his\s+hen|the\s+hen|the\s+him|a\s+hen)(?:[\s,.:!-]+(.*))?$",
+    m_hom = re.match(r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:he's\s+a\s+hen|he\s+is\s+a\s+hen|is\s+a\s+hen|his\s+hen|the\s+hen|the\s+him|a\s+hen|as\s+a\s+(?:hen|hand|head))(?:[\s,.:!-]+(.*))?$",
                      s, flags=re.I)
     if m_hom:
         return (m_hom.group(1) or "").strip(), True
@@ -1600,10 +1600,13 @@ def hear_local(cfg, pcm, hints=()):
         return join(segs)
     hm = stt_hindi()  # the multilingual model decides English or Hindi first: unclear English stays English
     d = dict(hm.detect_language(audio=x)[2])
-    pick = "hi" if d.get("hi", 0) + d.get("ur", 0) > d.get("en", 0) else "en"
-    again = join(hm.transcribe(x, language=pick, initial_prompt=prompt if pick == "en" else "ज़ेहेन, यूट्यूब खोलो। " + names,
+    hindi = d.get("hi", 0) + d.get("ur", 0)
+    pick = "hi" if hindi > d.get("en", 0) and hindi >= 0.5 else "en"  # noise is "a little Hindi": stays English
+    hsegs = list(hm.transcribe(x, language=pick, initial_prompt=prompt if pick == "en" else "ज़ेहेन, यूट्यूब खोलो। " + names,
                                **opts)[0])
-    return again or join(segs)
+    if pick == "hi" and min((g.avg_logprob for g in hsegs), default=-9) < -0.9:
+        return join(segs)  # made-up Hindi from a mumble or noise: not something you said
+    return join(hsegs) or join(segs)
 
 
 _tts_used = _stt_used = 0.0
@@ -3318,6 +3321,10 @@ DRAW_SYSTEM = ("You are an illustrator for a drawing robot. Reply with ONLY a dr
                "line 240 54 240 27\nline 384 135 432 135\nline 344 76 384 54\npoly 1376 792 1384 630\npoly 1416 792 1408 630\n"
                "blob 1392 468 1504 504 1536 576 1440 630 1328 621 1264 558 1304 495\n"
                "curve 0 792 192 774 400 788\ncurve 1200 788 1408 774 1600 792")
+CAN_DO = ("I run your PC by voice. I open apps and websites, click, type, fill in forms, read your screen, manage "
+          "windows and files, play music and videos, and do whole tasks step by step. Bigger jobs, like writing, research "
+          "or code, I hand to your own Claude or Antigravity and do the steps on your PC. I can paint and draw diagrams too, "
+          "in English or Hindi. Just tell me what you need.")
 DRAW_SHORT = ("\n\n(Drawing script only, same format as before. To change your last drawing, send the whole new "
               "version: I repaint it.)")
 NEW_PICTURE = re.compile(r"\b(?:new|another|fresh|blank|separate|second)\s+(?:painting|picture|drawing|canvas|page|"
@@ -3674,7 +3681,7 @@ AI_BRIEF = ("\n\n(Asked by voice through ZEHEN, my assistant, who says your repl
 LOOK_Q = re.compile(r"\b(?:see|look|looking|screen|showing|display(?:ed)?|visible|picture|image)\b")
 APP_WORDS = re.compile(r"\b(?:antigravity|claude|gemini|anthropic|deepmind|language model|coding (?:agent|assistant))\b", re.I)
 # questions about ZEHEN herself: she answers those, not the app (it would describe itself)
-SELF_Q = re.compile(r"\b(?:what (?:can|do) you do|what (?:stuff|things) (?:can|do) you|how (?:do )?you work|who are you|"
+SELF_Q = re.compile(r"\b(?:what (?:can|do) you do|what you can do|what can i ask you|what are you able to do|what (?:stuff|things) (?:can|do) you|how (?:do )?you work|who are you|"
                     r"what are you|about yourself|what (?:can|does) zehen do|your (?:features|abilities|skills))\b")
 AI_MODELS = {}  # the models each app offers, read from its own menu: {"antigravity": ["Gemini 4 Neon Medium", ...]}
 _TIER = {"low": 0, "flash": 0, "fast": 0, "lite": 0, "medium": 1, "high": 2, "pro": 2, "thinking": 2, "max": 3}
@@ -4901,7 +4908,9 @@ class Voice:
                         stable += 1 if stable >= 0 else 0
                     else:
                         stable = 0 if stable >= 0 else stable
-                    if stable >= WAKE_STABLE and not woke:  # the trained detector already decided: no second guess
+                    early = (WAKE_CORE and in_speech  # your own phrase: "hey" alone is too soon to judge its name
+                             and all(w in WAKE_GREET for w in getattr(self, "_wake_heard", [])))
+                    if stable >= WAKE_STABLE and not woke and not early:  # the trained detector decided: no second guess
                         cand_pcm = b"".join(speech_buf)
                         like = self._wake_like(model, cand_pcm)
                         if like == "wait":
@@ -4963,6 +4972,7 @@ class Voice:
         done = rec.AcceptWaveform(block)
         text = json.loads(rec.Result() if done else rec.PartialResult()).get("text" if done else "partial", "")
         words = text.split()
+        self._wake_heard = words  # what the wake grammar has so far ("hey" alone, or "hey jarvis")
         if not words:
             return False
         return self._wake_start(words) or (words[0] in {"hey", "ok", "okay"} and len(words) == 1)
@@ -5247,22 +5257,23 @@ class Voice:
                         except Exception as ex:
                             prod_err.append(ex)
                         finally:
-                            for _ in range(10):
-                                try:
-                                    audio_q.put(None, timeout=0.05)
+                            while not self._stop_speak.is_set():  # the end mark always gets in: without it the
+                                try:                               # player waits forever, silent, still "SPEAKING"
+                                    audio_q.put(None, timeout=0.1)
                                     break
                                 except queue.Full:
-                                    if self._stop_speak.is_set():
-                                        break
+                                    continue
 
-                    threading.Thread(target=produce, daemon=True).start()
+                    maker = threading.Thread(target=produce, daemon=True)
+                    maker.start()
                     first = None
                     while not self._stop_speak.is_set():
                         try:
                             first = audio_q.get(timeout=0.1)
                             break
                         except queue.Empty:
-                            continue
+                            if not maker.is_alive() and audio_q.empty():
+                                break
                     if first is not None and not self._stop_speak.is_set():
                         rate = first[1]
                         stream = None
@@ -5303,7 +5314,9 @@ class Voice:
                                             item = audio_q.get(timeout=0.1)
                                             break
                                         except queue.Empty:
-                                            continue
+                                            if not maker.is_alive() and audio_q.empty():
+                                                item = None  # nothing more is coming: done
+                                                break
                                 if not self._stop_speak.is_set():
                                     stream.write(np.zeros((int(rate * 0.08), 1), dtype=np.float32))
                                 return
@@ -6044,6 +6057,9 @@ class Tracker:
                 return "Okay, stopped."
             return "Okay, stopped." if getattr(self, "_drawing", False) else ""
         self.stop_now.clear()  # a new request: an old Esc doesn't stop it
+        if re.search(r"\bwhat (?:can|do) you do\b|\bwhat you can do\b|\bwhat can i ask you\b|\bwhat are you able to do\b|"
+                     r"\bwhat can zehen do\b|\byour (?:features|abilities|skills)\b", t):
+            return CAN_DO
         if t in PLEASANT:  # "thanks", "okay", "cool": no reply, and certainly no chat
             return ""
         if self.dictating() and (r := self._dictate(text)) is not None:
@@ -6687,6 +6703,8 @@ class Tracker:
             prompt += AI_BRIEF
         if new_chat:
             briefed.discard(key) if not draw else None
+        elif not draw and key in briefed:  # this chat has been drawing: this one isn't a drawing
+            prompt += "\n\n(Not a drawing this time: answer in plain words, short, to be read aloud.)"
         image = None
         if self.cfg.get("screen", True) and (ON_SCREEN.search(fold(request)) or LOOK_Q.search(fold(request))):
             try:
@@ -9624,6 +9642,9 @@ def selftest():
     assert ring[0] == ring[-1] == (400.0, 300.0) and min(x for x, _ in ring) < 400  # rounded, bulging past the points
     assert json.loads(excalidraw_clip(soft))["elements"][1]["roundness"] == {"type": 2}
     assert is_hallucination("I will, but I'm not going to be. I'm not going to be.", 2.85)
+    set_wake(DEFAULT_WAKE)
+    assert strip_wake_prefix("As a hand, what you can do?") == ("what you can do?", True)
+    assert SELF_Q.search("what you can do") and ai_route("what you can do", "antigravity", ("claude", "antigravity")) is None
     assert not is_hallucination("Open Chrome and play some music", 1.8) and not is_hallucination("make it bigger, make it bigger", 1.4)
     assert real_escape(0x1B, 0) and not real_escape(0x1B, 0x10) and not real_escape(0x41, 0)  # only your own Esc
     assert NEW_PICTURE.search("paint a new picture of a cat") and not NEW_PICTURE.search("make the sun bigger")

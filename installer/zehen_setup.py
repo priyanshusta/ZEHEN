@@ -10,6 +10,7 @@ Build: python -m PyInstaller --onefile --windowed --name ZEHEN-Setup --icon zehe
 """
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
 import urllib.request
 import winreg
@@ -38,10 +40,21 @@ def bundled(name):
     return Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / name
 
 
-def get(url):
+def get(url, on_bytes=None):
+    """The file at url; on_bytes(done, total) is told as it arrives, so big downloads show their progress."""
     req = urllib.request.Request(url, headers={"User-Agent": "ZEHEN-Setup"})
     with urllib.request.urlopen(req, timeout=120) as r:
-        return r.read()
+        if not on_bytes:
+            return r.read()
+        total, buf = int(r.headers.get("Content-Length") or 0), bytearray()
+        while chunk := r.read(1 << 16):
+            buf += chunk
+            on_bytes(len(buf), total)
+        return bytes(buf)
+
+
+def mb(done, total):
+    return f"{done / 1e6:.1f} of {total / 1e6:.1f} MB" if total else f"{done / 1e6:.1f} MB"
 
 
 def latest_tag():
@@ -114,10 +127,11 @@ def find_python():
     return next(((p, v) for p in found if p.exists() and (v := python_ok(p))), (None, ""))
 
 
-def install_python(note):
-    note(f"Installing Python {PY_VER} just for you (about 30 MB)…")
+def install_python(note, progress=lambda v: None):
     exe = Path(tempfile.gettempdir()) / f"python-{PY_VER}-amd64.exe"
-    exe.write_bytes(get(f"https://www.python.org/ftp/python/{PY_VER}/python-{PY_VER}-amd64.exe"))
+    exe.write_bytes(get(f"https://www.python.org/ftp/python/{PY_VER}/python-{PY_VER}-amd64.exe",
+                        lambda d, t: (note(f"Downloading Python {PY_VER} · {mb(d, t)}"), t and progress(0.08 * d / t))))
+    note(f"Installing Python {PY_VER} just for you…")
     subprocess.run([str(exe), "/quiet", "InstallAllUsers=0", "PrependPath=0", "Include_launcher=0", "Include_test=0",
                     "Include_doc=0", "Shortcuts=0"], check=True)
     exe.unlink(missing_ok=True)
@@ -163,21 +177,23 @@ def install(note, progress, want_desktop=True, step=lambda i, state, text: None)
     if py:
         step(0, "skip", f"{ver} already here · skipped")
     else:
-        py = install_python(note)
+        py = install_python(note, progress)
         step(0, "done", f"{PY_VER} installed")
     progress(0.12)
 
     step(1, "work", "checking…")
+    note("Checking for the newest ZEHEN…")
     tag = latest_tag()
     stale = stale_files(release_shas(tag))
     new = {}
     for i, f in enumerate(stale):
-        note(f"Downloading {f}…")
-        new[f] = get(f"https://raw.githubusercontent.com/{REPO}/{tag}/{f}")
-        progress(0.12 + 0.13 * (i + 1) / len(stale))
+        new[f] = get(f"https://raw.githubusercontent.com/{REPO}/{tag}/{f}",
+                     lambda d, t, i=i, f=f: (note(f"Downloading {f} · {mb(d, t)}"),
+                                             progress(0.12 + 0.13 * (i + (d / t if t else 0)) / len(stale))))
     progress(0.25)
 
     step(2, "work", "checking…")
+    note("Checking ZEHEN's libraries…")
     req = new.get("requirements.txt") or (HOME / "requirements.txt").read_bytes()
     missing = missing_libs(py, req.decode())
     if new or missing:  # an open ZEHEN holds its files and libraries
@@ -250,6 +266,25 @@ def uninstall(remove_data):
     subprocess.Popen(f'cmd /c timeout /t 2 /nobreak >nul & rmdir /s /q "{HOME}"', creationflags=NO_WINDOW)
 
 
+# what plays in the window while it installs: real things ZEHEN does, said the way you'd say them
+SHOWCASE = (
+    ("Hey Zehen, add these invoices to the tracker", "Fills the sheet in Excel, row by row"),
+    ("Hey Zehen, play lo-fi beats on YouTube", "Finds it, skips the ad, plays it"),
+    ("Hey Zehen, summarise this page", "Reads your screen and answers out loud"),
+    ("Hey Zehen, ask Claude to draw a rocket", "Your Claude plan thinks, ZEHEN draws it"),
+    ("Zehen, kal ka weather batao", "English, Hindi and Hinglish"),
+    ("Scroll down. Zoom in. Go back.", "Instant, offline, no AI needed"),
+    ("Pinch your fingers in the air", "Webcam mouse: the camera never leaves your PC"),
+)
+W, H = 470, 150
+
+
+def round_rect(c, x0, y0, x1, y1, r, **kw):
+    pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r,
+           x0, y0 + r, x0, y0]
+    return c.create_polygon(pts, smooth=True, **kw)
+
+
 class App:
     def __init__(self, uninstalling):
         self.root = r = tk.Tk()
@@ -272,66 +307,113 @@ class App:
         tk.Label(words, text="ZEHEN", bg=BG, fg=CYAN, font=("Segoe UI", 22, "bold")).pack(anchor="w")
         tk.Label(words, text="Your voice and hand-gesture assistant for Windows. Free and open source.",
                  bg=BG, fg=SUB, font=("Segoe UI", 10)).pack(anchor="w")
-        self.status = tk.Label(r, bg=BG, fg=TEXT, font=("Segoe UI", 10), anchor="w", justify="left", wraplength=470,
-                               text=("Removes ZEHEN, its shortcuts and its entry in Settings > Apps." if uninstalling else
-                                     f"Installs to {HOME}\nNo admin needed. Takes a few minutes the first time."))
-        self.status.pack(fill="x", pady=(22, 10))
-        self.rows = []
+        self.stage = None
         if not uninstalling:
-            box = tk.Frame(r, bg=PANEL, padx=14, pady=10)
-            box.pack(fill="x", pady=(0, 12))
-            for name in STEPS:
-                line = tk.Frame(box, bg=PANEL)
-                line.pack(fill="x", pady=2)
-                mark = tk.Label(line, text="•", width=2, bg=PANEL, fg=SUB, font=("Segoe UI", 10, "bold"))
-                mark.pack(side="left")
-                tk.Label(line, text=name, bg=PANEL, fg=TEXT, font=("Segoe UI", 10), width=20, anchor="w").pack(side="left")
-                info = tk.Label(line, text="", bg=PANEL, fg=SUB, font=("Segoe UI", 9), anchor="w")
-                info.pack(side="left", fill="x")
-                self.rows.append((mark, info))
+            self.stage = tk.Canvas(r, width=W, height=H, bg=BG, highlightthickness=0)
+            self.stage.pack(fill="x", pady=(20, 4))
+        line = tk.Frame(r, bg=BG)
+        line.pack(fill="x", pady=(14, 6))
+        self.spin = tk.Canvas(line, width=16, height=16, bg=BG, highlightthickness=0)
+        self.arc = self.spin.create_arc(2, 2, 14, 14, start=90, extent=0, style="arc", outline=CYAN, width=2)
+        self.spin.pack(side="left", padx=(0, 8))
+        self.status = tk.Label(line, bg=BG, fg=TEXT, font=("Segoe UI", 10), anchor="w", justify="left",
+                               text=("Removes ZEHEN, its shortcuts and its entry in Settings > Apps." if uninstalling else
+                                     "No admin needed. Takes a few minutes the first time."))
+        self.status.pack(side="left", fill="x", expand=True)
+        self.pct = tk.Label(line, text="", bg=BG, fg=CYAN, font=("Segoe UI", 11, "bold"))
+        self.pct.pack(side="right")
         style = ttk.Style(r)
         style.theme_use("clam")
         style.configure("Z.Horizontal.TProgressbar", troughcolor=PANEL, background=CYAN, bordercolor=PANEL,
-                        lightcolor=CYAN, darkcolor=CYAN, thickness=8)
-        self.bar = ttk.Progressbar(r, style="Z.Horizontal.TProgressbar", length=470, maximum=1.0)
+                        lightcolor=CYAN, darkcolor=CYAN, thickness=6)
+        self.bar = ttk.Progressbar(r, style="Z.Horizontal.TProgressbar", length=W, maximum=1.0)
         self.bar.pack(fill="x")
+        self.sub = tk.Label(r, text=f"Installs to {HOME}" if not uninstalling else "", bg=BG, fg=SUB,
+                            font=("Segoe UI", 9), anchor="w")
+        self.sub.pack(fill="x", pady=(6, 0))
         self.opt = tk.IntVar(value=0 if uninstalling else 1)
         tk.Checkbutton(r, text="Also delete downloaded voices, models and settings" if uninstalling else
                        "Add a desktop shortcut", variable=self.opt, bg=BG, fg=SUB, selectcolor=BG, activebackground=BG,
-                       activeforeground=TEXT, font=("Segoe UI", 10)).pack(anchor="w", pady=(12, 0))
+                       activeforeground=TEXT, font=("Segoe UI", 10)).pack(anchor="w", pady=(10, 0))
         row = tk.Frame(r, bg=BG)
-        row.pack(fill="x", pady=(18, 0))
+        row.pack(fill="x", pady=(16, 0))
         self.go = tk.Button(row, text="Uninstall" if uninstalling else "Install", bg=CYAN, fg=BG, relief="flat",
                             activebackground=GREEN, font=("Segoe UI", 11, "bold"), padx=26, pady=6, cursor="hand2",
                             command=self.run_uninstall if uninstalling else self.run_install)
         self.go.pack(side="right")
         tk.Button(row, text="Close", bg=PANEL, fg=SUB, relief="flat", font=("Segoe UI", 10), padx=16, pady=6,
                   command=r.destroy).pack(side="right", padx=8)
+        self.target = self.shown = 0.0
+        self.busy, self.started, self.t, self.step_text = False, 0.0, 0, ""
         r.update_idletasks()
         r.geometry(f"+{(r.winfo_screenwidth() - r.winfo_width()) // 2}+{(r.winfo_screenheight() - r.winfo_height()) // 3}")
+        self.tick()
 
+    # ---- the live parts, redrawn 30 times a second ----
+    def tick(self):
+        self.t += 1
+        if self.busy:  # the ring spins and the bar glides; within a long step it keeps creeping, so it never sits still
+            self.spin.itemconfig(self.arc, start=90 - self.t * 12 % 360, extent=-100)
+            nxt = next((c for c in (0.12, 0.25, 0.88, 1.0) if c > self.target + 1e-6), 1.0)
+            self.target += (nxt - 0.015 - self.target) * 0.0025 if self.target < nxt - 0.015 else 0
+            self.shown += (self.target - self.shown) * 0.12
+            self.bar.config(value=self.shown)
+            self.pct.config(text=f"{int(self.shown * 100)}%")
+            secs = int(time.time() - self.started)
+            self.sub.config(text=f"{self.step_text}  ·  {secs // 60}:{secs % 60:02d}")
+        if self.stage:
+            self.draw_stage()
+        self.root.after(33, self.tick)
+
+    def draw_stage(self):
+        c, t, w = self.stage, self.t, max(W, self.stage.winfo_width())
+        c.delete("all")
+        say, does = SHOWCASE[(t // 150) % len(SHOWCASE)]
+        k = t % 150  # 5 s per example: type it, show what happens, hold, fade
+        round_rect(c, 2, 2, w - 2, H - 2, 18, fill=PANEL, outline="#123040")
+        round_rect(c, 20, 18, 190, 52, 16, fill="#050b10", outline="#1d4a57")  # ZEHEN's pill
+        heard = k < 92
+        for b in range(6):
+            amp = (0.35 + 0.65 * abs(math.sin(t * 0.21 + b * 1.3))) if heard else 0.25
+            h = 4 + 18 * amp
+            c.create_line(38 + b * 7, 35 - h / 2, 38 + b * 7, 35 + h / 2, fill=GREEN if heard else SUB, width=3,
+                          capstyle="round")
+        c.create_text(92, 35, text="HEARING" if heard else "DONE", anchor="w", fill=GREEN if heard else CYAN,
+                      font=("Consolas", 11, "bold"))
+        n = min(len(say), max(0, (k - 6) * len(say) // 60))
+        caret = "|" if k < 70 and (t // 8) % 2 == 0 else ""
+        c.create_text(22, 82, text=f"“{say[:n]}{caret}”", anchor="w", fill=TEXT, font=("Segoe UI", 13), width=w - 44)
+        if k >= 78:
+            fade = min(1.0, (k - 78) / 10) * (1.0 if k < 140 else max(0.0, (150 - k) / 10))
+            col = "#%02x%02x%02x" % tuple(int(int(a, 16) * fade + int(b, 16) * (1 - fade)) for a, b in
+                                          zip(("3d", "ff", "9a"), ("08", "12", "1a")))
+            c.create_text(22, 122, text=f"✓  {does}", anchor="w", fill=col, font=("Segoe UI", 11, "bold"))
+
+    # ---- what install() reports, shown on the UI thread ----
     def note(self, text, col=TEXT):
         self.root.after(0, lambda: self.status.config(text=text, fg=col))
 
     def step(self, i, state, text):
-        mark, info = self.rows[i]
-        glyph, col = {"work": ("›", CYAN), "done": ("✓", GREEN), "skip": ("✓", CYAN)}[state]
-        self.root.after(0, lambda: (mark.config(text=glyph, fg=col), info.config(text=text, fg=col if state != "work" else SUB)))
+        if state == "work":
+            self.step_text = f"Step {i + 1} of {len(STEPS)} · {STEPS[i]}"
 
     def progress(self, v):
-        self.root.after(0, lambda: self.bar.config(value=v))
+        self.target = max(self.target, v)
 
     def run_install(self):
         self.go.config(state="disabled", text="Installing…")
+        self.busy, self.started = True, time.time()
 
         def work():
             try:
                 pyw, blocked = install(self.note, self.progress, bool(self.opt.get()), self.step)
             except Exception as e:
+                self.busy = False
                 self.note(f"Install stopped: {e}", RED)
                 self.root.after(0, lambda: self.go.config(state="normal", text="Try again"))
                 return
-            self.note("ZEHEN is installed. Say \"Zehen\" and tell her what to do." +
+            self.root.after(600, self.finish)
+            self.note("ZEHEN is installed. Say \"Hey Zehen\" and tell her what to do." +
                       ("\nWindows' ransomware protection keeps apps off your Desktop folder, so ZEHEN is in your Start"
                        " menu. That folder is open now: drag ZEHEN onto your desktop if you want an icon there."
                        if blocked else ""), GREEN)
@@ -343,6 +425,16 @@ class App:
                 self.root.destroy()
             self.root.after(0, lambda: self.go.config(state="normal", text="Open ZEHEN", command=open_it))
         threading.Thread(target=work, daemon=True).start()
+
+    def finish(self):
+        self.busy = False
+        self.bar.config(value=1.0)
+        self.pct.config(text="100%", fg=GREEN)
+        self.spin.delete("all")
+        self.spin.create_line(3, 8, 7, 12, 14, 4, fill=GREEN, width=2, capstyle="round", joinstyle="round")
+        self.status.config(wraplength=self.bar.winfo_width() - 80)
+        secs = int(time.time() - self.started)
+        self.sub.config(text=f"Done in {secs // 60}:{secs % 60:02d}")
 
     def run_uninstall(self):
         uninstall(bool(self.opt.get()))

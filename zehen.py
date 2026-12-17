@@ -21,6 +21,7 @@ import difflib
 import hashlib
 import io
 import atexit
+import base64
 import contextlib
 import faulthandler
 import gc
@@ -1513,7 +1514,19 @@ WAKE_DEVANAGARI = re.compile(unicodedata.normalize("NFC", r"(?:(?:हे|है|
 
 def _strip_custom_wake(s):
     """Your own wake phrase off the front of what was heard: "Hey, Jarvis. Open Notepad" -> ("Open Notepad", True).
-    Whisper spells a name its own way ("Jarvis" / "Jervis", "Nova," / "No va"), so it is matched by sound-alike letters."""
+    Said twice ("Skydive, hey Skydive") both come off: what's left is the request, or nothing (just woken)."""
+    matched = False
+    for _ in range(3):
+        rest, hit = _strip_custom_once(s)
+        if not hit:
+            break
+        s, matched = rest, True
+    return s, matched
+
+
+def _strip_custom_once(s):
+    """One wake phrase off the front. Whisper spells a name its own way ("Jarvis" / "Jervis", "Nova," / "No va"), so
+    it is matched by sound-alike letters."""
     toks = s.split()
     norm = [re.sub(r"[^a-z0-9']", "", t.lower()) for t in toks]
     target, n0 = "".join(WAKE_CORE), len(WAKE_CORE)
@@ -2990,7 +3003,499 @@ AI_APPS = {  # exe: how her windows are found (Antigravity titles its window aft
     "antigravity": {"name": "Antigravity", "exe": "antigravity.exe", "for": "coding", "tint": "#7aa7ff",
                     "get": "https://antigravity.google/download"},
 }
-AI_ROUTES = (("hybrid", "Hybrid"), ("claude", "Claude"), ("antigravity", "Antigravity"), ("zehen", "ZEHEN only"))
+AI_ROUTES = (("hybrid", "Hybrid"), ("claude", "Claude"), ("antigravity", "Antigravity"), ("chatgpt", "ChatGPT"),
+             ("gemini", "Gemini"), ("zehen", "ZEHEN only"))
+
+
+# --- AI in your browser: ChatGPT and Gemini in ZEHEN's own Chrome/Edge window, on your own (free) sign-in ---
+# She starts the browser with its own profile (~/.zehen/browser, so you sign in once and stay signed in) and drives it
+# through the browser's built-in DevTools port on 127.0.0.1: no extension, nothing to install, and she reads the
+# answer from the page itself, exactly, instead of from a picture of it.
+
+WEB_AI = {  # reply: one finished answer each; text: its words inside it; signin: the button a signed-out page shows
+    "chatgpt": {"name": "ChatGPT", "url": "https://chatgpt.com/", "host": "chatgpt.com", "tint": "#74d6b0",
+                "reply": "[data-message-author-role=assistant], [data-message-role=assistant]",
+                "text": ".markdown, [data-assistant-markdown-root]",
+                "signin": r"^(?:log ?in|sign up(?: for free)?)$"},
+    "gemini": {"name": "Gemini", "url": "https://gemini.google.com/app", "host": "gemini.google.com", "tint": "#8ab4ff",
+               "reply": "model-response", "text": "message-content", "signin": r"^sign in$"},
+}
+BRAIN_NAMES = {**{k: a["name"] for k, a in AI_APPS.items()}, **{k: s["name"] for k, s in WEB_AI.items()}}
+BROWSER_DIR = DATA / "browser"
+WEB_TABS = {}  # site -> the tab (DevTools target id) her chat is in
+_web_lock = threading.Lock()  # one message at a time into her browser
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 127.0.0.1 never goes through a proxy
+# The page side, sent with every call (a page that navigated has forgotten it). It finds the chat box, Send and Stop by
+# what they are (the lowest text box; the buttons labelled send/stop next to it), not by ids that change every month.
+WEB_JS = r"""var __z = (() => {
+  const vis = e => !!(e && e.isConnected && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden');
+  const label = e => [e.getAttribute('aria-label'), e.getAttribute('title'), e.getAttribute('data-testid'),
+                      typeof e.className === 'string' ? e.className : ''].join(' ');
+  const flat = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const box = () => {
+    const c = [...document.querySelectorAll('textarea, [contenteditable="true"]')].filter(e => vis(e) && !e.disabled
+      && !e.readOnly && !/clipboard/.test(e.className) && !e.closest('[aria-hidden="true"]'));
+    c.sort((a, b) => a.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom);
+    return c.pop() || null;
+  };
+  const boxText = b => (b ? (b.tagName === 'TEXTAREA' ? b.value : b.innerText) : '') || '';
+  const near = (re, b) => {  // the button labelled re that sits next to the chat box
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    const d = e => { const q = e.getBoundingClientRect();
+      return Math.hypot(Math.max(0, q.left - r.right, r.left - q.right), Math.max(0, q.top - r.bottom, r.top - q.bottom)); };
+    const all = [...document.querySelectorAll('button, [role="button"]')].filter(e => vis(e) && re.test(label(e)) && d(e) < 240);
+    all.sort((x, y) => d(x) - d(y));
+    return all[0] || null;
+  };
+  const SEND = /\bsend\b|submit/i, STOP = /\bstop\b/i;
+  const off = e => e.disabled || e.getAttribute('aria-disabled') === 'true';
+  const selectBox = b => { b.focus(); if (b.tagName === 'TEXTAREA') { b.select(); return; }
+    const s = getSelection(), r = document.createRange(); r.selectNodeContents(b); s.removeAllRanges(); s.addRange(r); };
+  const paste = (b, dt) => b.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true}));
+  const after = probe => {  // no reply element known: the words after your message, up to the chat box
+    const p = flat(probe).slice(0, 40), root = document.querySelector('main') || document.body;
+    if (!p) return '';
+    let mine = null;
+    for (const e of root.querySelectorAll('*'))
+      if (!e.matches('textarea, [contenteditable="true"], form, form *') && flat(e.textContent).includes(p)) mine = e;
+    if (!mine) return '';
+    while (mine.parentElement && mine.parentElement !== root && flat(mine.parentElement.textContent).length < p.length + 2000
+           && flat(probe).includes(flat(mine.parentElement.textContent).slice(0, 200))) mine = mine.parentElement;
+    const rg = document.createRange(); rg.setStartAfter(mine); rg.setEnd(root, root.childNodes.length);
+    const tmp = document.createElement('div'); tmp.style.cssText = 'position:fixed;left:-99999px;top:0;width:800px';
+    tmp.appendChild(rg.cloneContents());
+    tmp.querySelectorAll('button,[role="button"],svg,form,textarea,[contenteditable],nav,[aria-hidden="true"],.sr-only,script,style')
+       .forEach(x => x.remove());
+    document.body.appendChild(tmp); const t = tmp.innerText; tmp.remove();
+    return t.split('\n').filter(l => !/can make mistakes|you agree to our|privacy policy/i.test(l)).join('\n');
+  };
+  const at = e => { if (!e || off(e)) return null; const q = e.getBoundingClientRect();
+    return {x: q.left + q.width / 2, y: q.top + q.height / 2}; };
+  return {
+    status(signin) { const b = box(), re = new RegExp(signin, 'i');
+      const guest = [...document.querySelectorAll('button, a')].some(e => vis(e) && re.test(flat(e.innerText || e.getAttribute('aria-label'))));
+      return {box: !!b, guest, busy: !!near(STOP, b), url: location.href}; },
+    put(text) { const b = box(); if (!b) return '';
+      selectBox(b);
+      if (b.tagName === 'TEXTAREA') {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(b, text);
+        b.dispatchEvent(new Event('input', {bubbles: true}));
+      } else { const dt = new DataTransfer(); dt.setData('text/plain', text); paste(b, dt); }
+      return boxText(box()); },
+    select() { const b = box(); if (b) selectBox(b); return !!b; },
+    boxText() { return boxText(box()); },
+    image(b64) { const b = box(); if (!b) return false;
+      const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      const dt = new DataTransfer(); dt.items.add(new File([u], 'screen.png', {type: 'image/png'}));
+      b.focus(); paste(b, dt); return true; },
+    sendAt() { return at(near(SEND, box())); },  // clicked by the browser itself: some sites ignore a script's click
+    stopAt() { return at(near(STOP, box())); },
+    click(which) { const e = near(which === 'stop' ? STOP : SEND, box()); if (!e || off(e)) return false; e.click(); return true; },
+    focus() { const b = box(); if (!b) return false; b.focus();
+      if (b.tagName !== 'TEXTAREA') { const s = getSelection(); s.selectAllChildren(b); s.collapseToEnd(); }
+      return true; },
+    read(sel, textSel, before, probe) {
+      const rs = [...document.querySelectorAll(sel)].filter(e => !(e.parentElement && e.parentElement.closest(sel)));
+      let text = '';
+      if (rs.length > before) { const r = rs[rs.length - 1], t = textSel ? [...r.querySelectorAll(textSel)] : [];
+        text = t.length ? t.map(x => x.innerText).join('\n') : r.innerText; }
+      else if (probe) text = after(probe);
+      const last = rs[rs.length - 1];
+      return {n: rs.length, text, busy: !!near(STOP, box()),
+              complete: !!(rs.length > before && last.hasAttribute('data-message-complete'))}; }
+  };
+})();
+"""
+# status-only words a reply shows before the answer: not the answer yet
+WEB_WAIT = re.compile(r"(?:(?:chatgpt|gemini) said:?\s*)?(?:thinking|searching(?: the web)?|reasoning|analy[sz]ing|"
+                      r"working|show thinking|just a sec(?:ond)?|one moment)?[\s.…]*", re.I)
+
+
+CONNECT_BROWSER = re.compile(r"(?:please |zehen |hey zehen )*(?:connect|link|hook up|set up)(?: to| with)? "
+                             r"(?:my |the |your )?(?:browser|chrome|edge|chat ?gpt|gemini)(?: please| now)?")
+
+
+WEB_EMPTY = "\x00empty"  # what web_wait returns when the site finished with no words: it refused this one
+
+
+class WebError(Exception):
+    """Something she says out loud when the browser part can't go on ("Sign in to ChatGPT in my browser first.")."""
+
+
+def browser_exe():
+    """Chrome, else Edge (on every Windows 10/11): the browser her own window runs in."""
+    roots = [os.environ.get(v, "") for v in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
+    for rel in (r"Google\Chrome\Application\chrome.exe", r"Microsoft\Edge\Application\msedge.exe"):
+        for r in roots:
+            if r and os.path.isfile(p := os.path.join(r, rel)):
+                return p
+    return None
+
+
+def _local_json(port, path, timeout=2.0):
+    with _LOCAL.open(f"http://127.0.0.1:{port}{path}", timeout=timeout) as r:
+        return json.loads(r.read() or b"null")
+
+
+def web_port():
+    """The DevTools port of her browser (127.0.0.1 only), or None when it isn't running."""
+    for f in BROWSER_DIR.glob("*/DevToolsActivePort"):
+        try:
+            port = int(f.read_text().split()[0])
+            _local_json(port, "/json/version", timeout=0.8)
+            return port
+        except Exception:
+            continue
+    return None
+
+
+def web_profile():
+    """(browser, her profile folder for it): your sign-ins live in the folder, so they stay."""
+    exe = browser_exe()
+    if not exe:
+        raise WebError("I need Chrome or Edge for this, and neither is on this PC.")
+    prof = BROWSER_DIR / ("edge" if exe.lower().endswith("msedge.exe") else "chrome")
+    prof.mkdir(parents=True, exist_ok=True)
+    return exe, prof
+
+
+WEB_FLAGS = ["--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble"]
+
+
+def web_profile_open(prof=None):
+    """Is her browser profile open right now (in any window)? Chrome and Edge hold its lockfile while it runs; a
+    leftover one from a closed browser can simply be removed."""
+    try:
+        lock = (prof or web_profile()[1]) / "lockfile"
+        lock.unlink()
+        return False
+    except FileNotFoundError:
+        return False
+    except WebError:
+        return False
+    except OSError:
+        return True  # held: running
+
+
+def web_signing():
+    """Is her sign-in window open (her profile running as a plain window, not driven)? She waits for you to close
+    it before she drives the browser."""
+    return web_profile_open() and not web_port()
+
+
+def _front_signin():
+    """Her sign-in window, brought to the front, instead of opening another one."""
+    for hw, title in list_windows():
+        if process_exe(hw) in ("chrome.exe", "msedge.exe") and re.search(r"gemini|chatgpt|sign in|google account", title, re.I):
+            focus_window(hw)
+            return True
+    return False
+
+
+def web_close_signin():
+    """DONE: her sign-in window closes the way its X does (so Chrome saves the sign-in), never killed. True once
+    it's closed."""
+    exe, prof = web_profile()
+    ps = (f"Get-CimInstance Win32_Process -Filter \"Name='{os.path.basename(exe)}'\" | Where-Object {{ "
+          f"$_.CommandLine -like '*{prof}*' -and $_.CommandLine -notlike '*--type=*' }} | "
+          "Select-Object -ExpandProperty ProcessId")
+    with contextlib.suppress(Exception):
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                             timeout=20, creationflags=0x08000000).stdout.split()
+        pids = {int(x) for x in out if x.isdigit()}
+        for hw, _ in list_windows():
+            pid = wintypes.DWORD()
+            u32.GetWindowThreadProcessId(hw, ctypes.byref(pid))
+            if pid.value in pids:
+                u32.PostMessageW(hw, 0x0010, 0, 0)  # WM_CLOSE
+    t_end = time.monotonic() + 15
+    while web_profile_open(prof) and time.monotonic() < t_end:
+        time.sleep(0.3)
+    return not web_profile_open(prof)
+
+
+def web_signin(urls):
+    """Open her browser profile as a plain window, with no DevTools port, so Google and OpenAI let you sign in
+    (they refuse a browser that's being driven). Once you close it, she drives the same, signed-in profile.
+    Already open for signing in: that window comes to the front, no second one."""
+    exe, prof = web_profile()
+    if web_signing():
+        _front_signin()
+        return
+    if port := web_port():  # her driven window is open: closed first, a profile runs once
+        with contextlib.suppress(Exception):
+            cdp(_local_json(port, "/json/version")["webSocketDebuggerUrl"], ("Browser.close", {}))
+        t_end = time.monotonic() + 10
+        while web_profile_open(prof) and time.monotonic() < t_end:
+            time.sleep(0.3)
+    subprocess.Popen([exe, f"--user-data-dir={prof}", *WEB_FLAGS, *urls])
+
+
+def web_launch(urls):
+    """Start her browser window on these pages, with its own profile (your sign-ins stay there). Its port."""
+    if web_signing():
+        raise WebError("Finish signing in, then close my browser window, and ask me again.")
+    exe, prof = web_profile()
+    with contextlib.suppress(OSError):
+        (prof / "DevToolsActivePort").unlink()  # a stale one from last time would point at nothing
+    subprocess.Popen([exe, f"--user-data-dir={prof}", "--remote-debugging-port=0", *WEB_FLAGS,
+                      "--disable-background-timer-throttling",
+                      "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", *urls])
+    t_end = time.monotonic() + 25
+    while time.monotonic() < t_end:
+        if port := web_port():
+            return port
+        time.sleep(0.25)
+    raise WebError("My browser didn't start. Close any stuck Chrome or Edge window and try again.")
+
+
+def cdp(ws_url, *calls, timeout=30):
+    """Run DevTools calls [(method, params), ...] in order on one tab (or the browser); their results."""
+    from websockets.sync.client import connect
+    out = []
+    with connect(ws_url, max_size=None, open_timeout=5, close_timeout=1) as ws:
+        for i, (method, params) in enumerate(calls, 1):
+            ws.send(json.dumps({"id": i, "method": method, "params": params or {}}))
+            while (msg := json.loads(ws.recv(timeout=timeout))).get("id") != i:
+                pass  # events we didn't ask for
+            if "error" in msg:
+                raise WebError(f"browser: {msg['error'].get('message', 'error')}")
+            out.append(msg.get("result", {}))
+    return out
+
+
+def _page_ws(port, page):
+    return page.get("webSocketDebuggerUrl") or f"ws://127.0.0.1:{port}/devtools/page/{page['id']}"
+
+
+def web_eval(port, page, js, timeout=30):
+    """Run JavaScript (with her page helpers, __z) in a tab; its value."""
+    r = cdp(_page_ws(port, page), ("Runtime.evaluate", {"expression": WEB_JS + js, "awaitPromise": True,
+                                                         "returnByValue": True}), timeout=timeout)[0]
+    if "exceptionDetails" in r:
+        raise WebError("page: " + str(r["exceptionDetails"].get("exception", {}).get("description", "script failed"))[:160])
+    return r.get("result", {}).get("value")
+
+
+def web_click(port, page, xy):
+    """A real click (trusted, like your mouse's) at a point in the tab, without moving your mouse."""
+    cdp(_page_ws(port, page), *[("Input.dispatchMouseEvent", {"type": t, "x": xy["x"], "y": xy["y"], "button": "left",
+                                                               "buttons": 1, "clickCount": 1})
+                                for t in ("mouseMoved", "mousePressed", "mouseReleased")])
+
+
+def _web_enter(port, page):
+    web_eval(port, page, "__z.focus()")
+    cdp(_page_ws(port, page), ("Emulation.setFocusEmulationEnabled", {"enabled": True}), *[("Input.dispatchKeyEvent", {"type": t, "key": "Enter", "code": "Enter",
+                                                             "windowsVirtualKeyCode": 13, "text": "\r"})
+                                for t in ("keyDown", "keyUp")])
+
+
+def _web_window(port, page, state):
+    """Her browser window minimized (out of your way) or normal and in front (to sign in)."""
+    bws = _local_json(port, "/json/version")["webSocketDebuggerUrl"]
+    win = cdp(bws, ("Browser.getWindowForTarget", {"targetId": page["id"]}))[0]["windowId"]
+    cdp(bws, ("Browser.setWindowBounds", {"windowId": win, "bounds": {"windowState": state}}))
+    if state == "normal":
+        cdp(bws, ("Target.activateTarget", {"targetId": page["id"]}))
+
+
+def web_tab(key, fresh=False, show=False):
+    """(port, her tab for this site): the browser is started and the tab opened when needed; fresh = a new chat."""
+    site = WEB_AI[key]
+    port = web_port()
+    launched = not port
+    prev = u32.GetForegroundWindow() if sys.platform == "win32" else None
+    if launched:
+        port = web_launch([site["url"]])
+
+    def find():
+        mine = [p for p in _local_json(port, "/json/list") if p.get("type") == "page"
+                and urllib.parse.urlparse(p.get("url", "")).hostname == site["host"]]
+        return next((p for p in mine if p["id"] == WEB_TABS.get(key)), mine[0] if mine else None)
+    opened, t_end = launched, time.monotonic() + 10
+    while (page := find()) is None and time.monotonic() < t_end:
+        if not opened:  # running, but this site's tab is closed: a new one, behind your current tab
+            cdp(_local_json(port, "/json/version")["webSocketDebuggerUrl"],
+                ("Target.createTarget", {"url": site["url"], "background": True}))
+            opened = True
+        time.sleep(0.3)
+    if page is None:
+        raise WebError(f"I couldn't open {site['name']} in my browser.")
+    if fresh and urllib.parse.urlparse(page.get("url", "")).path.strip("/") not in ("", "app"):
+        cdp(_page_ws(port, page), ("Page.navigate", {"url": site["url"]}))
+        time.sleep(1.0)  # the old chat unloads first
+    WEB_TABS[key] = page["id"]
+    with contextlib.suppress(Exception):
+        if show:
+            _web_window(port, page, "normal")
+        elif launched:  # started just for this: kept out of your way, and your window keeps the keyboard
+            _web_window(port, page, "minimized")
+            if prev and u32.IsWindow(prev):
+                focus_window(prev)
+    return port, page
+
+
+def web_connect():
+    """The CONNECT / SIGN IN button: her browser opens plainly on Gemini and ChatGPT so you can sign in once."""
+    web_signin([WEB_AI["gemini"]["url"], WEB_AI["chatgpt"]["url"]])
+
+
+def web_status():
+    """For the AI APPS tab, per site: off (browser closed) | closed (no tab) | loading | guest (signed out) | ready."""
+    port = web_port()
+    if not port:
+        return {k: "off" for k in WEB_AI}
+    pages = [p for p in _local_json(port, "/json/list") if p.get("type") == "page"]
+    out = {}
+    for k, s in WEB_AI.items():
+        page = next((p for p in pages if urllib.parse.urlparse(p.get("url", "")).hostname == s["host"]), None)
+        try:
+            st = web_eval(port, page, f"__z.status({json.dumps(s['signin'])})", timeout=3) if page else None
+        except Exception:
+            st = {}
+        out[k] = ("closed" if st is None else "guest" if st.get("guest") else "ready" if st.get("box") else "loading")
+    return out
+
+
+def web_send(key, prompt, new_chat=False, image=None):
+    """Put the request in the site's chat box in her browser and send it, without ever taking the front. A handle
+    for web_wait. Raises WebError with what to say when it can't."""
+    site = WEB_AI[key]
+    with _web_lock:
+        port, page = web_tab(key, fresh=new_chat)
+        st, t_end = {}, time.monotonic() + 30
+        while time.monotonic() < t_end:  # loaded, and not still answering something else
+            with contextlib.suppress(WebError, OSError):
+                st = web_eval(port, page, f"__z.status({json.dumps(site['signin'])})", timeout=5) or {}
+            if st.get("box") and not st.get("busy"):
+                break
+            time.sleep(0.5)
+        else:
+            raise WebError(f"{site['name']} is still busy with the last answer." if st.get("busy") else
+                           f"Sign in to {site['name']} in my browser window first." if st.get("guest") else
+                           f"{site['name']} didn't load. Is the internet on?")
+        read = f"__z.read({json.dumps(site['reply'])}, {json.dumps(site['text'])}, 1e9, '')"
+        before = (web_eval(port, page, read) or {}).get("n", 0)
+        probe = " ".join(prompt.split())[:30].lower()
+        # typed the way a keyboard types (trusted input; Shift+Enter between lines): Google rejects words a
+        # script pasted in. Pasted only if a box ignores typing.
+        def clear():  # select all, then a real Backspace: what a failed try left behind is never sent along
+            for _ in range(3):
+                web_eval(port, page, "__z.select()")
+                cdp(_page_ws(port, page), ("Emulation.setFocusEmulationEnabled", {"enabled": True}),
+                    *[("Input.dispatchKeyEvent", {"type": t, "key": "Backspace", "code": "Backspace",
+                                                  "windowsVirtualKeyCode": 8}) for t in ("keyDown", "keyUp")])
+                time.sleep(0.2)
+                if not (web_eval(port, page, "__z.boxText()") or "").strip():
+                    return
+
+        def landed(wait=0.0):  # the box shows the words a moment late (and redraws while a picture uploads)
+            t_end = time.monotonic() + wait
+            while True:
+                if probe in " ".join((web_eval(port, page, "__z.boxText()") or "").split()).lower():
+                    return True
+                if time.monotonic() >= t_end:
+                    return False
+                time.sleep(0.25)
+        clear()  # first: the picture goes in after, so it's never wiped
+        if image is not None:
+            buf = io.BytesIO()
+            image.convert("RGB").save(buf, "PNG")
+            with contextlib.suppress(WebError, OSError):
+                web_eval(port, page, f"__z.image({json.dumps(base64.b64encode(buf.getvalue()).decode())})")
+                time.sleep(1.2)  # the picture uploads before Send works
+        calls = [("Emulation.setFocusEmulationEnabled", {"enabled": True})]
+        for i, line in enumerate(prompt.split("\n")):
+            if i:
+                calls += [("Input.dispatchKeyEvent", {"type": t, "key": "Enter", "code": "Enter", "modifiers": 8,
+                                                      "windowsVirtualKeyCode": 13, **({"text": "\r"} if t == "keyDown" else {})})
+                          for t in ("keyDown", "keyUp")]
+            if line:
+                calls.append(("Input.insertText", {"text": line}))
+        cdp(_page_ws(port, page), *calls, timeout=60)
+        if not landed(3.0):
+            clear()
+            web_eval(port, page, f"__z.put({json.dumps(prompt)})")
+            if not landed(3.0):
+                clear()
+                raise WebError(f"{site['name']} didn't take the message.")
+        t_end = time.monotonic() + 10
+        while not (xy := web_eval(port, page, "__z.sendAt()")):  # Send stays greyed while a picture uploads
+            if time.monotonic() > t_end:
+                break  # no Send button we know: Enter sends on both sites
+            time.sleep(0.3)
+        # a real click (some sites ignore a script's), a script's click (a minimized window can drop a real one),
+        # then Enter: the first that empties the box sent it
+        for way in ((lambda: web_click(port, page, xy)) if xy else None,
+                    lambda: web_eval(port, page, "__z.click('send')"), lambda: _web_enter(port, page)):
+            if way is None:
+                continue
+            way()
+            t_end = time.monotonic() + 3
+            while landed() and time.monotonic() < t_end:
+                time.sleep(0.3)
+            if not landed():
+                time.sleep(1.5)  # a site that refuses it puts your words back in the box
+                if not landed():
+                    break
+        else:
+            clear()
+            raise WebError(f"{site['name']} didn't send the message.")
+        trace(f"{site['name']}: sent {len(prompt)} chars | new chat: {new_chat} | tab: {page.get('url', '')[:60]}")
+        return {"key": key, "port": port, "page": page, "before": before, "probe": " ".join(prompt.split())[:60]}
+
+
+def web_settled(text, busy, last, same, busy_seen):
+    """One poll of an answer being written: (finished?, same-count). Finished once Stop is gone and the words stopped
+    changing (two polls in a row; four when this site never showed a Stop button, so a pause can't end it)."""
+    if busy or not text or WEB_WAIT.fullmatch(text):
+        return False, 0
+    same = same + 1 if text == last else 0
+    return same >= (1 if busy_seen else 3), same
+
+
+def web_wait(h, cancel=None, step=lambda s: None, timeout=600):
+    """Wait for the answer to the message web_send sent: (finished?, the answer). cancel (an Event) stops it, in the
+    page too."""
+    site, port, page = WEB_AI[h["key"]], h["port"], h["page"]
+    read = (f"__z.read({json.dumps(site['reply'])}, {json.dumps(site['text'])}, {int(h['before'])}, "
+            f"{json.dumps(h['probe'])})")
+    last, same, busy_seen, fails, t_end = "", 0, False, 0, time.monotonic() + timeout
+    empty_since = None  # the page marked its reply finished, with no words in it: the site failed this one
+    while time.monotonic() < t_end:
+        if cancel is not None and cancel.wait(0.7):
+            with contextlib.suppress(Exception):
+                if xy := web_eval(port, page, "__z.stopAt()", timeout=3):
+                    web_click(port, page, xy)
+                    web_eval(port, page, "__z.click('stop')", timeout=3)
+            return False, ""
+        if cancel is None:
+            time.sleep(0.7)
+        try:
+            r, fails = web_eval(port, page, read, timeout=8) or {}, 0
+        except Exception:
+            fails += 1
+            if fails > 6:  # the tab or the browser was closed
+                return False, ""
+            continue
+        text = "\n".join(" ".join(ln.split()) for ln in (r.get("text") or "").splitlines() if ln.strip())  # lines kept: a drawing is one shape a line
+        busy_seen = busy_seen or bool(r.get("busy") or r.get("complete"))  # the page says when it's done
+        if r.get("complete") and not text and not r.get("busy"):
+            empty_since = empty_since or time.monotonic()
+            if time.monotonic() - empty_since > 12:
+                return True, WEB_EMPTY
+        else:
+            empty_since = None
+        done, same = web_settled(text, r.get("busy"), last, same, busy_seen)
+        step("Writing answer…" if text and not WEB_WAIT.fullmatch(text) else "Thinking…")
+        last = text
+        if done:
+            trace(f"{site['name']}: answered, {len(text)} chars")
+            return True, text
+    trace(f"{site['name']}: no finished answer after {timeout}s")
+    return bool(last), last
 # what counts as a big job; everything else (open, click, scroll, type, quick questions) stays with ZEHEN, instantly
 CODE_JOB = re.compile(
     r"\b(?:fix|debug|build|create|make|write|code|refactor|implement|develop|add|deploy|optimi[sz]e|review)\b.*\b(?:bugs?|"
@@ -3062,7 +3567,7 @@ def speak_back(mode, request, reply):
 AI_SWITCH = re.compile(
     r"(?:(?:ok|okay|so|now|hey|please|alright|then)\s+)*(?:let's\s+|let us\s+|lets\s+|i want to\s+|we'll\s+|can we\s+)?"
     r"(?:use|switch to|switch over to|go with|go back to|back to|move to|change to|stick with|work (?:in|with))\s+"
-    r"(?:the\s+)?(claude|claud|clawd|cloud\s+(?:ai|app)|antigravity|hybrid|auto|zehen|yourself)(?:\s+(?:ai\s+)?(?:app|mode))?"
+    r"(?:the\s+)?(claude|claud|clawd|cloud\s+(?:ai|app)|antigravity|chat\s?gpt|chat\s?g\s?p\s?t|gemini|hybrid|auto|zehen|yourself)(?:\s+(?:ai\s+)?(?:app|mode))?"
     r"(?:\s+(?:now|then|instead|from now on|for everything|for now|please|right|okay|ok|again))*")
 
 
@@ -3143,6 +3648,8 @@ def ai_switch(text):
     raw = m[1]
     if raw.startswith(("claud", "clawd", "cloud")):
         return "claude"
+    if raw.startswith("chat"):
+        return "chatgpt"
     return {"auto": "hybrid", "yourself": "zehen"}.get(raw, raw)
 
 
@@ -3155,13 +3662,16 @@ def ai_route(text, mode="hybrid", have=("claude", "antigravity"), drew_recently=
     moves (code to Antigravity, writing and thinking to Claude); with one app picked, everything but working the PC
     goes to it, so your own plan answers and does the work."""
     s = re.sub(r"\banti[\s-]?gravity\b", "Antigravity", text.strip(), flags=re.I)
+    s = re.sub(r"\bchat\s*-?\s*g\.?\s*p\.?\s*t\b\.?", "ChatGPT", re.sub(r"\bjemini\b", "Gemini", s, flags=re.I), flags=re.I)
     sep, then = r"[\s,.:;!-]+", r"(?:[\s,]+(?:to|and|for|about|if|whether)\b)?[\s,.:;!-]+(.+)"
-    m = (re.match(rf"(?:(?:hey|ok|okay|please){sep})?(?:ask|tell){sep}(?:the{sep})?(claude|claud|clawd|cloud|antigravity)(?:{sep}(?:ai{sep})?app)?{then}", s, re.I)
+    m = (re.match(rf"(?:(?:hey|ok|okay|please){sep})?(?:ask|tell){sep}(?:the{sep})?(claude|claud|clawd|cloud|antigravity|chatgpt|gemini)(?:{sep}(?:ai{sep})?app)?{then}", s, re.I)
          or re.match(rf"(?:(?:hey|ok|okay|please){sep})?(?:have|get|let|use|open|in|on|with|using|send (?:it |this |that )?to)"
-                     rf"{sep}(?:my{sep}|the{sep})?({_CLAUDE_REF}|antigravity)(?:{sep}(?:ai{sep})?app)?{then}", s, re.I)
-         or re.match(rf"(claude|claud|clawd|antigravity){then}", s, re.I))  # "Claude, write me..."
+                     rf"{sep}(?:my{sep}|the{sep})?({_CLAUDE_REF}|antigravity|chatgpt|gemini)(?:{sep}(?:ai{sep})?app)?{then}", s, re.I)
+         or re.match(rf"(claude|claud|clawd|antigravity|chatgpt|gemini){then}", s, re.I))  # "Claude, write me..."
     if m and len(m[2].split()) >= 2:  # "open Claude" alone just opens it
-        return ("antigravity" if m[1].lower() == "antigravity" else "claude"), m[2].strip(" ,."), True
+        key = m[1].lower() if m[1].lower() in ("antigravity", "chatgpt", "gemini") else "claude"
+        if key not in WEB_AI or key in have:  # not connected: "ask Gemini..." stays with ZEHEN, as before
+            return key, m[2].strip(" ,."), True
     t = " ".join(re.sub(r"[^\w\s']", " ", fold(s)).split())
     if mode == "zehen" or len(t.split()) < 3:
         return None
@@ -3172,7 +3682,7 @@ def ai_route(text, mode="hybrid", have=("claude", "antigravity"), drew_recently=
         explicit = "claude" if named_claude else "antigravity"
         if explicit in have:
             return explicit, text, True
-    if mode in ("claude", "antigravity"):
+    if mode in BRAIN_NAMES:
         picture = DRAW_JOB.search(t) and not BASIC_SHAPE.search(t)  # a scene or chart: your app plans it
         picture = picture or (drew_recently and DRAW_EDIT.search(t))  # "make the sun bigger": same app, same picture
         kind = (None if (PC_JOB.search(t) and not picture) or SMALL_TALK.fullmatch(t) or SELF_Q.search(t)
@@ -3181,8 +3691,8 @@ def ai_route(text, mode="hybrid", have=("claude", "antigravity"), drew_recently=
         kind = "antigravity" if CODE_JOB.search(t) else "claude" if THINK_JOB.search(t) else None
     if not kind:
         return None
-    if kind not in have:  # the other one does both, if it's here
-        kind = next((k for k in ("claude", "antigravity") if k in have), None)
+    if kind not in have:  # the other one does both, if it's here (or ChatGPT/Gemini in her browser)
+        kind = next((k for k in BRAIN_APPS if k in have), None)
     return (kind, text, False) if kind else None
 
 
@@ -3314,7 +3824,7 @@ def brain_apps(apps, text, n=12):
     """The installed apps whose names share a real word with the task ("Spotify", not "and" or "play")."""
     words = {w for w in re.findall(r"[a-z0-9]{3,}", fold(text)) if w not in BRAIN_STOP}
     return [name for name, _ in apps if words & set(re.findall(r"[a-z0-9]{3,}", fold(name)))][:n]
-BRAIN_APPS = ("claude", "antigravity")
+BRAIN_APPS = ("claude", "antigravity", "chatgpt", "gemini")
 WAIT_LINES = ("Working it out…", "Still on it…", "Checking the details…", "Putting it together…")
 MODEL_MODES = (("auto", "Auto"), ("fast", "Low"), ("best", "High"))  # which of the app's models: by job / quickest / strongest
 BRAIN_MODES = (("off", "Off"), ("asked", "Asked"), ("always", "Always"))  # who plans PC tasks: never / "ask Claude to..." / all
@@ -3327,7 +3837,9 @@ DRAW_HELP = ("one shape per line, numbers on a 1600 x 900 canvas (x right 0-1600
              "polygon x1 y1 x2 y2 x3 y3 ... (closed) | curve x1 y1 x2 y2 x3 y3 ... (a smooth line through the points) | "
              "blob x1 y1 x2 y2 x3 y3 ... (a smooth closed shape through the points) | text x y words (centred on x y). "
              "Colour, only when asked for colour or a painting: end a shape with fill <colour> and/or color <colour> "
-             "(CSS colour names or #hex), and list shapes back to front, as fills cover what's behind")
+             "(CSS colour names or #hex), and list shapes back to front, as fills cover what's behind. Paint has a box "
+             "of about 20 basic colours, so use bright, clearly different ones (sky blue, gold, orange, green, brown, "
+             "pink...): never a near-black or very dark background or large dark area, it comes out solid black")
 DRAW_BRIEF = ("\n\n(ZEHEN, my assistant, will draw your answer for me. Reply with ONLY a drawing script, no other words: "
               + DRAW_HELP + ". Separate shapes with ; or new lines. Draw it like a picture-book illustration: 15 to 40 "
               "shapes with real details (a house: walls, roof, door and knob, windows with panes, chimney, path), using "
@@ -3355,7 +3867,8 @@ CAN_DO = ("I run your PC by voice. I open apps and websites, click, type, fill i
 DRAW_SHORT = ("\n\n(ZEHEN draws your reply: ONLY a drawing script, one shape per line, on a 1600 x 900 canvas: "
               "circle cx cy r | ellipse cx cy rx ry | line x1 y1 x2 y2 | rect x y w h | polygon, curve or blob x1 y1 x2 y2 "
               "x3 y3 ... | text x y words. Colour: end a shape with fill <colour> and/or color <colour>; list shapes back "
-              "to front. To change your last drawing, send the whole new version: I repaint it.)")
+              "to front; bright, clearly different colours, never a dark background (Paint turns it solid black). "
+              "To change your last drawing, send the whole new version: I repaint it.)")
 NEW_PICTURE = re.compile(r"\b(?:new|another|fresh|blank|separate|second)\s+(?:painting|picture|drawing|canvas|page|"
                          r"paint|one|sketch|image)\b")
 DRAW_EDIT = re.compile(r"\b(?:make|change|add|remove|erase|delete|move|put|replace|recolou?r|colou?r|fill|bigger|"
@@ -3703,12 +4216,12 @@ def paint_canvas(rect):
 
 
 AI_BRIEF = ("\n\n(Asked by voice through ZEHEN, my assistant, who says your reply aloud as her own. Answer as her: never "
-            "say you are Antigravity, Claude, Gemini or an AI model. Be fast: the answer first, in one to three "
+            "say you are Antigravity, Claude, ChatGPT, Gemini or an AI model. Be fast: the answer first, in one to three "
             "short plain sentences, no markdown or lists unless I ask. A question gets answered straight from what you know: "
             "don't open files, run tools or search unless I ask for real work. A picture I attach is my screen right now. "
             "For real work, do it, then say in one line what you did.)")
 LOOK_Q = re.compile(r"\b(?:see|look|looking|screen|showing|display(?:ed)?|visible|picture|image)\b")
-APP_WORDS = re.compile(r"\b(?:antigravity|claude|gemini|anthropic|deepmind|language model|coding (?:agent|assistant))\b", re.I)
+APP_WORDS = re.compile(r"\b(?:antigravity|claude|gemini|chatgpt|openai|anthropic|deepmind|language model|coding (?:agent|assistant))\b", re.I)
 # questions about ZEHEN herself: she answers those, not the app (it would describe itself)
 SELF_Q = re.compile(r"\b(?:what (?:can|do) you do|what you can do|what can i ask you|what are you able to do|what (?:stuff|things) (?:can|do) you|how (?:do )?you work|who are you|"
                     r"what are you|about yourself|what (?:can|does) zehen do|your (?:features|abilities|skills))\b")
@@ -4392,15 +4905,28 @@ def dpi_scale():
         return 1.0
 
 
-def claude_reply(img, request):
+# what the Claude window shows around an answer that isn't the answer: the usage banner, its avatar read as "(T)"
+CLAUDE_CHROME = re.compile(r"you'?ve used \d+\s*(?:%|percent)|\b(?:weekly|session|daily|\d-hour) limit\b|get more usage|"
+                           r"upgrade (?:to|your) |claude can make mistakes|^\W*(?:\(\w\)|x)\W*$", re.I)
+MEMORY_JUNK = re.compile(r"asked by voice through zehen|be fast: the answer first|answered, but i couldn't read it|"
+                         r"you'?ve used \d+\s*(?:%|percent) of|get more usage|\(T\)|\b\d+s\s*[>›]\s*(?:$|you'?ve)", re.I)
+CLAUDE_STEP_TAIL = re.compile(r"\b\d+s\s*[>›]?\s*$")  # "Checking computer status 6s >": a tool step still running
+
+
+def claude_reply(img, request, sent="", found=None):
     """The answer's text from a picture of the Claude window (it shows Windows nothing else): OCR, keeping what's
-    below your message and above the chat box, without the sidebar. ponytail: only what's on screen; a long answer
-    is read from where the app scrolled to, which is fine for a spoken gist."""
+    below your message and above the chat box, without the sidebar or the app's own labels. Her message is found
+    by its words and by any line of it shown back (her brief, the memory before it), so an unmatched request
+    never makes the whole chat the answer. ponytail: only what's on screen; a long answer is read from where the
+    app scrolled to, which is fine for a spoken gist."""
     w, h = img.size
-    lines = [(t, b) for t, b, _ in ocr(img) if b[0] > w * 0.15 and h * 0.06 < b[1] < h * 0.86]
+    lines = [(re.sub(r"^\(\w\)\s*[•·]?\s*", "", t), b) for t, b, _ in (found if found is not None else ocr(img))
+             if b[0] > w * 0.15 and h * 0.06 < b[1] < h * 0.86]
     first = [x for x in fold(request).split() if len(x) > 2][:4]
     below = max((b[3] for t, b in lines if first and sum(x in fold(t) for x in first) >= min(3, len(first))), default=0)
-    return " ".join(t for t, b in lines if b[1] >= below)
+    mine = _flat(sent)
+    below = max([below] + [b[3] for t, b in lines if len(_flat(t)) >= 20 and _flat(t) in mine])  # her message, shown back
+    return " ".join(t for t, b in lines if b[1] >= below and t.strip() and not CLAUDE_CHROME.search(t))
 
 
 def spoken_summary(answer, sent=""):
@@ -4409,7 +4935,7 @@ def spoken_summary(answer, sent=""):
     Claude/Antigravity/Gemini); a long answer is cut to its first three sentences."""
     answer = re.sub(r"```.*?```", " ", answer, flags=re.S)
     user_q = (sent or "").split("(Asked by voice through ZEHEN")[0]
-    ask_app = bool(re.search(r"\b(?:antigravity|claude|claud|clawd|cloud|gemini)\b", user_q, re.I))
+    ask_app = bool(re.search(r"\b(?:antigravity|claude|claud|clawd|cloud|gemini|chat ?gpt|openai)\b", user_q, re.I))
     keep = [x for x in split_sentences(clean_for_speech(answer)) if (ask_app or not APP_WORDS.search(x))
             and not _echo(x, sent) and "asked by voice through zehen" not in x.lower()]  # never her own message
     return " ".join(keep[:3])[:500] or "Done."
@@ -5751,13 +6277,13 @@ class Tracker:
     def _load_memory():
         try:
             items = json.loads((DATA / "memory.json").read_text(encoding="utf-8"))
-            return [str(x) for x in items if x][-8:] if isinstance(items, list) else []
+            return [str(x) for x in items if x and not MEMORY_JUNK.search(str(x))][-8:] if isinstance(items, list) else []
         except Exception:
             return []
 
     def _remember(self, ask, ans):
         ask_s, ans_s = " ".join(str(ask or "").split())[:180], " ".join(str(ans or "").split())[:240]
-        if not ask_s or not ans_s:
+        if not ask_s or not ans_s or MEMORY_JUNK.search(ans_s):  # a misread is never sent back to the app later
             return
         self.memory = (self.memory + [f"{ask_s} => {ans_s}"])[-8:]
         try:
@@ -6263,6 +6789,8 @@ class Tracker:
             words = " ".join(words.split())
             self._say(words[:200])
             return words[:700]
+        if CONNECT_BROWSER.fullmatch(t):  # the CONNECT button, by voice
+            return self.connect_browser()
         if switch := ai_switch(text):  # "use Antigravity": from now on it does the work, not just opens
             return self._switch_route(switch)
         # Live silent account/model/limit check ("what limits do I have on Claude?", "check my AI limits")
@@ -6518,6 +7046,8 @@ class Tracker:
         job, self.ai_job = self.ai_job, None
         if job:
             job["cancel"].set()
+            if job["app"] in WEB_AI:
+                return  # its watcher clicks Stop in the page
             pinned = job.get("hwnd")
             h = (pinned if (pinned and u32.IsWindow(int(pinned))) else None) or app_window(AI_APPS[job["app"]]["exe"])
             if job["app"] == "antigravity" and h:
@@ -6532,10 +7062,14 @@ class Tracker:
         """Who does the work from now on, by voice, the same as the AI APPS tab."""
         if route in AI_APPS and route not in self.ai_have():
             return f"{AI_APPS[route]['name']} isn't on this PC. Get it from my AI APPS tab, then say that again."
+        if route in WEB_AI and route not in self.ai_have():
+            msg = self.connect_browser()
+            if not self.cfg.get("browser"):
+                return msg
         self.cfg["ai_route"] = route
         save_config(self.cfg)
-        if route in AI_APPS:
-            return (f"Okay. {AI_APPS[route]['name']} does the work from now on, on your own plan."
+        if route in BRAIN_NAMES:
+            return (f"Okay. {BRAIN_NAMES[route]} does the work from now on, on your own plan."
                     + (" I'll read you the answers." if self.cfg.get("ai_reply", "speak") == "speak" else ""))
         return ("Okay. Code goes to Antigravity, writing to Claude, and I do the rest." if route == "hybrid"
                 else "Okay. I'll do everything myself.")
@@ -6543,7 +7077,75 @@ class Tracker:
     def ai_have(self):
         """Which AI apps this PC has: installed, open, or sitting in the system tray."""
         have = set(ai_apps(self.apps))
-        return have | {k for k, a in AI_APPS.items() if k not in have and app_any_window(a["exe"])}
+        web = set(WEB_AI) if self.cfg.get("browser") else set()  # connected once: her browser opens when needed
+        return have | web | {k for k, a in AI_APPS.items() if k not in have and app_any_window(a["exe"])}
+
+    def connect_browser(self):
+        """CONNECT (or "connect my browser"): her browser opens plainly on Gemini and ChatGPT for you to sign in,
+        once. When you close that window she says so, and from then on uses it in the background."""
+        try:
+            web_connect()
+        except WebError as e:
+            return str(e)
+        except Exception as e:
+            print(f"[browser] connect: {e!r}", file=sys.stderr, flush=True)
+            return "I couldn't open my browser just now. Try again in a moment."
+        self.cfg["browser"] = True
+        save_config(self.cfg)
+        self.watch_signin()
+        return "Sign in to Gemini and ChatGPT in the window I opened, then press DONE. I'll take it from there."
+
+    def watch_signin(self):
+        """Once the sign-in window closes (DONE, or its X), she checks for real and says what she sees."""
+        if getattr(self, "_signin_watch", None) and self._signin_watch.is_alive():
+            return
+
+        def signed_in():
+            t_end = time.monotonic() + 20
+            while not web_signing() and time.monotonic() < t_end:  # it takes a moment to open
+                time.sleep(0.5)
+            while web_signing():
+                time.sleep(1.5)
+            print("[browser] sign-in window closed: checking", file=sys.stderr, flush=True)
+            msg = self.check_browser()
+            print(f"[browser] {msg}", file=sys.stderr, flush=True)
+            self._say(msg)
+            if self.voice and self.cfg.get("speak_back", "smart") != "off":
+                self.voice.say(msg)
+        self._signin_watch = threading.Thread(target=signed_in, daemon=True)
+        self._signin_watch.start()
+
+    def check_browser(self):
+        """Her driven browser opens minimized on both sites; what each page really shows becomes what she says,
+        and which sites are signed in is remembered for the AI APPS tab."""
+        self.web_checking = True
+        try:
+            st = {}
+            for k in WEB_AI:
+                with contextlib.suppress(Exception):
+                    web_tab(k)
+            t_end = time.monotonic() + 25
+            while time.monotonic() < t_end:  # a page is ready once it shows its chat box (or a sign-in button)
+                with contextlib.suppress(Exception):
+                    st = web_status()
+                if st and all(v in ("ready", "guest") for v in st.values()):
+                    break
+                time.sleep(1.0)
+        except WebError as e:
+            return str(e)
+        finally:
+            self.web_checking = False
+        signed = [k for k, v in st.items() if v == "ready"]
+        self.cfg["web_signed"] = signed
+        save_config(self.cfg)
+        names = lambda ks: " and ".join(WEB_AI[k]["name"] for k in ks)
+        guest = [k for k, v in st.items() if v == "guest"]
+        if not signed and not guest:
+            return "I couldn't reach ChatGPT or Gemini. Is the internet on? Press SIGN IN to try again."
+        if not signed:
+            return "Connected, but you're not signed in yet. They still work signed out; press SIGN IN to use your own account."
+        return (f"Connected. {names(signed)} {'is' if len(signed) == 1 else 'are'} signed in and ready"
+                + (f", and {names(guest)} works signed out." if guest else ". Just ask me anything."))
 
     @staticmethod
     def _push_job_step(job, text):
@@ -6571,7 +7173,7 @@ class Tracker:
         last = msgs[-1]["content"]
         text = last if isinstance(last, str) else next(c["text"] for c in last if c.get("type") == "text")
         first = len(msgs) <= 2
-        name = AI_APPS[key]["name"]
+        name = BRAIN_NAMES[key]
         mine = self.ai_chats.get(key) if not first else None
         prompt = ((BRAIN_BRIEF + f"(You are the {name} the user means: what they say to send or ask you is already "
                                  "here, with a picture of the screen if they mean something on it.)\n" + text)
@@ -6584,18 +7186,19 @@ class Tracker:
                 image.thumbnail((BRAIN_SHOT, BRAIN_SHOT))
             except Exception:
                 image = None
-        h = (mine or {}).get("hwnd") or app_any_window(AI_APPS[key]["exe"])
+        h = None if key in WEB_AI else (mine or {}).get("hwnd") or app_any_window(AI_APPS[key]["exe"])
         job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": prompt, "hwnd": h,
                "chat_title": (mine or {}).get("title"), "model": "", "phase": f"Asking {name}…" if first else "Checking…",
                "trail": []}
         self.ai_job = job
         try:
-            err = send_to_ai_app(key, prompt, first, ai_apps(self.apps).get(key), self._say, hide=True,
-                                 model={"auto": "fast"}.get(self.cfg.get("ai_model", "auto"), self.cfg.get("ai_model")),
-                                 image=image,
-                                 target_h=h, job=job, chat_title=job["chat_title"])
+            err = (self._web_send(job, prompt, first, image) if key in WEB_AI else
+                   send_to_ai_app(key, prompt, first, ai_apps(self.apps).get(key), self._say, hide=True,
+                                  model={"auto": "fast"}.get(self.cfg.get("ai_model", "auto"), self.cfg.get("ai_model")),
+                                  image=image,
+                                  target_h=h, job=job, chat_title=job["chat_title"]))
             if err:
-                raise RuntimeError(f"I couldn't reach {name} just now.")
+                raise RuntimeError(job.get("say") or f"I couldn't reach {name} just now.")
             self._push_job_step(job, "Thinking…")
             done, answer, h = self._await_ai(key, text, job)
         finally:
@@ -6606,13 +7209,26 @@ class Tracker:
                 ghost(gh, False, bottom=not job.get("was_front", False))
         if job["cancel"].is_set():
             raise RuntimeError("Okay, stopped.")
-        if not done or answer == NO_CREDITS:
+        if not done or answer in (NO_CREDITS, WEB_EMPTY):
             raise RuntimeError(f"{name} didn't answer" + (": no credits left." if answer == NO_CREDITS else "."))
         self.ai_chats[key] = {"at": time.monotonic(), "title": window_text(h) if key == "antigravity" else None, "hwnd": h}
         self._brain_h = h
         if first:
             self._brain_front = bool(job.get("was_front"))
         return answer
+
+    @staticmethod
+    def _web_send(job, prompt, new_chat, image):
+        """send_to_ai_app for ChatGPT/Gemini in her browser: '' when sent (job["web"] is its handle), else why not
+        (and job["say"]: what she tells you)."""
+        try:
+            job["web"] = web_send(job["app"], prompt, new_chat, image)
+            return ""
+        except WebError as e:
+            job["say"] = str(e)
+            return str(e)
+        except Exception as e:  # the browser closed half way, a page that changed...: logged, said simply
+            return repr(e)
 
     def _brain_app(self):
         """Which app thinks for PC tasks when brain mode is always on: the one you picked, else whichever is here."""
@@ -6821,6 +7437,8 @@ class Tracker:
             self._stop_ai_job()
         have = self.ai_have()
         if key not in have:
+            if key in WEB_AI:
+                return f"Connect my browser first for {WEB_AI[key]['name']}: say \"connect my browser\"."
             name = AI_APPS[key]["name"]
             return f"{name} isn't on this PC. Install it, or say: use ZEHEN only."
         # Smart rate-limit check: if Claude was at its 5-hour limit, re-probe silently and reroute to Antigravity if still blocked
@@ -6834,7 +7452,7 @@ class Tracker:
                     msg = f"Your Claude limit is reached{rst}. Try again after it resets, or install Antigravity."
                     self._say(msg)
                     return msg
-        name = AI_APPS[key]["name"]
+        name = BRAIN_NAMES[key]
         prompt = request
         if ON_SCREEN.search(fold(request)) and self.cfg.get("screen", True):  # read it now, before the app takes the front
             self._say("Reading what you're looking at")
@@ -6848,10 +7466,11 @@ class Tracker:
         speak = self.cfg.get("ai_reply", "speak") == "speak"
         mine = self.ai_chats.get(key)
         mine_h = mine.get("hwnd") if mine else None
-        h = (mine_h if (mine_h and u32.IsWindow(int(mine_h)) and process_exe(mine_h) == AI_APPS[key]["exe"])
+        h = (None if key in WEB_AI else  # a browser tab, not a window of hers
+             mine_h if (mine_h and u32.IsWindow(int(mine_h)) and process_exe(mine_h) == AI_APPS[key]["exe"])
              else app_any_window(AI_APPS[key]["exe"]))
         chat_title = mine.get("title") if mine else None
-        has_thread = bool(mine and (chat_title or (key == "claude" and time.monotonic() - mine["at"] < 6 * 3600)))
+        has_thread = bool(mine and (chat_title or (key in ("claude", *WEB_AI) and time.monotonic() - mine["at"] < 6 * 3600)))
         # Default to "continue" (New chat each time = OFF) so ZEHEN keeps a persistent conversation with full memory!
         new_chat = self.cfg.get("ai_chat", "continue") == "new" or not has_thread
         # Inject ZEHEN's recent persistent Q&A memory whenever starting a fresh thread or referencing earlier context
@@ -6887,16 +7506,19 @@ class Tracker:
         self._push_job_step(job, "Starting fresh…" if new_chat else "Picking up where we left off…")
         self.ai_job = job  # already, while sending: the last job's watcher then leaves the app hidden for this one
         self._say(job["phase"])
-        err = send_to_ai_app(key, prompt, new_chat, ai_apps(self.apps).get(key), self._say, hide=speak, model=want,
-                             image=image, target_h=h, job=job, chat_title=chat_title)
-        h = job.get("hwnd") or app_any_window(AI_APPS[key]["exe"])
+        if key in WEB_AI:
+            err = self._web_send(job, prompt, new_chat, image)
+        else:
+            err = send_to_ai_app(key, prompt, new_chat, ai_apps(self.apps).get(key), self._say, hide=speak, model=want,
+                                 image=image, target_h=h, job=job, chat_title=chat_title)
+        h = job.get("hwnd") or (app_any_window(AI_APPS[key]["exe"]) if key in AI_APPS else None)
         if (err or not speak) and self.ai_job is job:
             self.ai_job = None
         if err and h:
             ghost(h, False)  # it failed half way: never leave the app invisible on top of your windows
         if err:  # what went wrong stays in the log; out loud she keeps it simple
             print(f"[hand-off] {name}: {err}", file=sys.stderr or open(os.devnull, "w"), flush=True)
-            return "I couldn't get to that just now. Try again in a moment."
+            return job.get("say") or "I couldn't get to that just now. Try again in a moment."
         if AI_MODELS.get(key) and self.cfg.get("ai_models", {}).get(key) != AI_MODELS[key]:
             self.cfg["ai_models"] = {**self.cfg.get("ai_models", {}), key: AI_MODELS[key]}  # for the panel, next run too
             save_config(self.cfg)
@@ -6917,6 +7539,9 @@ class Tracker:
     def _await_ai(self, key, request, job):
         """Wait silently for Claude or Antigravity to finish answering (never unhiding or popping up its window),
         streaming each live step into the pill. Returns (finished?, answer, its window)."""
+        if key in WEB_AI:  # her browser: the page says exactly when it's done, and the answer is its own text
+            done, answer = web_wait(job["web"], job["cancel"], lambda st: self._push_job_step(job, st))
+            return done, answer, None
         app = AI_APPS[key]
         last, still, moved, answer, done, h = None, time.monotonic(), False, "", False, job.get("hwnd")
         told, settled, reselected = False, None, False
@@ -6970,14 +7595,18 @@ class Tracker:
                 elif moved and time.monotonic() - still > 1.4 and elapsed > 3.5:
                     self._push_job_step(job, "Reading reply…")
                 if moved and time.monotonic() - still > 3.2 and elapsed > 5.5:
-                    lines = [t for t, _, _ in ocr(img, timeout=4.0)]
+                    found = ocr(img, timeout=4.0)
+                    lines = [t for t, _, _ in found]
                     c_info = parse_claude_telemetry(lines)
                     AI_TELEMETRY["claude"] = {**AI_TELEMETRY.get("claude", {}), **{k: v for k, v in c_info.items() if v != "" or k in ("limited", "reset")}}
                     if c_info.get("limited") and not answer:
                         rst = f" and resets at {c_info['reset']}" if c_info.get("reset") else ""
                         done, answer = True, f"Your Claude limit was just reached{rst}."
                     else:
-                        done, answer = True, claude_reply(img, request)
+                        answer = claude_reply(img, request, job.get("sent", ""), found)
+                        done = not CLAUDE_STEP_TAIL.search(answer)  # a tool step still running: not the end
+                        if not done:
+                            still = time.monotonic()  # look again once the screen has been still a while longer
                 last = img
             if done:
                 if key == "antigravity":
@@ -6988,7 +7617,7 @@ class Tracker:
     def _watch_ai(self, key, request, job):
         """Wait silently in the background for the app to finish (never unhiding or popping up any window), streaming
         each live step into the pill and holographic step card, then speak the answer and save it to persistent memory."""
-        app = AI_APPS[key]
+        app = AI_APPS.get(key) or WEB_AI[key]
         answer, done, h = "", False, job.get("hwnd")
         try:
             done, answer, h = self._await_ai(key, request, job)
@@ -7006,6 +7635,12 @@ class Tracker:
                 print(f"[hand-off] {app['name']}: closed before answering", file=sys.stderr or open(os.devnull, "w"))
                 return self.voice and self.voice.say("I lost track of that one. Ask me again?")
             trace("done in %.0fs" % (time.monotonic() - job["t0"]), "| title:", window_text(h)[:40], "| answer:", answer[:80])
+            if answer == WEB_EMPTY:  # the site finished with nothing: signed-out sessions get refused like this
+                msg = (f"{app['name']} didn't answer that one. "
+                       + (f"Signing in to {app['name']} fixes that: press SIGN IN in my AI APPS tab."
+                          if key not in self.cfg.get("web_signed", []) else "Ask me again in a moment."))
+                self._say(msg)
+                return self.voice and self.voice.say(msg)
             if answer == NO_CREDITS:  # her plan is used up: she says so once, then answers it herself
                 AI_TELEMETRY[key] = {**AI_TELEMETRY.get(key, {}), "no_credits_at": time.monotonic()}
                 if self.ai_job is job:
@@ -7036,7 +7671,8 @@ class Tracker:
             self._say(summary)
             if self.voice:
                 self.voice.say(summary) if self.cfg.get("speak_back", "smart") != "off" else None
-            threading.Thread(target=lambda: probe_ai_app(key, self.cfg.get("ai_models", {}).get(key), True), daemon=True).start()
+            if key in AI_APPS:
+                threading.Thread(target=lambda: probe_ai_app(key, self.cfg.get("ai_models", {}).get(key), True), daemon=True).start()
         except Exception:
             pass  # the answer is still there in the app; ZEHEN just doesn't read it out
         finally:
@@ -7652,6 +8288,8 @@ class HUD:
         self.tab = "home"  # home | ai | settings | workflows
         self._mics, self._wfs_cache, self._wfs_at = None, [], 0.0
         self._ai_cache, self._ai_at = {}, -9.0  # AI APPS tab: which apps are open / installed, refreshed every 1.5 s
+        self._web_cache, self._web_at = {}, -9.0  # ... and ChatGPT/Gemini in her browser, every 3 s (off the UI thread)
+        self._web_signing = False  # her sign-in window is open
         self._ease, self._easing, self.panel_xy = {}, False, (0, 0)  # gliding knobs; where the panel is
         self.steps_box = None  # where the task list is drawn, if it is
         self.cw = self.ch = None  # the panel's current (eased) size
@@ -7717,8 +8355,12 @@ class HUD:
             bindings += [(f"ai_sync_{k}", lambda k=k: self._sync_ai(k)),
                          (f"ai_open_{k}", lambda k=k: self._open_ai(k)),
                          (f"ai_get_{k}", lambda a=a: webbrowser.open(a["get"]))]
+        bindings.append(("web_connect", self._connect_web))
+        bindings.append(("web_done", self._done_web))
+        for k in WEB_AI:
+            bindings.append((f"web_open_{k}", lambda k=k: self._open_web(k)))
         for rid, _ in AI_ROUTES:
-            bindings.append((f"ai_route_{rid}", lambda r=rid: self._set_cfg("ai_route", r)))
+            bindings.append((f"ai_route_{rid}", lambda r=rid: self._pick_route(r)))
         for idx in range(7):
             bindings.append((f"wf_run_{idx}", lambda i=idx: self._run_wf_idx(i)))
             bindings.append((f"wf_del_{idx}", lambda i=idx: self._del_wf_idx(i)))
@@ -8848,12 +9490,13 @@ class HUD:
                 self.pill_tag(c, x1 - px(55), ry + px(18), "NONE", DIM)
             ry += px(61)
         y += px(160)
+        y = self.draw_web(c, y, w, now, job)
 
         route = self.cfg.get("ai_route", "hybrid")
-        self.card(c, y, px(160), w, "02", "WHO DOES THE BIG JOBS", CYAN)
+        self.card(c, y, px(200), w, "03", "WHO DOES THE BIG JOBS", CYAN)
         cw2 = (w - 2 * m - px(30)) / 2
         caption = {"hybrid": "auto split + fallback", "claude": "everything big", "antigravity": "everything big",
-                   "zehen": "only when asked"}
+                   "chatgpt": "everything big · browser", "gemini": "everything big · browser", "zehen": "only when asked"}
         for i, (rid, rlabel) in enumerate(AI_ROUTES):
             bx0, by0 = m + px(12) + (i % 2) * (cw2 + px(6)), y + px(28) + (i // 2) * px(40)
             on, hov = route == rid, self.hot(bx0, by0, bx0 + cw2, by0 + px(34))
@@ -8870,9 +9513,11 @@ class HUD:
         how = {"hybrid": "code → Antigravity   writing → Claude   auto limit fallback",
                "claude": "silent background Claude   (falls back if rate-limited)",
                "antigravity": "silent background Antigravity   PC stuff → ZEHEN",
-               "zehen": "say \"ask Claude…\" or \"tell Antigravity…\""}[route]
-        c.create_text(w / 2, y + px(116), text=how, fill=SUB, font=self.mono(7))
-        ry, bm = y + px(124), self.cfg.get("ai_brain", "asked")
+               "chatgpt": "ChatGPT in my browser, minimized   PC stuff → ZEHEN",
+               "gemini": "Gemini in my browser, minimized   PC stuff → ZEHEN",
+               "zehen": "say \"ask Claude…\" or \"ask ChatGPT…\""}[route]
+        c.create_text(w / 2, y + px(156), text=how, fill=SUB, font=self.mono(7))
+        ry, bm = y + px(164), self.cfg.get("ai_brain", "asked")
         self.row(c, ry, w, "Works your PC", {"off": "the apps only answer; ZEHEN does PC tasks",
                                              "asked": "\"ask Claude to open…\": it plans, ZEHEN does it",
                                              "always": "every PC task planned by your app, checked by screenshot"}[bm])
@@ -8888,10 +9533,10 @@ class HUD:
                          tags=f"ai_brain_{i}")
             c.create_text(bx + bw_ / 2, ry + px(15), text=label, fill=CYAN if i == cur else SUB,
                           font=self.mono(8, True), tags=f"ai_brain_{i}")
-        y += px(168)
+        y += px(208)
 
         n_mem = len(self.t.memory)
-        self.card(c, y, px(120), w, "03", "MEMORY & REPLIES", GREEN, f"{n_mem} TURNS SAVED" if n_mem else "MEMORY ON")
+        self.card(c, y, px(120), w, "04", "MEMORY & REPLIES", GREEN, f"{n_mem} TURNS SAVED" if n_mem else "MEMORY ON")
         ry = y + px(26)
         for tag, label, hint, on in (
                 ("ai_reply", "Silent bg & read aloud", "runs unseen in bg and speaks the answer",
@@ -8922,9 +9567,106 @@ class HUD:
             c.create_text(bx + bw_ / 2, ry + px(15), text=label, fill=CYAN if i == cur else SUB,
                           font=self.mono(8, True), tags=f"ai_model_{i}")
         y += px(128)
-        c.create_text(w / 2, y + px(6), text='"Zehen, what are my AI limits?"  ·  "ask Claude…"', fill=DIM,
+        c.create_text(w / 2, y + px(6), text='"Zehen, what are my AI limits?"  ·  "ask ChatGPT…"', fill=DIM,
                       font=self.mono(7))
         return y + px(20)
+
+    def draw_web(self, c, y, w, now, job):
+        """02 · AI IN YOUR BROWSER: CONNECT opens her browser on ChatGPT and Gemini; you sign in once; from then on
+        she asks them in the background, in a minimized window, on your own (free) account."""
+        px, m = self.px, self.px(14)
+        x1 = w - m - px(14)
+        if now - self._web_at > 3.0:
+            self._web_at = now
+            threading.Thread(target=self._refresh_web, daemon=True).start()
+        linked, signing = bool(self.cfg.get("browser")), self._web_signing
+        connecting = getattr(self, "_web_connecting", False)
+        checking = getattr(self.t, "web_checking", False)
+        self.card(c, y, px(140), w, "02", "AI IN YOUR BROWSER", GREEN,
+                  "OPENING…" if connecting else "SIGNING IN…" if signing else "CHECKING…" if checking
+                  else "CONNECTED" if linked else "")
+        ry = y + px(27)
+        for k, site in WEB_AI.items():
+            st, busy = self._web_cache.get(k, "off"), bool(job and job["app"] == k)
+            signed = st == "ready" or (st in ("off", "closed") and k in self.cfg.get("web_signed", []))
+            tint, x0 = site["tint"], m + px(6)
+            self.cut(x0, ry, w - m - px(6), ry + px(50), px(7), fill=CARD_HI if busy else CARD,
+                     outline=AMBER if busy else HAIR)
+            cx, cy = x0 + px(21), ry + px(25)
+            c.create_oval(cx - px(12), cy - px(12), cx + px(12), cy + px(12), fill="#0a1b22",
+                          outline=tint if linked else DIM, width=px(1.5))
+            c.create_text(cx, cy, text=site["name"][0], fill=tint if linked else DIM, font=self.mono(11, True))
+            c.create_text(x0 + px(40), ry + px(15), text=site["name"], anchor="w", fill=TEXT if linked else SUB,
+                          font=self.font(10, True))
+            line, col = {"ready": ("Signed in · ready", GREEN),
+                         "guest": ("Works signed out · sign in for your plan", AMBER),
+                         "loading": ("Loading…", SUB),
+                         }.get(st, ("Signed in · opens minimized when you ask", GREEN) if signed else
+                               ("Press SIGN IN once: works signed out too", AMBER) if linked else
+                               ("Free on your own sign-in · no extension", SUB))
+            if signing:
+                line, col = "Signed in there? Press DONE", AMBER
+            elif checking:
+                line, col = "Checking your sign-in…", CYAN
+            if busy:
+                line, col = fit(f"{job.get('phase', 'Working…')} ({int(now - job['t0'])}s)", 32), AMBER
+            c.create_text(x0 + px(40), ry + px(33), text=fit(line, 40), anchor="w", fill=col, font=self.mono(7))
+            if busy:
+                self.button(c, x1 - px(50), ry + px(14), x1, ry + px(36), "STOP", "ai_stop", AMBER)
+            elif signing:
+                self.button(c, x1 - px(64), ry + px(14), x1, ry + px(36), "DONE ✓", "web_done", GREEN)
+            elif not linked:
+                self.button(c, x1 - px(74), ry + px(14), x1, ry + px(36), "CONNECT", "web_connect", GREEN)
+            else:
+                self.button(c, x1 - px(64), ry + px(14), x1, ry + px(36), "OPEN" if signed else "SIGN IN",
+                            f"web_open_{k}", CYAN if signed else AMBER)
+            ry += px(55)
+        return y + px(148)
+
+    def _refresh_web(self):
+        try:
+            self._web_signing = web_signing()
+            self._web_cache = st = web_status()
+        except Exception:
+            return  # the browser is closing or starting: next time
+        signed = set(self.cfg.get("web_signed", []))  # seen signed in: remembered, so the tab shows it while closed
+        now_signed = (signed | {k for k, v in st.items() if v == "ready"}) - {k for k, v in st.items() if v == "guest"}
+        if now_signed != signed:
+            self._set_cfg("web_signed", sorted(now_signed))
+
+    def _connect_web(self):
+        if getattr(self, "_web_connecting", False):
+            return
+        self._web_connecting = True
+
+        def go():
+            try:
+                msg = self.t.connect_browser()
+                self.t._say(msg)
+                if self.t.voice and self.cfg.get("speak_back", "smart") != "off":
+                    self.t.voice.say(msg)
+            finally:
+                self._web_connecting, self._web_at = False, -9.0
+        threading.Thread(target=go, daemon=True).start()
+
+    def _done_web(self):
+        """DONE ✓: the sign-in window closes properly; her watcher then checks and tells you what she sees."""
+        self.t.watch_signin()  # also when this run didn't open the window itself
+        self._web_signing = False
+        threading.Thread(target=web_close_signin, daemon=True).start()
+
+    def _open_web(self, k):
+        threading.Thread(target=self._show_web, args=(k,), daemon=True).start()
+
+    def _show_web(self, k):
+        try:
+            signed = self._web_cache.get(k) == "ready" or k in self.cfg.get("web_signed", [])
+            if not signed or self._web_signing:  # signing in: a plain window (Google refuses a driven one)
+                self._connect_web()
+            else:
+                web_tab(k, show=True)  # in front, on that site: see the chat
+        except Exception as e:
+            print(f"[browser] open {k}: {e!r}", file=sys.stderr, flush=True)
 
     def _set_cfg(self, key, value):
         self.cfg[key] = value
@@ -8937,6 +9679,12 @@ class HUD:
     def _cycle_model(self):
         opts, cur = ["auto", *self._models()], self.cfg.get("ai_model", "auto")
         self._set_cfg("ai_model", opts[(opts.index(cur) + 1) % len(opts)] if cur in opts else "auto")
+
+    def _pick_route(self, r):
+        """A route chip: ChatGPT or Gemini before the browser is connected connects it first."""
+        self._set_cfg("ai_route", r)
+        if r in WEB_AI and not self.cfg.get("browser"):
+            self._connect_web()
 
     def _sync_ai(self, key=None):
         threading.Thread(target=self.t.sync_ai_telemetry, args=(key, True), daemon=True).start()
@@ -9908,6 +10656,11 @@ def selftest():
         assert strip_wake_prefix("Mr. Robot play some music") == ("play some music", True)
         set_wake("Hey Zehen")
         assert WAKE_CORE == [] and strip_wake_prefix("Hey Zehen, open Spotify") == ("open Spotify", True)
+        set_wake("Hey skydive")  # your own phrase, said twice: woken, nothing to do (it once opened Spotify)
+        assert strip_wake_prefix("Skydive, Hey Skydive") == ("", True)
+        assert strip_wake_prefix("Hey Skydive, Open your browser and search about YouTube.") == \
+            ("Open your browser and search about YouTube.", True)
+        set_wake("Hey Zehen")
     finally:
         set_wake(DEFAULT_WAKE)
     assert is_hallucination("Thank you for watching.", 0.3) and not is_hallucination("open spotify", 0.6)
@@ -9988,6 +10741,24 @@ def selftest():
     # your AI apps: who gets which request, found how, and the answer read back
     both = ("claude", "antigravity")
     assert ai_route("ask Claude to write a cover letter", "zehen", both) == ("claude", "write a cover letter", True)
+    # ChatGPT and Gemini in her browser: by name once connected, as the picked route, or when no app is here
+    web = ("claude", "antigravity", "chatgpt", "gemini")
+    assert ai_route("ask ChatGPT to write a poem about rain", "hybrid", web) == ("chatgpt", "write a poem about rain", True)
+    assert ai_route("Chat GPT, what's a good name for my cat?", "hybrid", web)[:2] == ("chatgpt", "what's a good name for my cat?")
+    assert ai_route("ask Gemini what the weather means for hiking", "zehen", web)[0] == "gemini"
+    assert (ai_route("ask Gemini what the weather means for hiking", "zehen", both) or ("",))[0] != "gemini"  # not connected
+    assert ai_route("write an email to my boss saying I'm late", "chatgpt", web)[0] == "chatgpt"
+    assert ai_route("write an email to my boss saying I'm late", "hybrid", ("gemini",))[0] == "gemini"
+    assert ai_route("open notepad and type hello", "gemini", web) is None  # working the PC stays with ZEHEN
+    assert ai_switch("use chat gpt") == "chatgpt" and ai_switch("switch to Gemini from now on") == "gemini"
+    assert CONNECT_BROWSER.fullmatch("connect my browser") and CONNECT_BROWSER.fullmatch("please connect to chatgpt")
+    assert not CONNECT_BROWSER.fullmatch("connect my phone to wifi")
+    # an answer is finished only once Stop is gone and its words hold still
+    assert web_settled("", False, "", 0, True) == (False, 0) and web_settled("ChatGPT said: Thinking…", False, "", 0, True)[0] is False
+    assert web_settled("Tokyo.", True, "Tokyo.", 3, True) == (False, 0)  # still writing
+    assert web_settled("Tokyo.", False, "Tok", 0, True) == (False, 0) and web_settled("Tokyo.", False, "Tokyo.", 0, True) == (True, 1)
+    assert web_settled("Tokyo.", False, "Tokyo.", 1, False) == (False, 2)  # never saw Stop: waits longer
+    assert "__z.read" not in WEB_JS and WEB_JS.rstrip().endswith("})();") and BROWSER_DIR.parent == DATA
     assert ai_route("tell anti-gravity to fix the failing tests", "hybrid", ())[:2] == ("antigravity", "fix the failing tests")
     assert ai_route("Claude, what's a good name for my cat?")[:2] == ("claude", "what's a good name for my cat?")
     for mine in ("open Claude", "open spotify", "use cloud storage", "write hello in notepad", "what time is it",
@@ -10148,6 +10919,22 @@ def selftest():
                           "Three tests failed. ```x = 1``` The rest pass. And more.")
     assert said == "I can see your code editor with the ZEHEN project open. Three tests failed. The rest pass.", said
     assert spoken_summary("") == "Done."
+    # Claude window: never her own brief, the usage banner or a step still running as the answer
+    shot = SimpleNamespace(size=(1000, 1000))
+    row = lambda t, y: (t, (300, y, 900, y + 20), 1.0)
+    sent_c = "Riel, Mona Lisa." + AI_BRIEF
+    seen = [row("Riel, Mona Lisa.", 100), row("(Asked by voice through ZEHEN, my assistant, who says your reply", 130),
+            row("For real work, do it, then say in one line what you did.)", 160), row("(T)", 200),
+            row("The Mona Lisa is a portrait by Leonardo da Vinci.", 230), row("You've used 97% of your weekly limit", 800),
+            row("Get more usage", 820)]
+    assert claude_reply(shot, "real mona lisa", sent_c, seen) == "The Mona Lisa is a portrait by Leonardo da Vinci."
+    assert CLAUDE_STEP_TAIL.search(claude_reply(shot, "what's my ram", "what's my ram",
+                                                [row("I'll check your memory now.", 300), row("(T) • Checking computer status 6s >", 330)]))
+    assert all(MEMORY_JUNK.search(x) for x in (
+        "Riel, Mona Lisa. => Be fast: the answer first, in one to three short plain sentences",
+        "Create a new Google sheet file => (T) You've used 97 percent of your weekly limit Get more usage x",
+        "What's MyRAM is using? => I'll check your computer's memory usage now. (T) • Checking computer status 6s > You've"))
+    assert not MEMORY_JUNK.search("My laptop. => Your HP Victus laptop runs Windows 11, has 16 GB RAM.")
     brief_echo = ("Thinking for 2s (Asked by voice through ZEHEN, my assistant, who says your reply aloud as her own. "
                   "Be fast: the answer first, in one to three short plain sentences, no markdown or lists unless I ask.")
     assert spoken_summary(brief_echo, "is zehen good?" + AI_BRIEF) == "Done."  # her own message is never said
@@ -10181,6 +10968,11 @@ if __name__ == "__main__":
     elif arg is None or arg.isdigit():
         if only_one():
             DATA.mkdir(exist_ok=True)
+            if sys.stderr is None:  # pythonw: what she prints goes to ~/.zehen/zehen.log (restarted past 2 MB)
+                log = DATA / "zehen.log"
+                big = log.exists() and log.stat().st_size > 2_000_000
+                sys.stderr = open(log, "w" if big else "a", buffering=1, encoding="utf-8", errors="replace")
+                print(f"--- ZEHEN {VERSION} started {time.strftime('%Y-%m-%d %H:%M:%S')}", file=sys.stderr)
             crash_log = open(DATA / "crash.log", "w", buffering=1)  # a hard crash in native code leaves its stacks here
             faulthandler.enable(crash_log, all_threads=True)
             main(int(arg) if arg else None)

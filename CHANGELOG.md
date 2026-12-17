@@ -15,7 +15,7 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   Antigravity is installed (it still downloads on demand).
 - Installer: files download in parallel, copies already on the PC are reused, only missing libraries are installed
   (with uv when present), and a live demo, spinner, percentage and timer show it working.
-- Site: the footer wordmark and the mascot react when you rest the pointer on them.
+- Site: the footer wordmark reacts when you rest the pointer on it.
 
 
 ### Added

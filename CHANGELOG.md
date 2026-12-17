@@ -5,7 +5,7 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 ## [Unreleased]
 
 ### Added
-- "Meet ZEHEN", a 51-second launch film (Remotion), on the site and in the README: one spoken request fills a
+- "Meet ZEHEN", a one-minute launch film (Remotion), on the site and in the README: one spoken request fills a
   spreadsheet, writes and sends an email with the file attached, then books meetings, messages the team, files
   receipts and takes notes. Sound checked with earshot against professional launch films: 23 of 23 in range
 

@@ -76,11 +76,11 @@
     {
       "@type": "VideoObject",
       "name": "Meet ZEHEN: the free AI that does your computer work by voice",
-      "description": "A 51-second film: say Hey Zehen and what you need, and ZEHEN fills in a spreadsheet, writes and sends an email with the file attached, books meetings, messages your team, files receipts and takes notes, using the Claude or Antigravity plan you already pay for.",
+      "description": "A one-minute film: say Hey Zehen and what you need, and ZEHEN fills in a spreadsheet, writes and sends an email with the file attached, books meetings, messages your team, files receipts and takes notes, using the Claude or Antigravity plan you already pay for.",
       "thumbnailUrl": "https://priyanshusta.github.io/ZEHEN/media/zehen-film.jpg",
       "contentUrl": "https://priyanshusta.github.io/ZEHEN/media/zehen-film.mp4",
       "embedUrl": "https://priyanshusta.github.io/ZEHEN/#demo",
-      "duration": "PT51S",
+      "duration": "PT62S",
       "uploadDate": "2026-12-17"
     },
     {
@@ -282,6 +282,10 @@
   .frame::after { bottom: -3px; right: -3px; border-left: 0; border-top: 0; }
   .frame video { display: block; width: 100%; border: 1px solid var(--cyan-deep); }
   .frame .meta { display: flex; justify-content: space-between; font: 400 12px var(--mono); color: var(--muted); margin-top: 12px; letter-spacing: .08em; }
+  .film-stage { position: relative; }
+  .sound-on { position: absolute; right: 18px; top: 18px; padding: 12px 24px; border-radius: 40px; border: 0; cursor: pointer;
+    font: 600 18px var(--sans, system-ui); color: #fff; background: linear-gradient(95deg, #06b6d4, #7c3aed); box-shadow: 0 12px 34px rgba(124, 58, 237, .45); }
+  .sound-on:hover { filter: brightness(1.08); }
   .reels { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-top: 36px; }
   .reels .frame { margin: 0; }
   .reels .meta span:first-child { color: var(--text); }
@@ -535,7 +539,7 @@
       <p class="lede in d3">Free, open-source <b>J.A.R.V.I.S.</b> for Windows. Say <b>"Hey Zehen"</b> to control apps, read your screen, code, and draw — powered by your existing <b>Claude</b> or <b>Google Antigravity</b> plan, at zero extra cost.</p>
       <div class="cta in d4">
         <a class="btn solid" href="https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe">⬇ Download for Windows</a>
-        <a class="btn ghost" href="#demo">▶ Watch the 51s film</a>
+        <a class="btn ghost" href="#demo">▶ Watch the film</a>
         <a class="btn ghost" href="https://github.com/priyanshusta/ZEHEN">★ GitHub</a>
       </div>
       <div class="dl-note in d4">Free · Windows 10/11 · installs in one click · updates itself</div>
@@ -657,12 +661,15 @@
 
 <section id="demo">
   <div class="wrap reveal">
-    <div class="eyebrow">// Meet ZEHEN · 51 seconds</div>
+    <div class="eyebrow">// Meet ZEHEN · one minute</div>
     <h2>Say it. Watch your PC do it.</h2>
     <p class="sub">Say “Hey Zehen”, then what you need. She fills the spreadsheet, writes the email, attaches the file and sends it, and handles the rest of your busywork too.</p>
     <div class="frame film">
-      <video src="media/zehen-film.mp4" poster="media/zehen-film.jpg" autoplay muted loop playsinline controls preload="metadata" aria-label="Meet ZEHEN: a 51-second film of ZEHEN doing everyday computer work from a spoken request"></video>
-      <div class="meta"><span class="rec">Meet ZEHEN · 1920×1080 · 51s</span><span>tap for sound</span></div>
+      <div class="film-stage">
+        <video id="film" src="media/zehen-film.mp4" poster="media/zehen-film.jpg" autoplay muted loop playsinline controls preload="metadata" aria-label="Meet ZEHEN: a one-minute film of ZEHEN doing everyday computer work from a spoken request"></video>
+        <button class="sound-on" type="button" onclick="const v=document.getElementById('film');v.muted=false;v.currentTime=0;v.play();this.remove();">🔊 Sound on</button>
+      </div>
+      <div class="meta"><span class="rec">Meet ZEHEN · 1920×1080 · 1 min</span><span>with voice and music</span></div>
     </div>
     <div class="eyebrow" style="margin-top:64px">// Real screen recordings</div>
     <p class="sub">You just talk. Your own Claude plan does the thinking inside Antigravity, hidden in the background, and ZEHEN does the work on your screen with a real mouse: colours, fills, charts, one after another.</p>

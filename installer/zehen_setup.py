@@ -46,10 +46,13 @@ def get(url, on_bytes=None):
     with urllib.request.urlopen(req, timeout=120) as r:
         if not on_bytes:
             return r.read()
-        total, buf = int(r.headers.get("Content-Length") or 0), bytearray()
-        while chunk := r.read(1 << 16):
+        total, buf, told = int(r.headers.get("Content-Length") or 0), bytearray(), 0.0
+        while chunk := r.read(1 << 18):
             buf += chunk
-            on_bytes(len(buf), total)
+            if time.monotonic() - told >= 0.04:  # the window redraws ~25x a second, not once per chunk
+                told = time.monotonic()
+                on_bytes(len(buf), total)
+        on_bytes(len(buf), total)
         return bytes(buf)
 
 
@@ -89,18 +92,35 @@ def release_shas(tag):
         return {}
 
 
+def local_match(name, want_sha):
+    """A copy of this exact file already on this PC (bundled in the exe, next to it, or in ~/.zehen): no download."""
+    if not want_sha:
+        return None
+    for p in (bundled(name), Path(sys.executable).resolve().parent / name, Path.cwd() / name,
+              Path.home() / ".zehen" / name):
+        try:
+            if p.is_file() and blob_sha(data := p.read_bytes()) == want_sha:
+                return data
+        except OSError:
+            continue
+    return None
+
+
 def stale_files(shas):
     """The app files that are missing here or differ from the release."""
     return [f for f in APP_FILES
             if not (HOME / f).exists() or not shas.get(f) or blob_sha((HOME / f).read_bytes()) != shas[f]]
 
 
-CHECK_LIBS = """import sys, importlib.metadata as m
+CHECK_LIBS = """import re, sys, importlib.metadata as m
+def ver(s):
+    return tuple(int(x) for x in re.findall(r"\\d+", s)[:4])
 for ln in sys.stdin.read().splitlines():
     name, _, want = ln.split("#")[0].strip().partition("==")
+    name = name.strip()
     if name:
         try:
-            ok = not want or m.version(name) == want
+            ok = not want or ver(m.version(name)) >= ver(want)  # a newer one already here is fine
         except m.PackageNotFoundError:
             ok = False
         ok or print(name)
@@ -108,7 +128,7 @@ for ln in sys.stdin.read().splitlines():
 
 
 def missing_libs(py, requirements):
-    """The requirements this Python doesn't have at exactly the pinned version ('?' if it can't tell)."""
+    """The requirements this Python doesn't have at the pinned version or newer ('?' if it can't tell)."""
     try:
         r = subprocess.run([str(py), "-c", CHECK_LIBS], input=requirements, capture_output=True, text=True,
                            timeout=60, creationflags=NO_WINDOW)
@@ -184,12 +204,27 @@ def install(note, progress, want_desktop=True, step=lambda i, state, text: None)
     step(1, "work", "checking…")
     note("Checking for the newest ZEHEN…")
     tag = latest_tag()
-    stale = stale_files(release_shas(tag))
-    new = {}
-    for i, f in enumerate(stale):
-        new[f] = get(f"https://raw.githubusercontent.com/{REPO}/{tag}/{f}",
-                     lambda d, t, i=i, f=f: (note(f"Downloading {f} · {mb(d, t)}"),
-                                             progress(0.12 + 0.13 * (i + (d / t if t else 0)) / len(stale))))
+    shas = release_shas(tag)
+    stale = stale_files(shas)
+    new = {f: d for f in stale if (d := local_match(f, shas.get(f, ""))) is not None}  # already on this PC
+    remote = [f for f in stale if f not in new]
+    if remote:  # all at once, not one after another
+        from concurrent.futures import ThreadPoolExecutor
+        lock, got = threading.Lock(), {f: (0, 0) for f in remote}
+
+        def on_bytes(f, d, t):
+            with lock:
+                got[f] = (d, t)
+                done = sum(v[0] for v in got.values())
+                total = sum(v[1] for v in got.values())
+            note(f"Downloading {len(remote)} file{'s' * (len(remote) > 1)} · {mb(done, total)}")
+            progress(0.12 + 0.13 * (done / total if total else 0))
+
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            futs = {f: ex.submit(get, f"https://raw.githubusercontent.com/{REPO}/{tag}/{f}",
+                                 lambda d, t, f=f: on_bytes(f, d, t)) for f in remote}
+            for f, fut in futs.items():
+                new[f] = fut.result()
     progress(0.25)
 
     step(2, "work", "checking…")
@@ -205,17 +240,25 @@ def install(note, progress, want_desktop=True, step=lambda i, state, text: None)
     if missing:
         step(2, "work", f"installing {len(missing)}…" if missing != ["?"] else "installing…")
         note("Installing ZEHEN's libraries (a few minutes the first time)…")
-        pip = subprocess.Popen([str(py), "-m", "pip", "install", "--disable-pip-version-check", "-r",
-                                str(HOME / "requirements.txt")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               text=True, creationflags=NO_WINDOW)
-        done, total = 0, max(1, len(missing) if missing != ["?"] else 16)
-        for line in pip.stdout:
-            if m := re.match(r"(Collecting|Requirement already satisfied:|Downloading|Installing collected packages)\s*(\S*)", line):
-                done += m.group(1) in ("Collecting", "Requirement already satisfied:")
-                progress(0.25 + 0.6 * min(1.0, done / (total * 3)))  # dependencies pull in about three times as many
-                note(f"{m.group(1).rstrip(':')} {m.group(2)}"[:70])
-        if pip.wait():
-            raise RuntimeError("Some libraries didn't install. Check your internet connection and run this setup again.")
+        want = {m_.lower().replace("_", "-") for m_ in missing}
+        specs = [ln.split("#")[0].strip() for ln in req.decode().splitlines()
+                 if ln.split("#")[0].strip() and re.split(r"[=<>!~\[; ]", ln.split("#")[0].strip())[0].lower()
+                 .replace("_", "-") in want]
+        args = specs if (missing != ["?"] and specs) else ["-r", str(HOME / "requirements.txt")]  # only what's missing
+        uv = shutil.which("uv")
+        if not (uv and subprocess.run([uv, "pip", "install", "--python", str(py), *args], capture_output=True,
+                                      creationflags=NO_WINDOW).returncode == 0):  # uv: seconds; else pip
+            pip = subprocess.Popen([str(py), "-m", "pip", "install", "--disable-pip-version-check", "--prefer-binary",
+                                    "--no-compile", *args],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, creationflags=NO_WINDOW)
+            done, total = 0, max(1, len(missing) if missing != ["?"] else 16)
+            for line in pip.stdout:
+                if m := re.match(r"(Collecting|Requirement already satisfied:|Downloading|Installing collected packages)\s*(\S*)", line):
+                    done += m.group(1) in ("Collecting", "Requirement already satisfied:")
+                    progress(0.25 + 0.6 * min(1.0, done / (total * 3)))  # dependencies pull in about three times as many
+                    note(f"{m.group(1).rstrip(':')} {m.group(2)}"[:70])
+            if pip.wait():
+                raise RuntimeError("Some libraries didn't install. Check your internet connection and run this setup again.")
         step(2, "done", f"{len(missing)} installed" if missing != ["?"] else "installed")
     else:
         count = sum(1 for ln in req.decode().splitlines() if ln.split("#")[0].strip())

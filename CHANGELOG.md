@@ -5,6 +5,7 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 ## [Unreleased]
 
 ### Added
+- Site and README: a "ZEHEN vs ChatGPT Skydive" comparison (table and FAQ), clearer film captions.
 - "Meet ZEHEN", a one-minute launch film (Remotion), on the site and in the README: one spoken request fills a
   spreadsheet, writes and sends an email with the file attached, then books meetings, messages the team, files
   receipts and takes notes. Every word on screen appears as it's spoken, and you hear the request itself said aloud; ElevenLabs voice-over, music by Rafael Krux

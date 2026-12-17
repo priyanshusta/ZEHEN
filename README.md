@@ -22,7 +22,7 @@
 
 <a href="https://priyanshusta.github.io/ZEHEN/#new"><img src="docs/media/zehen-film.jpg" alt="Meet ZEHEN: your PC, by voice. Say Hey Zehen, and ZEHEN fills in the spreadsheet, writes the email, attaches the file and sends it" width="100%"></a>
 
-<b><a href="https://priyanshusta.github.io/ZEHEN/#new">▶ Watch the one-minute film, with sound</a></b><br><sub>One sentence, and the spreadsheet, the email and the attachment are done, plus the rest of your busywork.</sub>
+<b><a href="https://priyanshusta.github.io/ZEHEN/#new">▶ Watch “Meet ZEHEN” (1 min)</a></b><br><sub>One spoken request: ZEHEN updates the invoice tracker, emails the total with the file attached, then moves on to the rest of the day’s work.</sub>
 
 <br><br>
 
@@ -180,6 +180,17 @@ Ask about what you are looking at, and ZEHEN looks first:
 - **Only when you ask:** screen text is gathered only for requests about the screen (`this`, `screen`, `summarise`, `explain`, `reply`, `read`...). Everything else gets the window title alone. Set `"screen": false` to turn it off, or `"vision": false` to never send a picture.
 
 > **ChatGPT Skydive** is OpenAI's new interface that turns words into actions on your computer: it sees your screen and clicks and types for you. It [launched on December 14, 2026](https://openai.com/index/meet-skydive/) in the ChatGPT desktop app for macOS, for Pro and Business Premium plans; Windows is announced as coming soon. ZEHEN is an independent, unaffiliated project that brings the same idea to Windows today: free, open source, no subscription, able to run fully offline, with a hand-gesture mouse on top.
+
+#### ZEHEN vs ChatGPT Skydive
+
+| | **ZEHEN** | **ChatGPT Skydive** |
+|---|---|---|
+| Windows | Available today (Windows 10 and 11) | Announced, coming soon |
+| macOS | No | Yes, in the ChatGPT desktop app |
+| Price | Free and open source (AGPL-3.0) | ChatGPT Pro or Business Premium plan |
+| AI it runs on | Your Claude or Antigravity plan, a free key, or fully offline | ChatGPT |
+| Wake word and languages | "Hey Zehen" (or your own phrase); English, Hindi, Hinglish | In the ChatGPT app |
+| Extras | Webcam hand-gesture mouse, offline neural voice | — |
 
 ### Built-In Capabilities
 

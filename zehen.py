@@ -102,7 +102,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.5.5"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.6"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -4373,7 +4373,7 @@ def ai_route(text, mode="hybrid", have=("claude", "antigravity"), drew_recently=
     if mode in BRAIN_NAMES:
         picture = DRAW_JOB.search(t) and not BASIC_SHAPE.search(t)  # a scene or chart: your app plans it
         picture = picture or (drew_recently and DRAW_EDIT.search(t))  # "make the sun bigger": same app, same picture
-        kind = (None if (PC_JOB.search(t) and not picture) or SMALL_TALK.fullmatch(t) or SELF_Q.search(t)
+        kind = (None if (PC_JOB.search(t) and not picture) or SMALL_TALK.fullmatch(t) or SELF_Q.search(t) or PC_STATE.search(t)
                 or (DRAW_JOB.search(t) and not picture) or len(set(t.split())) < 3 else mode)
     else:
         kind = "antigravity" if CODE_JOB.search(t) else "claude" if THINK_JOB.search(t) else None
@@ -4930,6 +4930,10 @@ AI_BRIEF = ("\n\n(Asked by voice through ZEHEN, my assistant, who says your repl
             "short plain sentences, no markdown or lists unless I ask. A question gets answered straight from what you know: "
             "don't open files, run tools or search unless I ask for real work. A picture I attach is my screen right now. "
             "For real work, do it, then say in one line what you did.)")
+# what is open on this PC: she can read it, an app in the browser can't ("I can't see any tabs")
+PC_STATE = re.compile(r"\b(?:which|what|how many|list|name|tell me)\b.*\b(?:tabs?|windows?|apps?|programs?)\b.*"
+                      r"\b(?:open|opened|running)\b|\b(?:can|do) you see (?:my|the|what)\b|"
+                      r"\bwhat(?:'s| is) (?:open |up )?on (?:my|the) (?:screen|desktop|taskbar)\b")
 LOOK_Q = re.compile(r"\b(?:see|look|looking|screen|showing|display(?:ed)?|visible|picture|image)\b")
 APP_WORDS = re.compile(r"\b(?:antigravity|claude|gemini|chatgpt|openai|anthropic|deepmind|language model|coding (?:agent|assistant))\b", re.I)
 # questions about ZEHEN herself: she answers those, not the app (it would describe itself)
@@ -15830,6 +15834,10 @@ def selftest():
     assert ai_route("ask Gemini what the weather means for hiking", "zehen", web)[0] == "gemini"
     assert (ai_route("ask Gemini what the weather means for hiking", "zehen", both) or ("",))[0] != "gemini"  # not connected
     assert ai_route("write an email to my boss saying I'm late", "chatgpt", web)[0] == "chatgpt"
+    for said in ("Hello, which tabs you can see open in my desktop.", "what apps are running right now",
+                 "can you see my screen and tell me what's there", "what's on my screen right now"):
+        assert ai_route(said, "gemini", web) is None, said  # about this PC: she reads it herself
+    assert ai_route("write a short blog post about remote work for my team", "gemini", web)[0] == "gemini"
     assert ai_route("write an email to my boss saying I'm late", "hybrid", ("gemini",))[0] == "gemini"
     assert ai_route("open notepad and type hello", "gemini", web) is None  # working the PC stays with ZEHEN
     assert ai_switch("use chat gpt") == "chatgpt" and ai_switch("switch to Gemini from now on") == "gemini"

@@ -4,6 +4,13 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-18
+
+### Fixed
+- Questions about what is open on this PC ("which tabs can you see open?", "what apps are running?", "what's on my
+  screen?") went to Gemini or ChatGPT in the browser when one was picked as the brain, and they can't see your PC.
+  ZEHEN answers them herself now, from the windows and tabs she can read.
+
 ## [0.5.5] - 2026-12-18
 
 ### Added

@@ -4,6 +4,18 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-18
+
+### Added
+- Cricket's dot ball: blocked dead, and the bowler walks up, picks it up and goes back to its mark.
+
+### Changed
+- The pair really play a game now, round after round with the same ball before they take a break: a whole
+  six-ball over of cricket, a five-kick penalty shoot-out, rally after rally of ping-pong, best of three at tug of
+  war. Each round goes on from where the last one left off: the bat and stumps, the goal, the table and the rope
+  stay out from the first round to the last, and the ball is tossed back for the next. Before, they swapped games
+  after every round.
+
 ## [0.5.3] - 2026-12-18
 
 ### Added

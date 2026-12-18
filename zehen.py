@@ -103,7 +103,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.5.3"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.4"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -9680,6 +9680,35 @@ def _home(bods, t, D, w=0.45):
     return bods
 
 
+_KIT = ("ball", "disc", "shadow", "bat", "stumps", "rope", "table", "paddle", "goal", "hoop")
+
+
+def _gear(t, v, on=(0.0, 0.35), off=None):
+    """How much of a game's kit is out, 0..1: set out as it starts and put away at the end, but mid-game (a round
+    before this one, or one to come) it stays out."""
+    g = 1.0 if v.get("cont") else _seg(t, *on)
+    return g if v.get("more") or off is None else min(g, 1 - _seg(t, *off))
+
+
+def _carry(old, new, u):
+    """A game's next round picks up where the last one left off: its kit and the ball glide from where they were to
+    where this round has them (the ball in a little hop), u 0..1."""
+    was = {}
+    for p in old:
+        if p[0] in _KIT:
+            was.setdefault(p[0], []).append(p)
+    out = []
+    for p in new:
+        q = was.get(p[0]) and was[p[0]].pop(0)
+        if q and len(q) == len(p):
+            hop = min(1.2, 0.3 * abs(p[1] - q[1])) * _arc(u) if p[0] in ("ball", "disc") else 0.0
+            p = tuple(x + (y - x) * u if type(x) in (int, float) and type(y) in (int, float) else y
+                      for x, y in zip(q, p))
+            p = p[:2] + (p[2] - hop,) + p[3:]
+        out.append(p)
+    return out
+
+
 def _cheer(bd, t, n=2, h=0.4, D=0.9):
     """A happy hop: just the one, and small (they don't bounce about all the time)."""
     y, sx, sy = _hop(t, D * 0.55, 1, h * 0.6, 0.08)
@@ -9768,12 +9797,13 @@ def mv_catch(t, D, v):
 
 
 def mv_cricket(t, D, v):
-    """Cricket. The twin bats in front of its stumps; the other walks back to its mark, runs in and bowls. A six over
-    the top, a four along the floor (the bowler leaps and it shoots under), bowled (stumps flying), or caught."""
+    """Cricket, one ball of the over. The twin bats in front of its stumps; the other walks back to its mark, runs in
+    and bowls. A six over the top, a four along the floor (the bowler leaps and it shoots under), bowled (stumps
+    flying), caught, or a dot ball: blocked dead, and the bowler walks up, picks it up and goes back to its mark."""
     end, col = v["end"], BUDDY_COL[v["col"]]
     a, b = _duo()
     bx0, sx_ = DUO_B - 0.25, DUO_B - 1.35  # the batter's crease and its stumps
-    gear = min(_seg(t, 0.0, 0.35), 1 - _seg(t, D - 0.4, D))
+    gear = _gear(t, v, (0.0, 0.35), (D - 0.4, D))
     T_REL, T_BNC, T_HIT = 1.55, 1.9, 2.15
     run0, run1 = DUO_A + 1.5, DUO_A + 0.15
     if t < 0.75:  # back to its mark
@@ -9814,6 +9844,24 @@ def mv_cricket(t, D, v):
         else:
             u = t - T_HIT - 0.2
             ball = (sx_ - 0.6 * _eo(u / 1.2), GROUND - 0.19 - _bounce(u, 0.5))
+    elif end == "block":  # a dead bat: it drops at the crease and trickles back down the pitch
+        x0, xs = hitp[0] + 0.3, -0.6
+        if t < T_HIT + 0.3:
+            ball = _fly(_seg(t, T_HIT, T_HIT + 0.3), hitp, (x0, GROUND - 0.19), 0.15)
+        else:
+            u = t - T_HIT - 0.3
+            ball = (x0 + (xs - x0) * _eo(min(1.0, u / 1.3)), GROUND - 0.19 - _bounce(u, 0.12))
+        pick, x1 = T_HIT + 1.75, xs + 0.55  # the bowler walks up for it, scoops it up, and back to its mark
+        if t > T_HIT + 0.45:
+            dip = math.sin(math.pi * _seg(t, pick - 0.2, pick + 0.2))
+            if t < pick:
+                u = _seg(t, T_HIT + 0.45, pick - 0.2)
+                x, look = run1 + (x1 - run1) * _eio(u), (-1, 0.5)
+            else:
+                u = _seg(t, pick + 0.2, D - 0.5)
+                x, look = x1 + (DUO_A - x1) * _eio(u), (1, 0) if u > 0.05 else (-1, 0.5)
+                ball = (x - 0.55, 0.05 - 0.12 * dip)  # in its hand
+            a.update(x=x, y=-0.06 * abs(math.sin(math.pi * 4 * u)), sy=1 - 0.12 * dip, sx=1 + 0.08 * dip, look=look)
     else:  # caught: up, up, and down into the bowler's... head
         q = _seg(t, T_HIT, T_HIT + 1.15)
         ball = _fly(q, hitp, (run1 - 0.05, -0.8), 3.2) if q < 1 else _top(a)
@@ -9824,10 +9872,12 @@ def mv_cricket(t, D, v):
         ang = -25 - 95 * _eo((t - 1.75) / 0.3)
     else:
         ts = 2.05 if end != "bowled" else 2.25
-        follow = {"six": 165, "four": 100, "caught": 70, "bowled": 60}[end]
+        follow = {"six": 165, "four": 100, "caught": 70, "bowled": 60, "block": -15}[end]
         ang = -120 + (follow + 120) * _eio(_seg(t, ts, ts + 0.2))
         if end in ("caught", "bowled"):  # it droops
             ang += (-10 - follow) * _eio(_seg(t, ts + 0.9, ts + 1.5))
+        elif end == "block":  # held a moment, then a tap at the crease, waiting for the next one
+            ang += -10 * _eio(_seg(t, ts + 1.0, ts + 1.4)) + 6 * math.sin(t * 7) * (t > ts + 1.5)
     hit_u = _seg(t, T_HIT, T_HIT + 0.5)
     # how they take it
     if end in ("six", "four") and t > T_HIT:  # the batter's delighted; it watches the bowler go and get it
@@ -9846,6 +9896,8 @@ def mv_cricket(t, D, v):
             b.update(look=(-1, 0.3), eyes="wide", mouth="o")
         else:
             _sad(b, t - T_HIT - 0.7)
+    elif end == "block" and t > T_HIT:  # well left alone: it watches the ball trickle away
+        b.update(look=(ball[0] - b["x"], ball[1] - _ctr(b)[1]), mouth="smile")
     elif end == "caught" and t > T_HIT:
         a.update(look=(ball[0] - a["x"], ball[1] - _ctr(a)[1]) if t < T_HIT + 1.15 else (0, -1), eyes="wide")
         if t > T_HIT + 1.15:
@@ -9985,7 +10037,7 @@ def mv_pingpong(t, D, v):
     first = 0 if (n % 2 == 0) == (win == "a") else 1  # so the winner plays the smash
     net = (DUO_A + DUO_B) / 2
     x0, x1, ty = net - 1.0, net + 1.0, 0.35
-    gear = min(_seg(t, 0.0, 0.3), 1 - _seg(t, D - 0.35, D))
+    gear = _gear(t, v, (0.0, 0.3), (D - 0.35, D))
     face = {0: (DUO_A + 0.45 - 0.95, 0.05), 1: (DUO_B - 0.45 + 0.95, 0.05)}
     durs = [max(0.3, 0.5 - 0.035 * j) for j in range(n)] + [0.42]
     t0, j = 0.35, 0
@@ -10059,7 +10111,7 @@ def mv_hoop(t, D, v):
     seq = ("swish", "rim", "swish") if v["seq"] == "swish first" else ("rim", "swish", "swish")
     first = 0 if v["first"] == "a" else 1
     PER = 2.45
-    gear = min(_seg(t, 0.0, 0.35), 1 - _seg(t, D - 0.4, D))
+    gear = _gear(t, v, (0.0, 0.35), (D - 0.4, D))
     j = min(int(t / PER), v["shots"] - 1)
     tau = t - j * PER
     sh = bods[(first + j) % 2]
@@ -10130,7 +10182,7 @@ def mv_tug(t, D, v):
     f1, f2, ph = _TUG[v["seed"]]
     d = {"a": 1, "b": -1}.get(end, 0)  # the way it goes: towards the winner (A stands on the right)
     T1 = _T_PULL
-    gear = min(_seg(t, 0.0, 0.3), 1 - _seg(t, T1 + 1.6, T1 + 2.2))
+    gear = _gear(t, v, (0.0, 0.3), (T1 + 1.6, T1 + 2.2))
     dig = _eo(t / 0.4)
     tt = min(t, T1)
     c = (0.24 * math.sin(2 * math.pi * f1 * max(0.0, tt - 0.4) + ph)
@@ -10544,6 +10596,7 @@ def mv_football(t, D, v):
     bods, props, col = [a, b], [], (248, 250, 252)
     gx, kx, spot = DUO_B - 0.6, DUO_B + 0.3, -0.75
     T_K = 1.65
+    gear = _gear(t, v, (0.0, 0.35), (D - 0.4, D))  # the goal: up for the whole shoot-out
     b.update(x=kx, look=(1, 0.2))
     ball, bulge = (spot, GROUND - 0.19), 0.0
     if t < 0.25:  # places the ball
@@ -10559,7 +10612,7 @@ def mv_football(t, D, v):
         a.update(x=spot + 0.62)
     if t < T_K:  # the keeper, on his toes
         b.update(y=-0.08 * abs(math.sin(t * 6)), eyes="wide" if t > 1.2 else "open", look=(spot - kx, 0.4))
-        return _home(bods, t, D, 0.4), props + [("goal", gx, -1, 0.0, 1.0), ("ball", *ball, 0.2, col), _shade(*ball)]
+        return _home(bods, t, D, 0.4), props + [("goal", gx, -1, 0.0, gear), ("ball", *ball, 0.2, col), _shade(*ball)]
     u = t - T_K
     k = _seg(u, 0.0, 0.12)  # the kick: a lunge
     a.update(sx=1 + 0.1 * math.sin(math.pi * k), spin=-0.25 * math.sin(math.pi * k), mouth="o" if u < 0.4 else a["mouth"])
@@ -10623,7 +10676,7 @@ def mv_football(t, D, v):
     for bd in bods:
         if bd["look"] in ((1, 0), (-1, 0), (1, 0.2)):
             bd["look"] = (ball[0] - bd["x"], ball[1] - _ctr(bd)[1])
-    props += [("goal", gx, -1, bulge, 1.0), ("ball", *ball, 0.2, col), _shade(*ball)]
+    props += [("goal", gx, -1, bulge, gear), ("ball", *ball, 0.2, col), _shade(*ball)]
     return _home(bods, t, D, 0.4), props
 
 
@@ -11075,9 +11128,9 @@ def buddy_catalog():
     add("split", "split", 1.3, mv_split, style=("ease", "spring", "pop"))
     add("merge", "merge", 1.1, mv_merge, style=("rush", "hop", "glide"))
     add("catch", "duo", _catch_d, mv_catch, style=tuple(_PLAN), n=(3, 4, 5), col=cols)
-    add("cricket", "duo", lambda v: 4.8 if v["end"] in ("bowled", "caught") else
+    add("cricket", "duo", lambda v: 4.8 if v["end"] in ("bowled", "caught") else 5.6 if v["end"] == "block" else
         2.15 + _fetch_d(1.5 if v["end"] == "six" else 0.9, v["far"], DUO_A) + 0.3, mv_cricket,
-        end=("six", "four", "bowled", "caught"), col=("coral", "gold"), far=(12, 22, 36))
+        end=("six", "four", "bowled", "caught", "block", "block"), col=("coral", "gold"), far=(12, 22, 36))
     add("football", "duo", lambda v: 1.65 + (_fetch_d(1.5, v["far"], DUO_B) + 0.3 if v["end"] == "over" else 2.9),
         mv_football, end=("goal", "save", "bar", "over"), far=(12, 22, 36))
     add("impress", "duo", 7.0, mv_impress, how=("flower", "song", "trick", "talk"), end=("charmed", "giggle"))
@@ -13041,10 +13094,13 @@ class HUD:
         - 5 seconds on (BUDDY_PAUSE_S): its acts, one after another with a short rest between (a book, bubbles, a
           song, juggling, bubble gum, a seedling...), never the same twice running;
         - 20 to 40 seconds (BUDDY_AWAY_S, a new pick each time) without a word to her, nothing full screen: it
-          finishes its act, splits in two and the pair play: two games, then a break (a high five, his tries to
-          impress her, hide and seek all over the screen...), and between each they chat; every game comes up before
-          any comes again, and every outcome in turn (a six that he fetches from across the screen, then bowled...),
-          and they feel it: the winner's joy, the loser's sulk. Ten minutes on they settle down: quiet acts, long rests;
+          finishes its act, splits in two and the pair play: a game, really played, round after round with the same
+          ball (_ROUNDS: a whole over of cricket, a penalty shoot-out, rally after rally), each round on from where
+          the last one left off, its kit (the bat and stumps, the goal, the table) out from the first to the last;
+          then a break (a high five, his tries to impress her, hide and seek all over the screen...), and between
+          each they chat; every game comes up before any comes again, and every outcome in turn (a six that he
+          fetches from across the screen, then bowled...), and they feel it: the winner's joy, the loser's sulk.
+          Ten minutes on they settle down: quiet acts, long rests;
         - the moment she's needed (you call her), they rush together from wherever they are and merge into one.
         Returns the pose, or None when her mode has its own."""
         L = getattr(self, "_life", None)
@@ -13074,13 +13130,20 @@ class HUD:
         elif kind in ("solo", "work") and mode != "idle":  # she's needed: it drops what it was doing
             cur = L["act"] = None
         if cur is None and mode == "idle" and now >= L["next"]:
-            if L["duo"]:  # two games, then a breather; ten minutes on, quiet reading
+            m = L.get("match")
+            if L["duo"] and m and m["left"] and not tired:  # the next ball of the over, the next kick, the next rally
+                m["left"] -= 1
+                cur = self._life_go(L, now, "duo", name=m["name"], kit=m["kit"], cont=True, more=m["left"] > 0)
+            elif L["duo"]:  # a game played a good while, then a break; ten minutes on, quiet reading
                 n = L["games"]
                 L["games"] += 1
-                cur = self._life_go(L, now, "duo", name=self._deck("rest", self._RESTFUL) if tired else
-                                    self._deck("breaks", self._BREAKS) if n % 3 == 2 else self._deck("games", self._GAMES))
+                name = self._deck("rest", self._RESTFUL) if tired else \
+                    self._deck("breaks", self._BREAKS) if n % 2 else self._deck("games", self._GAMES)
+                left = random.randint(*self._ROUNDS.get(name, (1, 1))) - 1
+                cur = self._life_go(L, now, "duo", name=name, more=left > 0)
+                L["match"] = {"name": name, "left": left, "kit": cur[4]}  # the same ball all game
             elif L["away"]:
-                L["games"] = 0
+                L["games"], L["match"] = 0, None
                 cur = self._life_go(L, now, "split")
             elif now - L["busy_at"] >= BUDDY_PAUSE_S:  # a while since you used her: its acts, one after another
                 cur = self._life_go(L, now, "solo", name=self._deck("pause", self._PAUSE))
@@ -13091,8 +13154,13 @@ class HUD:
             t = (now - L["t0"]) * L["speed"]
             if t < D:
                 bodies, props = fn(t, D, v)
+                if v.get("cont") and t < 0.4 and L.get("carry"):  # mid-game: on from where the last round left off
+                    u = _eio(t / 0.4)
+                    for bd, (x0, y0) in zip(bodies, L["carry"][0]):
+                        bd["x"], bd["y"] = x0 + (bd["x"] - x0) * u, y0 + (bd["y"] - y0) * u
+                    props = _carry(L["carry"][1], props, u)
                 if kind == "duo":  # where they are (one may be far off): a merge starts from there
-                    L["pose"] = [(b["x"], b["y"]) for b in bodies[:2]]
+                    L["pose"], L["kit"] = [(b["x"], b["y"]) for b in bodies[:2]], props
                 if L["flip"] and kind not in ("solo", "work"):
                     bodies, props = _flip(bodies, props)
                 self._easing = self._easing or kind in ("split", "merge")  # the big moments get 60 fps
@@ -13100,10 +13168,15 @@ class HUD:
             L["act"] = None
             L["duo"] = L["duo"] if kind not in ("split", "merge") else kind == "split"
             L["fidget"] = max(L["fidget"], now + random.uniform(60, 120))
-            L["next"] = now + (random.uniform(10, 18) if L["duo"] and tired else  # a rest between
+            more = kind == "duo" and L["duo"] and not tired and (L.get("match") or {}).get("left", 0) > 0
+            L["carry"] = (L.get("pose") or [], L.get("kit") or []) if more else None
+            L["next"] = now + (0.0 if more else  # mid-game: the next round, this very frame
+                               random.uniform(10, 18) if L["duo"] and tired else  # a rest between
                                random.uniform(4, 6) if L["duo"] else random.uniform(2.5, 4.5))
             L["rest0"], L["pose"] = now, None  # and in it, the pair chat
-            L["chat"] = {"topic": self._deck("chat", tuple(_TOPICS)), "first": random.randrange(2)}
+            L["chat"] = None if more else {"topic": self._deck("chat", tuple(_TOPICS)), "first": random.randrange(2)}
+            if more:  # never a frame without the game's kit
+                return self.buddy_life(now, mode, calm)
         if mode != "idle":
             return None
         br = math.sin(now * 2.1)  # resting between acts: breathing, and now and then a glance (at uneven times)
@@ -13131,6 +13204,8 @@ class HUD:
     _GAMES = ("cricket", "football", "balloon pop", "tug of war", "ping-pong", "basketball", "keepy-uppy", "catch")
     _BREAKS = ("reading together", "high five", "bubble pass", "hide and seek", "impress", "seesaw", "leapfrog")
     _RESTFUL = ("reading together", "bubble pass")  # away a long while: quiet ones, long rests
+    _ROUNDS = {"cricket": (6, 6), "football": (5, 5), "catch": (5, 7), "ping-pong": (6, 9), "basketball": (4, 6),
+               "keepy-uppy": (4, 6), "balloon pop": (3, 4), "tug of war": (3, 3)}  # an over, a shoot-out, best of 3...
     _WORK = ("laptop", "gum", "notes", "plant")  # while she thinks: dealt at random, never twice running
     _TAPS = _PAUSE + _FIDGETS + ("hops", "dance", "head ball", "kick", "star catch", "slide", "sneeze", "fluff shake",
                                  "peek", "turn around", "jelly", "big jump")  # you tapped it: anything goes
@@ -13148,11 +13223,16 @@ class HUD:
         d["last"] = d["left"].pop()
         return d["last"]
 
-    def _life_go(self, L, now, kind, name=None, speed=1.0):
+    def _life_go(self, L, now, kind, name=None, speed=1.0, kit=None, **flags):
         """Start an act: the one named (else the only act of this kind: split, merge), in its next variation (a six,
-        then bowled, then...)."""
+        then bowled, then...). Mid-game (kit: the first round's variation) with the same kit: the same ball, and no
+        frisbee in a game of catch with a ball. flags: cont (a round came before), more (another comes after)."""
         moves = [m for m in BUDDY_MOVES if (m[0] == name if name else m[1] == kind)]
-        cur = self._room(moves[self._deck("v:" + moves[0][0], range(len(moves)))])
+        same = lambda w: (w.get("col"), w.get("style") == "disc")  # noqa: E731
+        pool = [i for i, m in enumerate(moves) if kit is None or same(m[4]) == same(kit)]
+        cur = self._room(moves[self._deck("v:" + moves[0][0], pool)])
+        if flags:
+            cur = cur[:4] + (dict(cur[4], **flags),)
         if kind == "duo":
             cur = self._out_there(L, cur)
         L.update(act=cur, t0=now, speed=speed)
@@ -15824,6 +15904,29 @@ def selftest():
     assert all(sorted(picks[i:i + 5]) == list("abcde") for i in range(0, 30, 5))  # each once a round
     assert all(x != y for x, y in zip(picks, picks[1:]))  # never twice running
     assert {m[0] for m in BUDDY_MOVES} >= set(HUD._TAPS + HUD._GAMES + HUD._BREAKS + HUD._WORK)  # every act exists
+    assert set(HUD._ROUNDS) == set(HUD._GAMES)
+    life = HUD.__new__(HUD)
+    life.s, life.W, life.H, life._easing = 1.0, 1920, 1080, False
+    life._decks = {"games": {"left": ["cricket"], "last": None}}
+    t_ = 1000.0
+    life._life = {"act": None, "t0": t_, "speed": 1.0, "duo": True, "next": t_, "flip": False, "q": 1e18, "seen": t_,
+                  "away": True, "busy_at": t_, "idle": 0.0, "games": 0, "after": 30.0, "fidget": 1e18}
+    acts, gaps, bats = [], 0, []
+    while len(acts) < 9 and t_ < 1600:
+        life._life["busy_at"] = t_  # never tired
+        pose = life.buddy_life(t_, "idle", False)
+        a_ = life._life["act"]
+        if a_ and (not acts or acts[-1] is not a_):
+            acts.append(a_)
+        gaps += 1 <= len(acts) <= 5 and a_ is None
+        if 2 <= len(acts) <= 5:
+            bats.append(next((p[5] for p in pose["props"] if p[0] == "bat"), 0.0))
+        t_ += 0.25
+    assert not gaps and bats and min(bats) == 1.0, (gaps, min(bats or [0]))  # the bat never leaves mid-over
+    names = [a[0] for a in acts]
+    assert names[:7] == ["cricket"] * 6 + [names[6]] and names[6] in HUD._BREAKS, names  # an over, then a break
+    assert len({a[4]["col"] for a in acts[:6]}) == 1  # the same ball all over
+    assert names[7] in HUD._GAMES and names[8] == names[7], names  # and the next game is played a while
     for m in BUDDY_MOVES:  # cut short anywhere, a job at work puts its things away in under half a second
         if m[1] == "work":
             assert all(not m[3](c + 0.45, m[2], dict(m[4], cut=c))[1] for c in (0.5, m[2] * 0.4, m[2] * 0.7)), m

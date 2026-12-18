@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy · ZEHEN</title>
+<meta name="description" content="ZEHEN's privacy policy: no accounts, no telemetry, no analytics, no ads. What stays on your PC, and what goes to the AI provider you choose.">
+<meta name="robots" content="index, follow">
+<link rel="canonical" href="https://zehen.cloud/privacy/">
+<meta name="theme-color" content="#03070a">
+<link rel="icon" type="image/png" sizes="96x96" href="../media/favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="../media/apple-touch-icon.png">
+<style>
+  :root { --cyan: #00e5ff; --deep: #003a44; --bg: #03070a; --panel: #08121a; --text: #cfeff4; --muted: #6f9aa3; }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 17px/1.65 "Segoe UI", system-ui, sans-serif; }
+  a { color: var(--cyan); }
+  .wrap { width: min(820px, 92vw); margin: 0 auto; padding: 28px 0 60px; }
+  nav { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; font: 600 14px ui-monospace, Consolas, monospace; letter-spacing: .08em; text-transform: uppercase; }
+  nav a { text-decoration: none; color: var(--muted); }
+  nav .logo { color: var(--cyan); letter-spacing: .16em; }
+  h1 { font-size: clamp(30px, 5vw, 44px); line-height: 1.15; margin: 48px 0 10px; color: #fff; }
+  h2 { font-size: 22px; margin: 36px 0 10px; color: #fff; }
+  p, li { max-width: 72ch; }
+  p + p, ul + p { margin-top: 10px; }
+  ul { padding-left: 22px; } li + li { margin-top: 6px; }
+  .lede { color: var(--muted); }
+  footer { margin-top: 56px; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav><a class="logo" href="../">◉ ZEHEN</a><span><a href="../commands/">Commands</a> · <a href="https://github.com/priyanshusta/ZEHEN">GitHub</a></span></nav>
+
+  <main>
+  <h1>Privacy policy</h1>
+  <p class="lede">ZEHEN is a free, open-source voice agent for Windows. It has no accounts, no telemetry, no analytics and no ads, and the people who make it receive nothing about you or how you use it. Last updated 18 December 2026.</p>
+
+  <h2>What stays on your PC</h2>
+  <ul>
+    <li><b>Microphone:</b> audio is listened to on your PC for the wake phrase, and isn't recorded. If you teach ZEHEN your voice ("Teach me your voice"), the sound patterns of those three samples are saved on your PC, so the wake phrase answers only you.</li>
+    <li><b>Camera:</b> only for the optional hand-gesture mouse, and only while it is on. Frames are processed in memory and dropped at once: never shown, saved or uploaded. Say "turn off the camera" for voice only.</li>
+    <li><b>Screen:</b> visible text is read on your PC, with Windows' own text recognition, and only for requests about your screen.</li>
+    <li><b>Settings:</b> your settings, contacts you add, reminders and any API keys you paste are kept in one file on your PC (<code>.zehen.json</code> in your user folder), never sent to us.</li>
+  </ul>
+
+  <h2>What goes to the AI you choose</h2>
+  <p>ZEHEN does common commands on your PC by itself. For anything else it asks an AI, and you choose which:</p>
+  <ul>
+    <li><b>The offline brain:</b> runs entirely on your PC. Nothing leaves it.</li>
+    <li><b>An AI service with your own key</b> (for example Groq, Gemini, OpenAI or a local Ollama server): your request, and the names of open windows or the screen's text when the request needs them, go to that service. With a Groq key, speech after the wake phrase is transcribed by Groq. A screenshot is sent only to services that can see images, and only for requests about your screen.</li>
+    <li><b>ChatGPT, Gemini, Claude or Antigravity apps and websites:</b> ZEHEN types your request into the one you chose, the same as if you typed it yourself.</li>
+  </ul>
+  <p>Each service handles that data under its own privacy policy. ZEHEN's makers don't see it.</p>
+
+  <h2>Other connections</h2>
+  <ul>
+    <li>On first use, ZEHEN downloads voice and speech models from public sources (such as Hugging Face and Google's model storage). These downloads carry no personal data.</li>
+    <li>The version installed from GitHub checks GitHub for a newer release. The Microsoft Store version is updated by the Store.</li>
+    <li>When you ask ZEHEN to open a website, search, send an email or a WhatsApp message, it does so with your own apps and accounts, as you asked.</li>
+  </ul>
+
+  <h2>Children</h2>
+  <p>ZEHEN collects no personal information from anyone, children included.</p>
+
+  <h2>Removing everything</h2>
+  <p>Uninstall ZEHEN from Settings › Apps. To remove your settings and downloaded models too, delete <code>.zehen.json</code> and the <code>.zehen</code> folder in your user folder.</p>
+
+  <h2>Questions</h2>
+  <p>ZEHEN's source code is public, so you can check all of this yourself. Ask anything or report a problem at <a href="https://github.com/priyanshusta/ZEHEN/issues">github.com/priyanshusta/ZEHEN/issues</a>. Security issues: see <a href="https://github.com/priyanshusta/ZEHEN/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+  </main>
+
+  <footer>◉ <a href="../">ZEHEN</a>, the free, open-source AI voice agent for Windows · <a href="https://github.com/priyanshusta/ZEHEN">Source on GitHub</a> · AGPL-3.0</footer>
+</div>
+</body>
+</html>

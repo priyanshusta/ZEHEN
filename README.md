@@ -2,9 +2,9 @@
 
 <img src="docs/media/banner.svg" alt="ZEHEN — free, open-source AI agent that uses your Windows PC by voice" width="100%">
 
-<h1>ZEHEN — Free AI Agent That Uses Your Windows PC by Voice</h1>
+<h1>ZEHEN — Free Jarvis AI Agent That Controls Your Windows PC by Voice</h1>
 
-**Say "Hey Zehen" and your Windows PC does it: opens apps, clicks, types, reads your screen, draws, and answers out loud, in English, Hindi or Hinglish. A free, open-source, Skydive-style computer-use agent that runs offline or on a free key, in one Python file, with a webcam hand-gesture mouse as a bonus.**
+**Say "Hey Zehen" and your Windows PC does it: opens apps, clicks, types, reads your screen, draws, and answers out loud, in English, Hindi or Hinglish. A free, open-source alternative to ChatGPT Skydive for Windows 10 and 11, no API key needed: it runs on the Claude, Antigravity, ChatGPT or Gemini you already use, a free key, or fully offline, in one Python file, with a webcam hand-gesture mouse as a bonus.**
 
 **New: works with your Claude or Google Antigravity subscription, no extra cost.** Say it, and ZEHEN hands the big jobs to the app you already pay for: it can even plan tasks on your PC and drawings, while ZEHEN does them.
 
@@ -16,7 +16,7 @@
 ![Camera stays local](https://img.shields.io/badge/camera-never%20leaves%20PC-3dff9a?style=flat-square&labelColor=08121a)
 [![Featured on Medium](https://img.shields.io/badge/featured%20on-Medium-3dff9a?style=flat-square&labelColor=08121a)](https://medium.com/ai-decode/10-crazy-github-projects-that-turn-your-devices-into-computer-controllers-778b1c478d78)
 
-[Website](https://priyanshusta.github.io/ZEHEN/) &nbsp;|&nbsp; [Quick Start](#quick-start) &nbsp;|&nbsp; [Why ZEHEN](#why-zehen) &nbsp;|&nbsp; [Voice Agent](#voice--ai-desktop-agent) &nbsp;|&nbsp; [Claude &amp; Antigravity](#use-your-claude-or-antigravity-subscription) &nbsp;|&nbsp; [Gestures](#hand-gestures-webcam-virtual-mouse) &nbsp;|&nbsp; [Architecture](#architecture) &nbsp;|&nbsp; [Privacy](#privacy--security) &nbsp;|&nbsp; [FAQ](#faq) &nbsp;|&nbsp; [Roadmap](ROADMAP.md)
+[Website](https://priyanshusta.github.io/ZEHEN/) &nbsp;|&nbsp; [Voice Commands](https://priyanshusta.github.io/ZEHEN/commands/) &nbsp;|&nbsp; [Quick Start](#quick-start) &nbsp;|&nbsp; [Why ZEHEN](#why-zehen) &nbsp;|&nbsp; [Voice Agent](#voice--ai-desktop-agent) &nbsp;|&nbsp; [Claude &amp; Antigravity](#use-your-claude-or-antigravity-subscription) &nbsp;|&nbsp; [Gestures](#hand-gestures-webcam-virtual-mouse) &nbsp;|&nbsp; [Architecture](#architecture) &nbsp;|&nbsp; [Privacy](#privacy--security) &nbsp;|&nbsp; [FAQ](#faq) &nbsp;|&nbsp; [Roadmap](ROADMAP.md)
 
 <br>
 
@@ -65,7 +65,7 @@ Say **"Zehen"** and the voice agent takes over: **seeing the window in front of 
 
 **J.A.R.V.I.S. Voice &amp; Computer Use**
 
-One offline wake word, then plain language. The agent sees your screen (selected text, on-device OCR, and a screenshot for vision keys), inspects clickable UI controls by name via Windows UI Automation, opens apps, types, runs PowerShell, reads command output, and loops up to 6 steps until done. Common commands run locally in milliseconds with zero LLM calls.
+One offline wake word, then plain language. The agent sees your screen (selected text, on-device OCR, and a screenshot for vision keys), inspects clickable UI controls by name via Windows UI Automation, opens apps, types, runs PowerShell, reads command output, and keeps going (up to 8 rounds) until the whole request is done. Common commands run locally in milliseconds with zero LLM calls.
 
 </td>
 <td width="33%" valign="top">
@@ -195,7 +195,7 @@ Ask about what you are looking at, and ZEHEN looks first:
 |---|---|---|
 | Windows | Available today (Windows 10 and 11) | Announced, coming soon |
 | macOS | No | Yes, in the ChatGPT desktop app |
-| Price | Free and open source (AGPL-3.0) | ChatGPT Pro or Business Premium plan |
+| Price | Free and open source (AGPL-3.0) | ChatGPT Pro (from $100 a month, outside the EEA, UK and Switzerland) or Business Premium; not on Plus |
 | AI it runs on | Your Claude or Antigravity plan, a free key, or fully offline | ChatGPT |
 | Wake word and languages | "Hey Zehen" (or your own phrase); English, Hindi, Hinglish | In the ChatGPT app |
 | Extras | Webcam hand-gesture mouse, offline neural voice | — |

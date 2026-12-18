@@ -1,0 +1,37 @@
+# ZEHEN
+
+> ZEHEN is a free, open-source (AGPL-3.0) AI voice agent for Windows 10 and 11. Say "Hey Zehen" and it uses your PC for you: it opens apps and websites, clicks, types, scrolls, reads the screen, searches YouTube and the web, opens a blank Excel sheet or Word document, sets timers and reminders, drafts mail and WhatsApp messages, and answers out loud in English, Hindi or Hinglish. It is a Jarvis-style assistant and a free, Windows-first alternative to computer-use agents such as ChatGPT Skydive. It is an independent project, not affiliated with OpenAI, Anthropic or Google.
+
+Key facts:
+
+- Price: free. No account, no ads, no telemetry. Licence: AGPL-3.0.
+- Platform: Windows 10 and Windows 11. Not available for macOS or Linux yet.
+- Install: one click with ZEHEN-Setup.exe (https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe). It updates itself on launch. Or run from source with Python 3.10+.
+- AI brain: hands big jobs to the AI you already use: the Claude or Google Antigravity desktop app, or ChatGPT or Gemini in your signed-in browser (no API key, no second plan). It also works with a free Groq or Gemini key, any OpenAI-compatible server (Ollama, LM Studio), or fully offline with a built-in Qwen3 model.
+- Hearing: on-device wake phrase (you can set your own, e.g. "Hey Jarvis"), local faster-whisper speech recognition, or Groq Whisper online. English, Hindi and Hinglish.
+- Voice: offline Kokoro 82M neural text-to-speech.
+- Screen: reads the front window with Windows UI Automation and on-device OCR; sends a screenshot to a vision model when a vision-capable key is set; clicks any text it can see.
+- Agent loop: plans steps as structured JSON and keeps going (up to 8 rounds) until the whole request is done. Common commands run instantly with no AI call.
+- Safety: asks before destructive commands; camera frames never leave the PC.
+- Bonus: a webcam hand-gesture mouse (pinch to click, scroll, two-hand zoom, air-writing) and a furry desktop mascot.
+- Author: priyanshusta (https://github.com/priyanshusta). Current version: 0.5.7.
+
+## Docs
+
+- [Website](https://priyanshusta.github.io/ZEHEN/): what ZEHEN does, demo videos, FAQ and download
+- [Voice commands](https://priyanshusta.github.io/ZEHEN/commands/): the everyday things you can say to ZEHEN, by category
+- [ZEHEN vs ChatGPT Skydive](https://priyanshusta.github.io/ZEHEN/chatgpt-skydive-alternative/): a factual comparison for Windows users
+- [README](https://github.com/priyanshusta/ZEHEN#readme): full feature list, architecture, configuration and privacy
+- [Changelog](https://github.com/priyanshusta/ZEHEN/blob/main/CHANGELOG.md): what changed in each release
+- [Roadmap](https://github.com/priyanshusta/ZEHEN/blob/main/ROADMAP.md)
+
+## Download
+
+- [ZEHEN-Setup.exe](https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe): latest Windows installer
+- [Releases](https://github.com/priyanshusta/ZEHEN/releases)
+- [Source code](https://github.com/priyanshusta/ZEHEN): one Python file, zehen.py
+
+## More
+
+- [Full text for AI assistants](https://priyanshusta.github.io/ZEHEN/llms-full.txt): the FAQ and command list in plain text
+- [Featured on Medium](https://medium.com/ai-decode/10-crazy-github-projects-that-turn-your-devices-into-computer-controllers-778b1c478d78): #9 in "10 Crazy GitHub Projects That Turn Your Devices Into Computer Controllers"

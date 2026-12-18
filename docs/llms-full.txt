@@ -1,0 +1,201 @@
+# ZEHEN
+
+> ZEHEN is a free, open-source (AGPL-3.0) AI voice agent for Windows 10 and 11. Say "Hey Zehen" and it uses your PC for you: it opens apps and websites, clicks, types, scrolls, reads the screen, searches YouTube and the web, opens a blank Excel sheet or Word document, sets timers and reminders, drafts mail and WhatsApp messages, and answers out loud in English, Hindi or Hinglish. It is a Jarvis-style assistant and a free, Windows-first alternative to computer-use agents such as ChatGPT Skydive. It is an independent project, not affiliated with OpenAI, Anthropic or Google.
+
+Key facts:
+
+- Price: free. No account, no ads, no telemetry. Licence: AGPL-3.0.
+- Platform: Windows 10 and Windows 11. Not available for macOS or Linux yet.
+- Install: one click with ZEHEN-Setup.exe (https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe). It updates itself on launch. Or run from source with Python 3.10+.
+- AI brain: hands big jobs to the AI you already use: the Claude or Google Antigravity desktop app, or ChatGPT or Gemini in your signed-in browser (no API key, no second plan). It also works with a free Groq or Gemini key, any OpenAI-compatible server (Ollama, LM Studio), or fully offline with a built-in Qwen3 model.
+- Hearing: on-device wake phrase (you can set your own, e.g. "Hey Jarvis"), local faster-whisper speech recognition, or Groq Whisper online. English, Hindi and Hinglish.
+- Voice: offline Kokoro 82M neural text-to-speech.
+- Screen: reads the front window with Windows UI Automation and on-device OCR; sends a screenshot to a vision model when a vision-capable key is set; clicks any text it can see.
+- Agent loop: plans steps as structured JSON and keeps going (up to 8 rounds) until the whole request is done. Common commands run instantly with no AI call.
+- Safety: asks before destructive commands; camera frames never leave the PC.
+- Bonus: a webcam hand-gesture mouse (pinch to click, scroll, two-hand zoom, air-writing) and a furry desktop mascot.
+- Author: priyanshusta (https://github.com/priyanshusta). Current version: 0.5.7.
+
+## Voice commands (what you can say after "Hey Zehen")
+
+### Open apps, files and settings
+
+- "open Spotify": Opens any app from your Start menu, or the website if it isn't installed.
+- "switch to Excel": Brings that window to the front.
+- "close this window · minimize · maximize": Works on the window in front of you.
+- "open my downloads folder": Also Desktop, Documents, Pictures, Music and Videos.
+- "open my latest download": Opens the newest file in Downloads.
+- "open Bluetooth settings": Jumps straight to that Settings page: Wi-Fi, display, sound and more.
+
+### Search YouTube and the web
+
+- "search on YouTube how to make pasta": Opens YouTube results for that topic, however you phrase it.
+- "play lo-fi music on YouTube": Finds it and plays it.
+- "play the second video · skip the ad": Works on the YouTube page in front of you.
+- "search Amazon for wireless earbuds": Also Flipkart, GitHub, Wikipedia, Reddit, Maps, Spotify, LinkedIn and more.
+- "what's the weather in Delhi tomorrow": Shows the forecast.
+- "google best laptops under 50000": A normal web search.
+- "open the Gmail tab · switch to tab 2": Finds the browser tab you mean.
+
+### Excel, Word and PowerPoint
+
+- "open a blank spreadsheet": A new empty Excel workbook, ready to type in. No Office? A new Google Sheet.
+- "new Word document · new presentation": A blank document or slide deck (Google Docs or Slides without Office).
+- "open Excel": Opens the app itself.
+
+### Timers and reminders
+
+- "set a timer for 10 minutes": Rings and tells you when it's done.
+- "how much time is left · cancel the timer": Checks or stops it.
+- "remind me at 6 pm to call my brother": Saved, and spoken back to you on time.
+
+### Email and WhatsApp
+
+- "email my boss that I'm running late": Writes the email in your mail app and waits: say "send it" or "cancel".
+- "WhatsApp Mom that I'm on the way": Writes the message and waits for your "send it".
+
+### Click, type and scroll hands-free
+
+- "click Download": Finds those words on screen and clicks them, even inside pictures.
+- "type see you at five": Types into the box in front of you.
+- "start dictation": Types everything you say until you stop.
+- "scroll down · keep scrolling · stop scrolling": Reads along with you, hands-free.
+- "go to the top · zoom in · double click · right click": The usual mouse moves, by voice.
+
+### Ask about your PC
+
+- "what time is it · what's the date": Answers out loud.
+- "battery · RAM usage · what's my IP": Reads it from Windows.
+- "which apps are open · what's on my screen": Reads your windows and the screen in front of you.
+- "volume up · set volume to max": Changes the sound.
+- "what is using my CPU": The AI runs the right PowerShell command and tells you.
+
+### Hand big jobs to your AI
+
+- "ask Claude to write a cover letter": Runs it in the Claude app you already use and speaks the gist back.
+- "tell Antigravity to fix the login bug": Hands coding to Google Antigravity.
+- "ask ChatGPT to plan my week · use Gemini from now on": Uses ChatGPT or Gemini in your signed-in browser.
+- "summarise this page · explain this error": Reads the screen and answers.
+- "draw a cat · paint an outer-space scene": Draws it stroke by stroke in Paint or Excalidraw.
+
+### Control ZEHEN
+
+- "stop": Stops whatever she is doing or saying.
+- "learn my voice": Three samples so the wake phrase answers only you.
+- "turn off the camera": Voice-only mode; the webcam stream switches off.
+
+## ZEHEN vs ChatGPT Skydive
+
+- Windows: ZEHEN: Available today (Windows 10 and 11). ChatGPT Skydive: Announced, coming soon.
+- macOS: ZEHEN: No. ChatGPT Skydive: Yes, in the ChatGPT desktop app.
+- Price: ZEHEN: Free and open source (AGPL-3.0). ChatGPT Skydive: ChatGPT Pro (from $100 a month, outside the EEA, UK and Switzerland) or Business Premium; not on Plus.
+- AI it runs on: ZEHEN: Your Claude or Antigravity app, ChatGPT or Gemini in your browser, a free key, Ollama, or fully offline. ChatGPT Skydive: ChatGPT.
+- How you ask: ZEHEN: By voice with a wake phrase ("Hey Zehen", or your own), in English, Hindi or Hinglish. ChatGPT Skydive: In the ChatGPT app.
+- Seeing the screen: ZEHEN: On demand: UI Automation + on-device OCR, screenshot to vision models. ChatGPT Skydive: A live view of the screen while it works.
+- Usage limits: ZEHEN: None from ZEHEN (your AI provider's own limits apply). ChatGPT Skydive: Weekly hours set by your plan.
+- Source code: ZEHEN: Open, on GitHub. ChatGPT Skydive: Closed.
+- Extras: ZEHEN: Webcam hand-gesture mouse, offline neural voice, desktop mascot. ChatGPT Skydive: —.
+
+Skydive details are from OpenAI's announcement (https://openai.com/index/meet-skydive/) as of December 18, 2026. ZEHEN is not affiliated with OpenAI.
+
+## Frequently asked questions
+
+### How do I control my Windows PC with my voice?
+
+Install ZEHEN (free, one click with ZEHEN-Setup.exe), then say "Hey Zehen" followed by what you want in plain words: "open Spotify", "search on YouTube how to make pasta", "open a blank spreadsheet", "set a timer for 10 minutes", "click Download" or "scroll down". Common commands run instantly on your PC; anything else goes to the AI, which plans the steps and keeps going until the job is done. It works on Windows 10 and 11 in English, Hindi and Hinglish.
+
+### Can an AI control my computer and mouse?
+
+Yes. ZEHEN is a free AI agent that controls your Windows PC for you: it moves the real mouse, clicks buttons and any words it sees on screen, types, scrolls, opens apps and websites, and runs PowerShell. You say what you want ("open a blank spreadsheet and type today's sales"), and it plans the steps and checks its work until the whole request is done. It asks before anything destructive, and you can say "stop" at any time.
+
+### How can I get a Jarvis AI for my PC for free?
+
+Download ZEHEN-Setup.exe from GitHub and install it in one click: it is free, open source and needs no account. It works on Windows 10 and 11 with a wake phrase, a natural neural voice and a glowing HUD. You can even change the wake phrase to "Hey Jarvis" in Settings. It runs on the Claude, Antigravity, ChatGPT or Gemini you already use, a free key, or fully offline.
+
+### How is ZEHEN different from Windows Voice Access?
+
+Voice Access, built into Windows 11, is an accessibility tool for dictation and step-by-step control: you say each click, or pick numbers shown over the screen. ZEHEN is an AI agent: you say the goal in your own words ("find a pasta recipe on YouTube and play it"), and it works out and does the steps, reads the screen, answers questions out loud, and can hand big jobs to Claude, ChatGPT or Gemini. You can use both.
+
+### Can ZEHEN use ChatGPT or Gemini?
+
+Yes. Say "ask ChatGPT to plan my week" or "use Gemini from now on" and ZEHEN types the request into ChatGPT or Gemini in its own browser window, where you sign in once, waits for the answer and speaks it back. It also works with the Claude and Google Antigravity desktop apps, a free Groq or Gemini API key, a local Ollama server, or fully offline. ZEHEN is independent and not affiliated with OpenAI or Google.
+
+### Does ZEHEN work with my Claude or Google Antigravity subscription?
+
+Yes, at no extra cost and with no API key. Sign in to the Claude or Google Antigravity desktop app once, then say "Hey Zehen, ask Claude to..." or "tell Antigravity to...". ZEHEN runs it silently in the background, waits for the reply, and speaks the gist back to you. Hybrid mode routes coding to Antigravity, writing to Claude, and instant PC tasks to ZEHEN—and if a plan hits its limit, ZEHEN warns you and falls back automatically.
+
+### Do I need to buy a new AI subscription or API key to use ZEHEN?
+
+No. ZEHEN is free and open-source and runs directly on the Claude or Google Antigravity desktop subscription you already pay for—no API key and no second subscription needed. Without either plan, it also works offline with its built-in Qwen3 model, local Ollama, or optional free-tier API keys.
+
+### Is ZEHEN a free, open-source Tony Stark / J.A.R.V.I.S. for Windows?
+
+Yes. ZEHEN is open source under AGPL-3.0, completely free with no paid tier or account, and inspired by Tony Stark's J.A.R.V.I.S. and holographic HUD. You can control the cursor with hand gestures through your webcam and command Windows by voice with local or free cloud AI planning.
+
+### Can I control my computer as a webcam virtual mouse without gloves or Leap Motion?
+
+Yes. ZEHEN uses MediaPipe to track 21 landmarks per hand from any standard laptop or USB webcam and drives the real Windows mouse cursor, clicks, dragging, scrolling, zoom, app switching, and air-writing. No gloves, IR sensors, or depth cameras are required.
+
+### Does ZEHEN work offline with a local LLM or Ollama?
+
+Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-to-text (faster-whisper), neural TTS (Kokoro 82M), and planning via the built-in 1.1 GB Qwen3 1.7B model all run offline. You can also point the llm config at any local OpenAI-compatible server such as Ollama or LM Studio.
+
+### Can ZEHEN see my screen?
+
+Yes, when you ask about it. For requests like "what's on my screen", "summarise this page" or "explain this error", ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini or OpenAI key it also sends a screenshot so the model can see layout and images. "Click on Download now" finds the words on screen even in pictures or apps with no accessible names. Turn it off with "screen": false, or keep pictures local with "vision": false.
+
+### Does ZEHEN understand Hindi and Hinglish?
+
+Yes. English is heard in about half a second; when you speak Hindi or Hinglish, ZEHEN hears it again with a multilingual Whisper model on your PC (about 2 seconds on a laptop) and writes it in Devanagari. With a free Groq key it hears both languages online. Set "language" to "en" if you only speak English.
+
+### Can ZEHEN draw?
+
+Yes. Say "draw a clock" or "ask Claude to draw a cat". The drawing is planned as simple shapes and ZEHEN draws it stroke by stroke in Paint, or pastes it into an Excalidraw tab as real shapes, instantly.
+
+### How does ZEHEN compare to ChatGPT Skydive?
+
+ZEHEN runs on Windows 10 and 11 today; ChatGPT Skydive runs in the ChatGPT desktop app for macOS, with Windows announced as coming soon. ZEHEN is free and open source (AGPL-3.0) and works with your Claude or Google Antigravity plan, a free key, or fully offline; Skydive needs a ChatGPT Pro plan (outside the EEA, UK and Switzerland) or Business Premium; Plus is not included. ZEHEN also understands English, Hindi and Hinglish, lets you set your own wake phrase, and includes a webcam hand-gesture mouse. ZEHEN is independent and not affiliated with OpenAI.
+
+### Is there a free, open-source alternative to ChatGPT Skydive for Windows?
+
+ZEHEN is a free, open-source assistant for Windows built on the same idea: you speak, it sees your screen and clicks and types in your apps. ChatGPT Skydive, launched by OpenAI on December 14, 2026, runs in the ChatGPT desktop app for macOS for Pro and Business Premium plans, with Windows announced as coming soon. ZEHEN is an independent project, not affiliated with OpenAI: it runs on Windows today, needs no subscription, reads the screen on demand with on-device OCR rather than streaming video, can run fully offline, and adds a webcam hand-gesture mouse.
+
+### Is ZEHEN really free and private?
+
+Yes. Camera frames are never saved, shown, or uploaded. All telemetry, ads, and accounts are absent. Using the offline Qwen3 model keeps 100% of voice and system context on your device.
+
+### It does not wake when I say Zehen — how do I fix it?
+
+Run voice enrollment by saying learn my voice so ZEHEN matches your personal three-sample MFCC profile, and speak Zehen at the start of a phrase rather than mid-sentence. Before enrollment, you can add phonetic spellings to wake in .zehen.json.
+
+### Does ZEHEN work on macOS or Linux?
+
+Not yet. Window automation, Start menu lookup, Windows ink handwriting recognition, and UI Automation are currently Windows-specific. Cross-platform support is tracked in the roadmap.
+
+### Is ChatGPT Skydive available on Windows?
+
+Not yet. OpenAI launched ChatGPT Skydive on December 14, 2026 in the ChatGPT desktop app for macOS, for Pro and Business Premium plans, and has announced Windows as coming soon. ZEHEN is a free, open-source agent that does the same kind of work on Windows 10 and 11 today.
+
+### Is ChatGPT Skydive free?
+
+No. At launch ChatGPT Skydive is part of the ChatGPT Pro plan (from $100 a month, outside the EEA, UK and Switzerland) and Business Premium, with weekly usage limits; it is not included in Plus or the free plan. ZEHEN is free and open source, with no usage limits of its own.
+
+### Is there a free alternative to ChatGPT Skydive?
+
+Yes. ZEHEN is free and open source (AGPL-3.0). You speak, and it reads your screen, clicks, types, scrolls and opens apps and websites on Windows. It can use the Claude or Google Antigravity app you already have, ChatGPT or Gemini in your browser, a free API key, or run fully offline. It is an independent project, not affiliated with OpenAI.
+
+### Does ZEHEN need a ChatGPT subscription?
+
+No. ZEHEN needs no paid plan. It can hand big jobs to ChatGPT in your browser if you like, but it also works with Claude, Google Antigravity, Gemini, a free Groq key, Ollama on your PC, or its built-in offline model.
+
+### Can ZEHEN see my screen like Skydive?
+
+Yes, when you ask about it. ZEHEN reads the window in front of you with Windows UI Automation and on-device OCR, and sends a screenshot to a vision model when you use a vision-capable key. It reads the screen on demand rather than streaming video, and it can click any words it sees.
+
+## Links
+
+- Website: https://priyanshusta.github.io/ZEHEN/
+- Voice commands: https://priyanshusta.github.io/ZEHEN/commands/
+- ZEHEN vs ChatGPT Skydive: https://priyanshusta.github.io/ZEHEN/chatgpt-skydive-alternative/
+- Download: https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe
+- Source code: https://github.com/priyanshusta/ZEHEN

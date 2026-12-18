@@ -4,6 +4,23 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.5.8] - 2026-12-18
+
+### Added
+- The installer plays a short silent film while it works: the furry buddy wakes up under a heap of ball-pit balls when
+  a star lands on it, then learns to hop, play ball, dance, play catch with a twin and build, paced by the install.
+  If ZEHEN is installed before the story ends, the film pauses under "Watch the rest" (click to play on); when it
+  ends, ZEHEN opens.
+- Silent install and uninstall for winget, Scoop and scripts: `ZEHEN-Setup.exe --silent` (also `/silent`, `/S`,
+  `/quiet`) installs with no window, and the uninstall entry has a quiet uninstall command.
+
+### Changed
+- ZEHEN's icon, on the app, its windows and the installer, is the furry buddy now, painted by her own renderer.
+
+### Fixed
+- "My mom said call her when you get free, and remind me at 6 pm": the reminder keeps what you said before "remind
+  me", instead of asking what to remind you about.
+
 ## [0.5.7] - 2026-12-18
 
 ### Fixed

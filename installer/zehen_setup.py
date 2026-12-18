@@ -3,16 +3,17 @@
 It finds Python 3.10-3.13 (or installs Python 3.13 just for you), downloads the latest ZEHEN release, installs
 its libraries, adds Start menu and desktop shortcuts with ZEHEN's icon, registers an uninstaller in Windows
 Settings > Apps, and opens ZEHEN. Each step checks first and skips what is already right, so running it again
-is quick. ZEHEN updates itself after that.
+is quick. ZEHEN updates itself after that. While it works, a short silent film plays: the buddy's first day.
 
 Build: python -m PyInstaller --onefile --windowed --name ZEHEN-Setup --icon zehen.ico
-       --add-data "installer/buddy.png;." --add-data "installer/mascot.png;." --add-data "installer/mascot_click.png;."
-       --add-data "installer/mascot_blink.png;." --add-data "zehen.ico;." installer/zehen_setup.py
+       --add-data "installer/buddy.png;." --add-data "installer/film.mp4;." --add-data "installer/film.png;."
+       --add-data "zehen.ico;." installer/zehen_setup.py
 """
+import ctypes
 import hashlib
 import json
-import math
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -22,6 +23,7 @@ import threading
 import time
 import tkinter as tk
 import urllib.request
+import uuid
 import winreg
 from pathlib import Path
 
@@ -286,7 +288,7 @@ def install(note, progress, want_desktop=True, step=lambda i, state, text: None)
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as k:
         for name, value in (("DisplayName", "ZEHEN"), ("DisplayVersion", tag.lstrip("v")), ("Publisher", "ZEHEN (open source)"),
                             ("DisplayIcon", str(icon)), ("InstallLocation", str(HOME)), ("URLInfoAbout", f"https://github.com/{REPO}"),
-                            ("UninstallString", f'"{me}" --uninstall')):
+                            ("UninstallString", f'"{me}" --uninstall'), ("QuietUninstallString", f'"{me}" --uninstall --silent')):
             winreg.SetValueEx(k, name, 0, winreg.REG_SZ, value)
         winreg.SetValueEx(k, "NoModify", 0, winreg.REG_DWORD, 1)
         winreg.SetValueEx(k, "NoRepair", 0, winreg.REG_DWORD, 1)
@@ -311,23 +313,194 @@ def uninstall(remove_data):
     subprocess.Popen(f'cmd /c timeout /t 2 /nobreak >nul & rmdir /s /q "{HOME}"', creationflags=NO_WINDOW)
 
 
-# what plays in the window while it installs: ZEHEN's buddy doing real things ZEHEN does, said the way you'd say them
-SHOWCASE = (
-    ("sheet", "Invoices.xlsx", "Hey Zehen, add these invoices to the tracker", "Fills the sheet in Excel, row by row"),
-    ("music", "YouTube", "Hey Zehen, play lo-fi beats on YouTube", "Finds it, skips the ad, plays it"),
-    ("read", "Article", "Hey Zehen, summarise this page", "Reads your screen, answers out loud"),
-    ("draw", "Paint", "Hey Zehen, ask Claude to draw a rocket", "Claude plans it, ZEHEN draws it"),
-    ("weather", "Weather", "Zehen, kal ka weather batao", "English, Hindi and Hinglish"),
-    ("scroll", "Browser", "Scroll down. Zoom in. Go back.", "Instant and offline, no AI needed"),
-    ("pinch", "Camera", "Pinch your fingers in the air", "Webcam mouse; video stays on this PC"),
-)
-W, H = 470, 200
-LOOP = 165  # frames per example (5.5 s at 30 fps)
+# ---- the film that plays while it installs: the buddy's first day, without words (installer/film.mp4) ----
+W, H, FPS = 480, 240, 30
+# (scene, seconds, the moment of the install its story beat waits for). A scene without a moment is a loop that plays
+# again until the next beat's moment has come. Scenes are whole 4 s bars, each a keyframe in the file, and all start
+# and end in the same resting pose, so any scene can follow any other without a jump.
+SCENES = (("waiting", 4, None), ("spark", 12, "start"), ("wonder", 8, None), ("hops", 16, 0.12), ("bounce", 8, None),
+          ("ball", 16, 0.25), ("keepy", 8, None), ("music", 16, 0.45), ("dance", 8, None), ("two", 16, 0.65),
+          ("catch", 8, None), ("build", 16, 0.85), ("ontop", 8, None), ("hello", 16, "done"))
+STARTS = [sum(sc[1] for sc in SCENES[:i]) for i in range(len(SCENES))]
+PPM = b"P6\n%d %d\n255\n" % (W, H)
+FADE = bytes(round(v * 0.45 + 250 * 0.55) for v in range(256))  # a paused frame, washed out under its play button
+P = ctypes.c_void_p
 
 
-def ease(x):
-    x = max(0.0, min(1.0, x))
-    return 4 * x * x * x if x < 0.5 else 1 - (-2 * x + 2) ** 3 / 2
+class GUID(ctypes.Structure):
+    _fields_ = [("b", ctypes.c_ubyte * 16)]
+
+
+def guid(text):
+    return GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
+
+
+class TIME(ctypes.Structure):  # a PROPVARIANT holding a time (VT_I8, in 100 ns units)
+    _fields_ = [("vt", ctypes.c_uint16), ("pad", ctypes.c_uint16 * 3), ("v", ctypes.c_int64), ("rest", ctypes.c_int64)]
+
+
+def com(obj, idx, argtypes, *args, res=ctypes.HRESULT):
+    """Method idx of a COM object; a failure raises OSError."""
+    return ctypes.WINFUNCTYPE(res, P, *argtypes)(ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(P)))[0][idx])(obj, *args)
+
+
+def release(obj):
+    if obj:
+        com(obj, 2, (), res=ctypes.c_ulong)
+
+
+class Reader:
+    """film.mp4's frames through Windows' own Media Foundation, so there is no codec to bundle: seek(n), then read()
+    gives frames n, n + 1, … as BGRA bytes."""
+    STREAM = 0xFFFFFFFC  # the first video stream
+
+    def __init__(self, path):
+        ctypes.WinDLL("ole32").CoInitializeEx(None, 0)
+        plat, rw = ctypes.WinDLL("mfplat"), ctypes.WinDLL("mfreadwrite")
+        for f in (plat.MFStartup, plat.MFCreateAttributes, plat.MFCreateMediaType, rw.MFCreateSourceReaderFromURL):
+            f.restype = ctypes.HRESULT
+        plat.MFStartup(0x00020070, 1)
+        attr, self.r, mt, cur = P(), P(), P(), P()
+        plat.MFCreateAttributes(ctypes.byref(attr), 1)
+        com(attr, 21, (ctypes.POINTER(GUID), ctypes.c_uint32), guid("fb394f3d-ccf1-42ee-bbb3-f9b845d5681d"), 1)  # to RGB
+        rw.MFCreateSourceReaderFromURL(ctypes.c_wchar_p(path), attr, ctypes.byref(self.r))
+        release(attr)
+        plat.MFCreateMediaType(ctypes.byref(mt))
+        for key, value in (("48eba18e-f8c9-4687-bf11-0a74c9f96a8f", "73646976-0000-0010-8000-00aa00389b71"),  # video
+                           ("f7e34c9a-42e8-4714-b74b-cb29d72c35e5", "00000016-0000-0010-8000-00aa00389b71")):  # RGB32
+            com(mt, 24, (ctypes.POINTER(GUID), ctypes.POINTER(GUID)), guid(key), guid(value))
+        com(self.r, 7, (ctypes.c_uint32, P, P), self.STREAM, None, mt)
+        release(mt)
+        size, stride = ctypes.c_uint64(), ctypes.c_uint32()
+        com(self.r, 6, (ctypes.c_uint32, ctypes.POINTER(P)), self.STREAM, ctypes.byref(cur))
+        com(cur, 8, (ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_uint64)),
+            guid("1652c33d-d6b2-4012-b834-72030849a37d"), ctypes.byref(size))  # its width and height
+        try:
+            com(cur, 7, (ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_uint32)),
+                guid("644b4e48-1e02-4516-b0eb-c01ca9d49ac6"), ctypes.byref(stride))  # which way up its rows go
+        except OSError:  # not said: top-down
+            pass
+        release(cur)
+        if size.value != W << 32 | H:
+            raise OSError("the film isn't the size this window shows")
+        self.flip = ctypes.c_int32(stride.value).value < 0  # bottom-up rows
+        self.t0 = 0
+        self.read()
+        self.t0 = self.ts  # the first frame's time: 0, unless the encoder put it later
+
+    def read(self):
+        """(frame number, BGRA bytes) of the next frame, or None at the end."""
+        flags, ts, smp = ctypes.c_uint32(), ctypes.c_int64(), P()
+        while not smp:
+            com(self.r, 9, (ctypes.c_uint32, ctypes.c_uint32, P, P, P, P), self.STREAM, 0, None, ctypes.byref(flags),
+                ctypes.byref(ts), ctypes.byref(smp))
+            if flags.value & 2:  # the end of the file
+                release(smp)
+                return None
+        buf, ptr, n = P(), ctypes.POINTER(ctypes.c_ubyte)(), ctypes.c_uint32()
+        com(smp, 41, (ctypes.POINTER(P),), ctypes.byref(buf))  # one buffer
+        com(buf, 3, (P, P, P), ctypes.byref(ptr), None, ctypes.byref(n))  # lock it
+        data = ctypes.string_at(ptr, n.value)
+        com(buf, 4, ())
+        release(buf)
+        release(smp)
+        if self.flip:
+            data = b"".join(data[y * W * 4:(y + 1) * W * 4] for y in range(H - 1, -1, -1))
+        self.ts = ts.value
+        return round((ts.value - self.t0) * FPS / 1e7), data
+
+    def seek(self, n):
+        """To frame n, a keyframe: every scene starts on one."""
+        com(self.r, 8, (ctypes.POINTER(GUID), ctypes.POINTER(TIME)), GUID(),
+            TIME(vt=20, v=self.t0 + round((n + 0.5) * 1e7 / FPS)))
+
+
+def rgb(bgra):
+    out = bytearray(W * H * 3)
+    out[0::3], out[1::3], out[2::3] = bgra[2::4], bgra[1::4], bgra[0::4]
+    return bytes(out)
+
+
+class Film:
+    """The film on the stage: a worker thread decodes it scene by scene, as app.next_scene() picks them, and the
+    window's own thread puts up 30 frames a second."""
+
+    def __init__(self, app, canvas):
+        self.app, self.c = app, canvas
+        self.img = tk.PhotoImage(width=W, height=H)
+        canvas.create_image(0, 0, image=self.img, anchor="nw")
+        self.q, self.go = queue.Queue(maxsize=8), threading.Event()
+        self.frame, self.due, self.held = b"", 0.0, False
+        canvas.bind("<Button-1>", self.play_on)
+        ctypes.WinDLL("winmm").timeBeginPeriod(1)  # tk's timers to the millisecond: an even 30 a second
+        threading.Thread(target=self.decode, daemon=True).start()
+        self.show()
+
+    def decode(self):  # the worker thread
+        try:
+            r, i = Reader(str(bundled("film.mp4"))), 0
+            while i is not None:
+                first, end = STARTS[i] * FPS, (STARTS[i] + SCENES[i][1]) * FPS
+                r.seek(first)
+                while (f := r.read()) and f[0] < end:
+                    if f[0] >= first:
+                        self.q.put(rgb(f[1]))
+                i = self.app.next_scene(i)
+                if i is not None and self.app.wait_before(i):
+                    self.q.put(i)
+                    self.go.wait()
+            self.q.put("end")
+        except Exception:  # no Media Foundation (Windows N without its Media Feature Pack): a still instead
+            self.q.put("still")
+
+    def show(self):
+        """The next frame, when it is due."""
+        if self.held:
+            return  # play_on() goes on
+        try:
+            item = self.q.get_nowait()
+        except queue.Empty:  # the worker is between scenes: a moment
+            self.c.after(4, self.show)
+            return
+        if isinstance(item, bytes):
+            self.frame = item
+            self.img.put(PPM + item)
+            now = time.perf_counter()
+            self.due = self.due + 1 / FPS if self.due + 1 / FPS > now - 2 / FPS else now + 1 / FPS  # held up: start over
+            self.c.after(max(1, int((self.due - now) * 1000)), self.show)
+        elif isinstance(item, int):
+            self.hold(item)
+        elif item == "end":
+            self.app.film_over()
+        else:
+            try:
+                self.still = tk.PhotoImage(file=str(bundled("film.png")))
+                self.c.create_image(0, 0, image=self.still, anchor="nw")
+            except tk.TclError:
+                pass
+
+    def hold(self, i):
+        """ZEHEN is installed before the story is told: the film waits, washed out, under a play button."""
+        self.held = True
+        self.img.put(PPM + self.frame.translate(FADE))
+        secs = sum(sc[1] for sc in SCENES[i:] if sc[2])
+        c, y, what = self.c, H / 2, "the story" if i == 1 else "the rest"
+        label = c.create_text(W / 2 + 12, y, text=f"Watch {what}  ·  {secs // 60}:{secs % 60:02d}", fill="#ffffff",
+                              font=("Segoe UI", 11, "bold"), tags="play")
+        x0, _, x1, _ = c.bbox(label)
+        round_rect(c, x0 - 38, y - 21, x1 + 20, y + 21, 21, fill=VIOLET, outline="", tags="play")
+        c.create_polygon(x0 - 22, y - 8, x0 - 22, y + 8, x0 - 8, y, fill="#ffffff", tags="play")
+        c.tag_raise(label)
+        c.config(cursor="hand2")
+
+    def play_on(self, _=None):
+        if self.held:
+            self.held = False
+            self.c.delete("play")
+            self.c.config(cursor="")
+            self.app.watching = True
+            self.go.set()
+            self.show()
 
 
 def round_rect(c, x0, y0, x1, y1, r, **kw):
@@ -374,17 +547,9 @@ class App:
         title.pack(anchor="w")
         tk.Label(words, text="Your voice and hand-gesture assistant for Windows. Free and open source.",
                  bg=BG, fg=SUB, font=("Segoe UI", 10)).pack(anchor="w")
-        self.sprites = {}
-        for name in ("mascot", "mascot_click", "mascot_blink"):  # the real buddy art, smooth at this size
-            try:
-                self.sprites[name] = tk.PhotoImage(file=str(bundled(name + ".png")))
-            except tk.TclError:
-                self.sprites = {}
-                break
-        self.stage = None
         if not uninstalling:
             self.stage = tk.Canvas(r, width=W, height=H, bg=BG, highlightthickness=0)
-            self.stage.pack(fill="x", pady=(18, 4))
+            self.stage.pack(pady=(18, 4))
         line = tk.Frame(r, bg=BG)
         line.pack(fill="x", pady=(14, 8))
         self.spin = tk.Canvas(line, width=16, height=16, bg=BG, highlightthickness=0)
@@ -426,6 +591,10 @@ class App:
         self.target = self.shown = 0.0
         self.busy, self.started, self.t, self.step_text = False, 0.0, 0, ""
         self.told, self.result, self.result_at = None, None, 0.0  # set by the install thread, shown by tick()
+        self.installed = self.watching = False  # for the film: done yet, and playing on after that
+        self.open_app = None
+        if not uninstalling:
+            self.film = Film(self, self.stage)
         r.update_idletasks()
         r.geometry(f"+{(r.winfo_screenwidth() - r.winfo_width()) // 2}+{(r.winfo_screenheight() - r.winfo_height()) // 3}")
         self.draw_bar(0.0)
@@ -449,8 +618,6 @@ class App:
             self.sub.config(text=f"{self.step_text}  ·  {secs // 60}:{secs % 60:02d}")
             if self.result and time.monotonic() - self.result_at > 0.5:  # let the bar reach the end first
                 self.finish(*self.result)
-        if self.stage:
-            self.draw_stage()
         self.root.after(33, self.tick)
 
     def draw_bar(self, v):
@@ -464,229 +631,26 @@ class App:
                 c.create_rectangle(x, 0, min(x + 6, end), 8, fill=accent(x / w), outline="")
             c.create_oval(end - 8, 0, end, 8, fill=accent(end / w), outline="")
 
-    def draw_stage(self):
-        c, t, w = self.stage, self.t, max(W, self.stage.winfo_width())
-        c.delete("all")
-        kind, app, say, does = SHOWCASE[(t // LOOP) % len(SHOWCASE)]
-        k = t % LOOP  # listen, type it out, fly over, click, the app does it, result, rest
-        round_rect(c, 2, 2, w - 2, H - 2, 18, fill=CARD, outline=LINE)
-        for g in range(3):  # a soft colour wash drifting along the card's foot
-            gx = w * (0.2 + 0.3 * g) + math.sin(t * 0.02 + g * 2) * 60
-            c.create_oval(gx - 130, H - 30, gx + 130, H + 70, fill=mix(CARD, accent(g / 2), 0.07), outline="")
-        round_rect(c, 2, 2, w - 2, H - 2, 18, fill="", outline=LINE)
+    # ---- the film's story keeps pace with the install (asked from the film's worker thread) ----
+    def next_scene(self, i):
+        """After scene i: the next story beat once the install has reached its moment, else scene i's loop again.
+        None after the last."""
+        if i == len(SCENES) - 1:
+            return None
+        beat = i + 1 if SCENES[i + 1][2] else i + 2
+        gate = SCENES[beat][2]
+        if self.installed or (gate == "start" and self.busy) or (isinstance(gate, float) and self.shown >= gate):
+            return beat
+        return i if not SCENES[i][2] else i + 1
 
-        # the little app on the left
-        x0, y0, x1, y1 = 18, 16, 300, H - 16
-        round_rect(c, x0 + 3, y0 + 4, x1 + 3, y1 + 4, 12, fill=mix(CARD, TEXT, 0.05), outline="")  # its shadow
-        round_rect(c, x0, y0, x1, y1, 12, fill="#fcfcfd", outline=LINE)
-        c.create_line(x0 + 1, y0 + 24, x1 - 1, y0 + 24, fill=LINE)
-        for n, col in enumerate(("#ff5f57", "#febc2e", "#28c840")):
-            c.create_oval(x0 + 12 + n * 13, y0 + 8, x0 + 21 + n * 13, y0 + 17, fill=col, outline="")
-        c.create_text((x0 + x1) / 2, y0 + 12, text=app, fill=SUB, font=("Segoe UI", 8, "bold"))
-        work = ease((k - 78) / 60)  # 0 until the click, then the job runs
-        tx, ty = getattr(self, "scene_" + kind)(c, x0 + 12, y0 + 34, x1 - 12, y1 - 10, work, t)
+    def wait_before(self, i):
+        """Installed, with more of the story left than its finale: the film waits for a click (Open ZEHEN is ready)."""
+        return self.installed and not self.watching and SCENES[i][2] and i < len(SCENES) - 1
 
-        # the buddy, like the site's cursor: its pointed tip (bx, by) is exactly where it clicks.
-        # It listens beside the window, flies to the spot, clicks, then floats back.
-        rx, ry = x1 - 4, y1 - 40
-        go = ease((k - 40) / 30) - ease((k - 100) / 30)
-        bx, by = rx + (tx - rx) * go, ry + (ty - ry) * go - math.sin(go * math.pi) * 18
-        squish = 1 - 0.18 * max(0.0, 1 - abs(k - 74) / 5)
-        if 72 <= k < 92:  # the click: a ring opening out from the tip
-            r = (k - 72) * 2.2
-            c.create_oval(tx - r, ty - r, tx + r, ty + r, outline=mix(CARD, VIOLET, 1 - (k - 72) / 20), width=2)
-        by += math.sin(t * 0.16) * 2 * (1 - go)  # a gentle float while it waits
-        cx, cy = bx + 21, by + 21  # the middle of its round body
-        if k < 40:  # hearing you: little sound arcs beside it
-            for a in range(3):
-                rr = 14 + a * 6 + (t % 12) * 0.6
-                c.create_arc(cx - rr, cy - rr, cx + rr, cy + rr, start=-35, extent=70, style="arc",
-                             outline=mix(CARD, CYAN, 0.9 - a * 0.28), width=2)
-        c.create_oval(cx - 15, cy + 19, cx + 17, cy + 25, fill=mix(CARD, TEXT, 0.07), outline="")  # its shadow
-        if self.sprites:
-            if squish < 0.95:
-                c.create_image(bx - 6, by - 4, image=self.sprites["mascot_click"], anchor="nw")
-            else:
-                c.create_image(bx - 5, by - 5, anchor="nw", image=self.sprites["mascot_blink" if (t % 96) < 4 else "mascot"])
-        else:
-            look = (tx - bx, ty - by) if 30 <= k < 80 else (-1, -0.4)
-            self.buddy(c, bx + 15, by + 15, 0.55, squish, look, blink=(t % 96) < 4)
-
-        # what you said, and what she did
-        right = 322
-        heard = k < 78
-        round_rect(c, right, 18, right + 150, 50, 15, fill=mix(CARD, CYAN if heard else VIOLET, 0.08),
-                   outline=mix(CARD, CYAN if heard else VIOLET, 0.45))
-        for b in range(6):
-            amp = (0.35 + 0.65 * abs(math.sin(t * 0.21 + b * 1.3))) if heard else 0.22
-            h = 4 + 16 * amp
-            c.create_line(right + 16 + b * 7, 34 - h / 2, right + 16 + b * 7, 34 + h / 2, width=3, capstyle="round",
-                          fill=accent(b / 5 * 0.75) if heard else mix(CARD, VIOLET, 0.45))
-        c.create_text(right + 66, 34, text="HEARING" if heard else "WORKING" if k < 120 else "DONE", anchor="w",
-                      fill="#0e7490" if heard else VIOLET, font=("Consolas", 10, "bold"))
-        n = min(len(say), max(0, (k - 4) * len(say) // 34))
-        caret = "|" if k < 40 and (t // 8) % 2 == 0 else ""
-        said = c.create_text(right, 64, text=f"“{say[:n]}{caret}”", anchor="nw", fill=TEXT, font=("Segoe UI", 12),
-                             width=w - right - 20)
-        if k >= 118:
-            fade = min(1.0, (k - 118) / 10) * (1.0 if k < LOOP - 10 else max(0.0, (LOOP - k) / 10))
-            c.create_text(right, c.bbox(said)[3] + 10, text=f"✓  {does}", anchor="nw", fill=mix(CARD, GREEN, fade),
-                          font=("Segoe UI", 10, "bold"), width=w - right - 20)
-
-    def buddy(self, c, x, y, s, squish, look, blink):
-        """ZEHEN's glass drop (the site's cursor), drawn at (x, y): centre of its round body, s = size."""
-        def P(px, py):  # the drop's own 0-100 box, squashed when it clicks
-            return x + (px - 40) * s, y + (py - 40) * s * squish
-        tip = [*P(13, 13), *P(60.3, 21.8), *P(21.8, 60.3)]
-        c.create_oval(*P(7, 47), *P(73, 79), fill=mix(CARD, TEXT, 0.06), outline="")  # its soft shadow below
-        c.create_polygon(tip, fill="#2fd6ee", outline="#0ea5c6", width=1)
-        c.create_oval(*P(7, 7), *P(73, 73), fill="#2fd6ee", outline="#0ea5c6", width=1)
-        c.create_polygon([*P(15, 15), *P(58, 24), *P(24, 58)], fill="#2fd6ee", outline="")
-        c.create_oval(*P(18, 14), *P(52, 40), fill="#7ef0ff", outline="")  # glassy light
-        c.create_oval(*P(32, 33), *P(45, 41), fill="#effeff", outline="")
-        d = math.hypot(*look) or 1
-        lx, ly = look[0] / d * 1.6, look[1] / d * 1.6
-        for ex in (43, 64.2):
-            if blink:
-                c.create_line(*P(ex - 5, 55.6), *P(ex + 5, 55.6), fill="#06222b", width=2, capstyle="round")
-            else:
-                c.create_oval(*P(ex - 5.6, 48), *P(ex + 5.6, 63.2), fill="#ffffff", outline="")
-                px, py = P(ex, 55.6)
-                c.create_oval(px + lx - 3.3 * s, py + ly - 3.3 * s, px + lx + 3.3 * s, py + ly + 3.3 * s,
-                              fill="#06222b", outline="")
-        for cx in (42.3, 63.5):
-            c.create_oval(*P(cx - 3.6, 65.5), *P(cx + 3.6, 68.7), fill="#ff9ec0", outline="")
-
-    # ---- the little apps: each draws itself at progress p (0 before the click, 1 done) and says where to click ----
-    def scene_sheet(self, c, x0, y0, x1, y1, p, t):
-        rows = (("Northwind Supplies", "INV-1041", "$1,240"), ("Acme Logistics", "INV-1042", "$2,860"),
-                ("Brightline Print", "INV-1043", "$640"), ("Cloudway Hosting", "INV-1044", "$1,980"),
-                ("Delta Freight", "INV-1045", "$3,450"))
-        cols = (0.0, 0.5, 0.76)
-        rh = (y1 - y0 - 14) / (len(rows) + 1)  # room for the total under the table
-        c.create_rectangle(x0, y0, x1, y0 + rh, fill=mix(CARD, GREEN, 0.12), outline="")
-        for n, h in enumerate(("Client", "Invoice", "Amount")):
-            c.create_text(x0 + (x1 - x0) * cols[n] + 5, y0 + rh / 2, text=h, anchor="w", fill=GREEN,
-                          font=("Segoe UI", 7, "bold"))
-        for r in range(len(rows) + 1):
-            c.create_line(x0, y0 + (r + 1) * rh, x1, y0 + (r + 1) * rh, fill=LINE)
-        for n in (1, 2):
-            c.create_line(x0 + (x1 - x0) * cols[n], y0, x0 + (x1 - x0) * cols[n], y0 + (len(rows) + 1) * rh, fill=LINE)
-        filled = p * len(rows) * 1.15
-        for r, row in enumerate(rows):
-            f = max(0.0, min(1.0, filled - r))
-            if f > 0:
-                if f < 1:
-                    c.create_rectangle(x0, y0 + (r + 1) * rh + 1, x1, y0 + (r + 2) * rh - 1,
-                                       fill=mix(CARD, CYAN, 0.08), outline="")
-                for n, cell in enumerate(row):
-                    c.create_text(x0 + (x1 - x0) * cols[n] + 5, y0 + (r + 1.5) * rh, text=cell[:round(len(cell) * f)],
-                                  anchor="w", fill=GREEN if n == 2 else TEXT, font=("Segoe UI", 7))
-        if p >= 1:
-            c.create_text(x1 - 4, y1 + 2, text="Total  $10,170", anchor="se", fill=GREEN, font=("Segoe UI", 8, "bold"))
-        return x0 + (x1 - x0) * 0.25, y0 + rh * 1.5
-
-    def scene_music(self, c, x0, y0, x1, y1, p, t):
-        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2 - 12
-        round_rect(c, x0, y0, x1, y1 - 30, 8, fill=mix(CARD, PINK, 0.12 + 0.1 * p), outline="")
-        c.create_text(x0, y1 - 20, text="lofi hip hop radio · beats to relax / study", anchor="w", fill=TEXT,
-                      font=("Segoe UI", 8, "bold"))
-        if 0.05 < p < 0.35:  # the ad, skipped
-            round_rect(c, x1 - 62, y1 - 56, x1 - 6, y1 - 38, 6, fill=mix(CARD, TEXT, 0.75), outline="")
-            c.create_text(x1 - 34, y1 - 47, text="Skip ad ›", fill="#ffffff", font=("Segoe UI", 7, "bold"))
-        if p < 0.3:
-            round_rect(c, cx - 22, cy - 14, cx + 22, cy + 14, 8, fill="#ef4444", outline="")
-            c.create_polygon(cx - 6, cy - 8, cx - 6, cy + 8, cx + 9, cy, fill="#ffffff")
-        else:
-            for b in range(9):  # it plays: an equaliser, and notes drifting up
-                h = 5 + 22 * abs(math.sin(t * 0.25 + b * 0.9)) * p
-                c.create_line(cx - 40 + b * 10, cy + 14, cx - 40 + b * 10, cy + 14 - h, width=5, capstyle="round",
-                              fill=accent(b / 8 * 0.9))
-            for m in range(3):
-                ph = (t * 0.02 + m / 3) % 1
-                c.create_text(cx - 50 + m * 50, cy + 6 - ph * 30, text="♪", fill=mix(CARD, VIOLET, 1 - ph),
-                              font=("Segoe UI", 12, "bold"))
-        c.create_line(x0, y1 - 4, x1, y1 - 4, fill=LINE, width=4, capstyle="round")
-        c.create_line(x0, y1 - 4, x0 + (x1 - x0) * 0.6 * p, y1 - 4, fill="#ef4444", width=4, capstyle="round")
-        return cx, cy
-
-    def scene_read(self, c, x0, y0, x1, y1, p, t):
-        c.create_text(x0, y0 + 4, text="How voice agents run your PC", anchor="w", fill=TEXT, font=("Segoe UI", 9, "bold"))
-        lines = 5
-        for n in range(lines):
-            yy = y0 + 22 + n * 13
-            ww = (x1 - x0) * (0.95 if n % 3 != 2 else 0.6)
-            hl = max(0.0, min(1.0, p * lines - n))
-            if hl > 0:
-                c.create_line(x0, yy, x0 + ww * hl, yy, fill="#fde68a", width=10)
-            c.create_line(x0, yy, x0 + ww, yy, fill=mix(CARD, TEXT, 0.25), width=3, capstyle="round")
-        if p >= 1:
-            round_rect(c, x1 - 92, y1 - 26, x1, y1, 10, fill=mix(CARD, VIOLET, 0.12), outline=mix(CARD, VIOLET, 0.4))
-            c.create_text(x1 - 46, y1 - 13, text="In short: …", fill=VIOLET, font=("Segoe UI", 8, "bold"))
-        return x0 + 30, y0 + 22
-
-    def scene_draw(self, c, x0, y0, x1, y1, p, t):
-        cx, base = (x0 + x1) / 2, y1 - 4
-        lift = max(0.0, p - 0.8) / 0.2 * 16
-        pts = [(0, -62), (14, -36), (14, -6), (24, 8), (10, 4), (0, 10), (-10, 4), (-24, 8), (-14, -6), (-14, -36), (0, -62)]
-        seg = p * 1.25 * (len(pts) - 1)
-        done = [pt for n, pt in enumerate(pts) if n <= seg]
-        if len(done) >= 2:
-            c.create_line(*[v for x, y in done for v in (cx + x, base - 10 + y - lift)], fill=VIOLET, width=3,
-                          capstyle="round", joinstyle="round")
-        if p > 0.6:
-            c.create_oval(cx - 5, base - 50 - lift, cx + 5, base - 40 - lift, outline=CYAN, width=2)
-        if p > 0.8:
-            fl = 8 + 6 * abs(math.sin(t * 0.6))
-            c.create_polygon(cx - 7, base - lift, cx + 7, base - lift, cx, base + fl - lift, fill="#fb923c", outline="")
-        return cx + 40, base - 20
-
-    def scene_weather(self, c, x0, y0, x1, y1, p, t):
-        cx, cy = x0 + 60, (y0 + y1) / 2
-        r = 16 + 2 * p
-        for a in range(8):
-            ang = a * math.pi / 4 + t * 0.03
-            c.create_line(cx + math.cos(ang) * (r + 5), cy + math.sin(ang) * (r + 5), cx + math.cos(ang) * (r + 12),
-                          cy + math.sin(ang) * (r + 12), fill="#f59e0b", width=3, capstyle="round")
-        c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#fbbf24", outline="")
-        drift = math.sin(t * 0.04) * 8
-        for ox, oy, rr in ((0, 0, 14), (14, -6, 16), (28, 0, 13)):
-            c.create_oval(cx + 18 + ox + drift - rr, cy + 12 + oy - rr, cx + 18 + ox + drift + rr, cy + 12 + oy + rr,
-                          fill="#ffffff", outline="")
-        if p > 0:
-            c.create_text(x1 - 4, cy - 8, text=f"{round(24 * p)}°", anchor="e", fill=mix(CARD, TEXT, p),
-                          font=("Segoe UI", 20, "bold"))
-            c.create_text(x1 - 4, cy + 16, text="Kal: dhoop", anchor="e", fill=mix(CARD, SUB, p), font=("Segoe UI", 9))
-        return cx, cy
-
-    def scene_scroll(self, c, x0, y0, x1, y1, p, t):
-        off = (t * 1.4 * p) % 18
-        for n in range(8):
-            yy = y0 + n * 18 - off
-            if y0 <= yy <= y1 - 6:
-                c.create_rectangle(x0, yy, x0 + 22, yy + 10, fill=mix(CARD, accent(n / 7), 0.35), outline="")
-                c.create_line(x0 + 30, yy + 5, x1 - 20 - (n % 3) * 30, yy + 5, fill=mix(CARD, TEXT, 0.2), width=3,
-                              capstyle="round")
-        c.create_line(x1 - 4, y0, x1 - 4, y1, fill=LINE, width=4, capstyle="round")
-        th = y0 + (y1 - y0 - 30) * ((t * 0.01 * p) % 1)
-        c.create_line(x1 - 4, th, x1 - 4, th + 30, fill=VIOLET, width=4, capstyle="round")
-        return x1 - 40, (y0 + y1) / 2
-
-    def scene_pinch(self, c, x0, y0, x1, y1, p, t):
-        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        c.create_oval(x0 + 6, y0 + 4, x0 + 26, y0 + 24, outline=CYAN, width=2)  # the webcam
-        c.create_oval(x0 + 12, y0 + 10, x0 + 20, y0 + 18, fill=CYAN, outline="")
-        gap = 26 * (1 - p) + 4 * abs(math.sin(t * 0.2)) * (1 - p)
-        for sgn, col in ((-1, CYAN), (1, VIOLET)):  # thumb and finger tips, drawing together
-            fx, fy = cx + sgn * gap, cy
-            c.create_line(fx + sgn * 40, fy + 34, fx, fy, fill=mix(CARD, col, 0.5), width=10, capstyle="round")
-            c.create_oval(fx - 7, fy - 7, fx + 7, fy + 7, fill=col, outline="")
-        if p >= 1:
-            for a in range(6):
-                ang = a * math.pi / 3 + t * 0.05
-                c.create_line(cx + math.cos(ang) * 14, cy + math.sin(ang) * 14, cx + math.cos(ang) * 22,
-                              cy + math.sin(ang) * 22, fill=PINK, width=2, capstyle="round")
-        return cx, cy - 26
+    def film_over(self):
+        """The story is told: ZEHEN opens."""
+        if self.open_app:
+            self.root.after(700, self.open_app)
 
     # ---- what install() reports from its thread: only stored here, tick() shows it ----
     def note(self, text, col=TEXT):
@@ -740,6 +704,7 @@ class App:
             subprocess.Popen([str(what), str(HOME / "zehen.py")], cwd=str(HOME))
             self.root.destroy()
         self.go.config(state="normal", text="Open ZEHEN", command=open_it)
+        self.open_app, self.installed = open_it, True
 
     def run_uninstall(self):
         uninstall(bool(self.opt.get()))
@@ -748,5 +713,13 @@ class App:
         self.root.after(2500, self.root.destroy)
 
 
+SILENT = ("--silent", "/silent", "/S", "/quiet")  # winget, Scoop and scripted installs: no window, exit code says how it went
+
 if __name__ == "__main__":
-    App("--uninstall" in sys.argv).root.mainloop()
+    if any(a in SILENT for a in sys.argv[1:]):
+        try:
+            uninstall(False) if "--uninstall" in sys.argv else install(lambda text: None, lambda v: None)
+        except Exception:
+            sys.exit(1)
+    else:
+        App("--uninstall" in sys.argv).root.mainloop()

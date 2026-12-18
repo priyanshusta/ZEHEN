@@ -1,54 +1,47 @@
-"""Draws ZEHEN's icon: the buddy itself, a glossy glass drop with a face, at every size Windows uses.
-Run: python tools/make_icon.py  ->  zehen.ico (16-256 px), docs/media/buddy.png (512 px), installer/buddy.png."""
-import math
+"""Draws ZEHEN's icon: the furry buddy itself, painted by ZEHEN's own BuddyArt (zehen.py), at every size Windows uses.
+Run: python tools/make_icon.py  ->  zehen.ico (16-256 px) and docs/media/buddy.png (512 px).
+(The installer's logo, installer/buddy.png, is the same buddy looking towards the name, rendered with the installer's film.)"""
+import importlib.util
+import sys
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter
+import cv2
+import numpy as np
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
-N = 1024  # drawn big, then scaled down: smooth edges at every size
+FPS = 30
 
 
-def buddy(face=True):
-    R = N * 0.33
-    tx = ty = N * 0.13  # the tip, where it clicks
-    cx, cy = tx + R * 1.25, ty + R * 1.25  # the orb sits down-right of its tip, like a pointer's body
-    theta = math.atan2(ty - cy, tx - cx)
-    span = math.acos(R / math.hypot(tx - cx, ty - cy))
-    body = [(tx, ty)] + [(cx + R * math.cos(theta + span + k * (2 * math.pi - 2 * span) / 96),
-                          cy + R * math.sin(theta + span + k * (2 * math.pi - 2 * span) / 96)) for k in range(97)]
-    mask = Image.new("L", (N, N))
-    ImageDraw.Draw(mask).polygon(body, fill=255)
+def load_zehen():
+    argv, sys.argv = sys.argv, ["zehen"]
+    spec = importlib.util.spec_from_file_location("zehen_src", ROOT / "zehen.py")
+    z = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(z)
+    sys.argv = argv
+    return z
 
-    shadow = Image.new("RGBA", (N, N))
-    ImageDraw.Draw(shadow).polygon([(x + N * 0.02, y + N * 0.035) for x, y in body], fill=(0, 20, 30, 150))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(N * 0.025))
 
-    glass = Image.new("RGBA", (N, N), "#0a93ad")  # lit from the top left: shades of cyan, softly blended
-    d = ImageDraw.Draw(glass)
-    for scale, off, col in ((0.86, 0.12, "#17bcd6"), (0.66, 0.24, "#3fe0f5"), (0.38, 0.40, "#8ff4ff")):
-        r, ox, oy = R * scale, cx - R * off, cy - R * off
-        d.ellipse((ox - r, oy - r, ox + r, oy + r), fill=col)
-    glass = glass.filter(ImageFilter.GaussianBlur(R * 0.12))
-    img = Image.alpha_composite(Image.new("RGBA", (N, N)), shadow)
-    img.paste(glass, (0, 0), mask)
-
-    over = Image.new("RGBA", (N, N))
-    d = ImageDraw.Draw(over)
-    hx, hy = cx - R * 0.48, cy - R * 0.52  # the shine
-    d.ellipse((hx - R * 0.2, hy - R * 0.13, hx + R * 0.2, hy + R * 0.13), fill=(239, 254, 255, 235))
-    d.line(body + [body[0]], fill="#c9fbff", width=int(N * 0.012), joint="curve")
-    if face:
-        for ex in (-0.34, 0.30):
-            ex, ey = cx + ex * R, cy + 0.04 * R
-            d.ellipse((ex - R * 0.17, ey - R * 0.23, ex + R * 0.17, ey + R * 0.23), fill="white")
-            px, py = ex - R * 0.035, ey - R * 0.045  # looking up at you, a little towards its tip
-            d.ellipse((px - R * 0.1, py - R * 0.1, px + R * 0.1, py + R * 0.1), fill="#06222b")
-            d.ellipse((px - R * 0.06, py - R * 0.075, px - R * 0.01, py - R * 0.025), fill="white")  # a sparkle
-            d.ellipse((ex - R * 0.13, ey + R * 0.3, ex + R * 0.09, ey + R * 0.4), fill=(255, 158, 192, 200))
-        d.arc((cx - R * 0.12, cy + R * 0.26, cx + R * 0.1, cy + R * 0.44), 20, 160, fill="#06222b",
-              width=int(N * 0.012))  # a small smile
-    return Image.alpha_composite(img, over)
+def buddy(r=240, size=1024):
+    """The buddy at rest, looking at you, on a transparent square of size px (RGBA)."""
+    z = load_zehen()
+    art = z.BuddyArt(r / 15, r)
+    state = {"props": [], "kind": "idle", "t": 0.0, "ball": (0, 0), "mode": "idle", "level": 0.0, "voice": None,
+             "tip": None, "calm": False, "home": True, "shadow": False}
+    for j in range(int(2.5 * FPS)):  # let the fur and the eyes settle
+        img = art.frame(j / FPS, dict(state, bodies=[z._B(look=(0.1, 0.15), eyes="open", mouth="smile")]), r)
+    x, y, w, h = cv2.boundingRect((img[..., 3] > 0).astype(np.uint8))
+    bgra = img[y:y + h, x:x + w].astype(np.float32)
+    al = bgra[..., 3:4] / 255.0
+    rgb = np.where(al > 0, bgra[..., 2::-1] / np.maximum(al, 1e-6), 0)  # premultiplied BGR -> straight RGB
+    crop = np.dstack([np.clip(rgb, 0, 255), bgra[..., 3:4]]).astype(np.uint8)
+    n = max(h, w)
+    sq = np.zeros((n, n, 4), np.uint8)
+    sq[(n - h) // 2:(n - h) // 2 + h, (n - w) // 2:(n - w) // 2 + w] = crop
+    pad = size // 64  # a hair of room, so no fur touches the edge
+    out = Image.new("RGBA", (size, size))
+    out.paste(Image.fromarray(sq).resize((size - 2 * pad,) * 2, Image.LANCZOS), (pad, pad))
+    return out
 
 
 if __name__ == "__main__":
@@ -56,6 +49,5 @@ if __name__ == "__main__":
     sizes = [16, 24, 32, 48, 64, 128, 256]
     big.resize((256, 256), Image.LANCZOS).save(ROOT / "zehen.ico", sizes=[(s, s) for s in sizes])
     (ROOT / "docs" / "media").mkdir(parents=True, exist_ok=True)
-    big.resize((512, 512), Image.LANCZOS).save(ROOT / "docs" / "media" / "buddy.png")
-    big.resize((88, 88), Image.LANCZOS).save(ROOT / "installer" / "buddy.png")  # the installer's logo, pre-sized
-    print("zehen.ico, docs/media/buddy.png and installer/buddy.png written")
+    big.resize((512, 512), Image.LANCZOS).save(ROOT / "docs" / "media" / "buddy.png", optimize=True)
+    print("zehen.ico and docs/media/buddy.png written")

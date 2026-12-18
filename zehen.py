@@ -102,7 +102,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.5.7"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.8"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -3565,6 +3565,9 @@ def parse_comm(text):
                 if "who" in d and (len(d["who"].split()) > 4 or not d["who"] or contact_key(d["who"]).split()[0] in
                                    ("me", "it", "this", "that", "back", "him", "her", "them", "us", "you", "here", "there", "now")):
                     continue
+                if kind == "remind" and said == tail and verbs:  # "mom said call her, and remind me at 6": the what
+                    d["before"] = re.sub(r"^(?:what'?s up|so|ok(?:ay)?|listen|also)[,\s]+|[,\s]+(?:and|also|then|so)$", "",
+                                         s[:verbs[-1].start()].strip(" ,."), flags=re.I).strip(" ,.")
                 return {"kind": kind, **d}
     return None
 
@@ -8076,7 +8079,7 @@ class Tracker:
             save_config(self.cfg)
             return f"Saved {name}'s {'email' if field == 'email' else 'number'}: {value}."
         if kind == "remind":
-            return self._remind(c["rest"])
+            return self._remind(c["rest"], c.get("before", ""))
         if kind == "hangup":
             return hang_up()
         if kind == "forget":
@@ -8206,11 +8209,16 @@ class Tracker:
         time.sleep(1.0)
         return True
 
-    def _remind(self, rest):
+    def _remind(self, rest, before=""):
         start, _, left = parse_when(rest)
         task = re.sub(r"^(?:to|that|about|of|for)\s+", "", left).strip(" ,.")
         if not start:
             return "When should I remind you? Say a time, like at 5 pm or in 10 minutes."
+        if not task and len(before.split()) >= 2:  # what you said before "remind me" is what to remember
+            task = before
+            self.cfg.setdefault("reminders", []).append({"at": start.timestamp(), "text": task})
+            save_config(self.cfg)
+            return f"Okay, at {start.strftime('%I:%M %p').lstrip('0')} I'll remind you: {task}."
         if not task:
             return "What should I remind you about?"
         self.cfg.setdefault("reminders", []).append({"at": start.timestamp(), "text": task})
@@ -16164,6 +16172,8 @@ def selftest():
     assert all(x != y for x, y in zip(picks, picks[1:]))  # never twice running
     assert {m[0] for m in BUDDY_MOVES} >= set(HUD._TAPS + HUD._GAMES + HUD._BREAKS + HUD._WORK)  # every act exists
     assert set(HUD._ROUNDS) == set(HUD._GAMES)
+    assert parse_comm("what's up my mom said call her when you get free and remind me at 6 pm")["before"] == \
+        "my mom said call her when you get free"  # what to remember came before "remind me"
     life = HUD.__new__(HUD)
     life.s, life.W, life.H, life._easing = 1.0, 1920, 1080, False
     life._decks = {"games": {"left": ["cricket"], "last": None}}

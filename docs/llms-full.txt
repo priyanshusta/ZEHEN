@@ -14,7 +14,7 @@ Key facts:
 - Agent loop: plans steps as structured JSON and keeps going (up to 8 rounds) until the whole request is done. Common commands run instantly with no AI call.
 - Safety: asks before destructive commands; camera frames never leave the PC.
 - Bonus: a webcam hand-gesture mouse (pinch to click, scroll, two-hand zoom, air-writing) and a furry desktop mascot.
-- Author: priyanshusta (https://github.com/priyanshusta). Current version: 0.5.7.
+- Author: priyanshusta (https://github.com/priyanshusta). Current version: 0.5.8.
 
 ## Voice commands (what you can say after "Hey Zehen")
 

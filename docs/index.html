@@ -709,7 +709,7 @@ addEventListener("load", () => {
     <p class="sub">One spoken request, and ZEHEN updates the invoice tracker, emails the total with the file attached, then books meetings, replies to your team, files receipts and takes notes.</p>
     <div class="frame film">
       <div class="film-stage">
-        <video id="film" src="media/zehen-film.mp4?v=2" poster="media/zehen-film.jpg" playsinline controls preload="metadata" aria-label="Meet ZEHEN: a one-minute film of ZEHEN doing everyday computer work from a spoken request"></video>
+        <video id="film" src="https://priyanshusta.github.io/ZEHEN/media/zehen-film.mp4?v=2" data-local="media/zehen-film.mp4?v=2" poster="media/zehen-film.jpg" playsinline controls preload="metadata" aria-label="Meet ZEHEN: a one-minute film of ZEHEN doing everyday computer work from a spoken request"></video>
       </div>
       <div class="meta"><span class="rec">Meet ZEHEN · 1920×1080 · 1 min</span><span>Music: Rafael Krux (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>)</span></div>
     </div>
@@ -731,11 +731,11 @@ addEventListener("load", () => {
     <p class="sub">You just talk. Your own Claude plan does the thinking inside Antigravity, hidden in the background, and ZEHEN does the work on your screen with a real mouse: colours, fills, charts, one after another.</p>
     <div class="reels">
       <figure class="frame">
-        <video src="media/zehen-paints.mp4" poster="media/zehen-paints.jpg" data-loop muted loop playsinline controls preload="none" aria-label="ZEHEN paints an outer-space scene across a whole Microsoft Paint page from one sentence"></video>
+        <video src="https://priyanshusta.github.io/ZEHEN/media/zehen-paints.mp4" data-local="media/zehen-paints.mp4" poster="media/zehen-paints.jpg" data-loop muted loop playsinline controls preload="none" aria-label="ZEHEN paints an outer-space scene across a whole Microsoft Paint page from one sentence"></video>
         <figcaption class="meta"><span class="rec">“Hey Zehen, paint an outer-space scene…”</span><span>Microsoft Paint</span></figcaption>
       </figure>
       <figure class="frame">
-        <video src="media/zehen-excalidraw.mp4" poster="media/zehen-excalidraw.jpg" data-loop muted loop playsinline controls preload="none" aria-label="ZEHEN keeps listening and draws a bar chart, a pie chart and a flowchart side by side in Excalidraw"></video>
+        <video src="https://priyanshusta.github.io/ZEHEN/media/zehen-excalidraw.mp4" data-local="media/zehen-excalidraw.mp4" poster="media/zehen-excalidraw.jpg" data-loop muted loop playsinline controls preload="none" aria-label="ZEHEN keeps listening and draws a bar chart, a pie chart and a flowchart side by side in Excalidraw"></video>
         <figcaption class="meta"><span class="rec">“…a bar chart… now a pie chart… a flowchart”</span><span>Excalidraw</span></figcaption>
       </figure>
     </div>
@@ -744,7 +744,7 @@ addEventListener("load", () => {
       <h3>Your webcam becomes a mouse.</h3>
       <p class="sub">Point to move, pinch to click, two fingers to scroll, two hands to zoom, and write words in the air. Captured live in 1080p.</p>
       <div class="frame">
-        <video src="media/zehen-demo.mp4" poster="media/zehen-demo.jpg" data-loop muted loop playsinline controls preload="none" aria-label="ZEHEN hand-gesture mouse: moving the cursor, clicking, scrolling, zooming and writing in the air with a webcam"></video>
+        <video src="https://priyanshusta.github.io/ZEHEN/media/zehen-demo.mp4" data-local="media/zehen-demo.mp4" poster="media/zehen-demo.jpg" data-loop muted loop playsinline controls preload="none" aria-label="ZEHEN hand-gesture mouse: moving the cursor, clicking, scrolling, zooming and writing in the air with a webcam"></video>
         <div class="meta"><span class="rec">REC · 1920×1080 · 41s</span><span>hand gestures, air-writing, launcher</span></div>
       </div>
     </div>
@@ -850,6 +850,11 @@ cd ZEHEN
 <script>
   const io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && e.target.classList.add("on")), { threshold: .12 });
   document.querySelectorAll(".reveal").forEach(el => io.observe(el));
+  // the videos stream from GitHub's CDN, fast from anywhere; if it can't be reached, they come from this site instead
+  document.querySelectorAll("video[data-local]").forEach(v => {
+    const local = () => { if (!v.src.endsWith(v.dataset.local)) { v.src = v.dataset.local; v.load(); } };
+    if (v.error) local(); else v.addEventListener("error", local, { once: true });
+  });
   // the demo loops load and play only while on screen; a lite page leaves them for you to start
   if (!document.documentElement.classList.contains("lite")) {
     const playing = new IntersectionObserver(es => es.forEach(e => e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause()), { threshold: .25 });

@@ -103,7 +103,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.5.2"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.3"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -9187,7 +9187,7 @@ class Sprite(EdgeAura):
 BUDDY_PAUSE_S = 5  # this long after you last used ZEHEN: its acts start, one after another
 BUDDY_AWAY_S = (20, 40)  # and this long (a new pick each time): it splits in two and they play
 BUDDY_TIRED_S = 600  # ten minutes unused: the games wind down and the two read quietly (less work for the PC)
-_QUIET = ("read", "reading together", "nap", "bubble pass", "hide and seek")  # slow enough to paint 20 times a second
+_QUIET = ("read", "reading together", "nap", "bubble pass")  # slow enough to paint 20 times a second
 BUDDY_COL = {"pink": (244, 114, 182), "violet": (167, 139, 250), "gold": (251, 191, 36), "mint": (94, 234, 212),
              "coral": (251, 113, 133), "sky": (125, 211, 252)}
 _COLS = tuple(BUDDY_COL)
@@ -9615,14 +9615,17 @@ def mv_split(t, D, v):
 
 def mv_merge(t, D, v):
     """You're back: the twin rushes home, they bump, and it pops back to one with a sparkle ring."""
-    if t < D * 0.55:
-        u = t / (D * 0.55)
-        xb = DUO_B + (DUO_A - DUO_B) * (u ** 2 if v["style"] != "hop" else u)
+    T1 = D - 0.5  # (longer when one of them is far off across the screen)
+    if t < T1:
+        u = t / T1
+        bx0, by0, ax0, ay0 = v.get("bx", DUO_B), v.get("by", 0.0), v.get("ax", DUO_A), v.get("ay", 0.0)
+        xb = bx0 + (DUO_A - bx0) * (u ** 2 if v["style"] != "hop" else u)
         y = -0.8 * _arc(u) if v["style"] == "hop" else 0.0
-        return [_B(x=DUO_A, k=DUO_K, look=(-1, 0), eyes="wide"),
-                _B(x=xb, y=y, k=DUO_K, mirror=True, sx=1 + 0.25 * u, sy=1 - 0.12 * u, look=(1, 0), eyes="happy",
-                   back=True)], []
-    u = _c((t - D * 0.55) / (D * 0.45))
+        e = _eo(_c(u * 1.6))
+        return [_B(x=ax0 + (DUO_A - ax0) * e, y=ay0 * (1 - e), k=DUO_K, look=(-1, 0), eyes="wide"),
+                _B(x=xb, y=y + by0 * (1 - u), k=DUO_K, mirror=True, sx=1 + 0.25 * u, sy=1 - 0.12 * u, look=(1, 0),
+                   eyes="happy", back=True)], []
+    u = _c((t - T1) / 0.5)
     pop = 1 + 0.14 * math.sin(math.pi * u) * (1 - u)  # overshoot, then settles: a bounce of about 0.2
     ring = [("star", 1.4 * _eo(u) * math.cos(i * 0.785), -0.2 + 1.4 * _eo(u) * math.sin(i * 0.785), 0.16 * (1 - u),
              BUDDY_COL[_COLS[i % 6]], 1 - u) for i in range(8)]
@@ -9796,19 +9799,14 @@ def mv_cricket(t, D, v):
         ball = (bnc[0] + (hitp[0] - bnc[0]) * q, bnc[1] + (hitp[1] - bnc[1]) * (1 - (1 - q) ** 2))
         if q < 0.6:
             props.append(("puff", bnc[0], GROUND - 0.06, 0.12 + 0.2 * q, 1 - q / 0.6))
-    elif end == "six":  # over the top and away
-        q = _seg(t, T_HIT, T_HIT + 1.1)
-        if q < 1:
-            ball = (hitp[0] + (4.9 - hitp[0]) * q, hitp[1] + (-5.2 - hitp[1]) * (1 - (1 - q) ** 2))
-            alpha = 1 - _seg(q, 0.8, 1.0)
-            props += [("ball", hitp[0] + (4.9 - hitp[0]) * p, hitp[1] + (-5.2 - hitp[1]) * (1 - (1 - p) ** 2), 0.2, col,
-                       0.35 * alpha / k) for k, p in ((1, max(0.0, q - 0.05)), (2, max(0.0, q - 0.1)))]
-    elif end == "four":  # skimming along the floor, under the bowler's leap
-        q = _seg(t, T_HIT, T_HIT + 0.8)
-        if q < 1:
-            ball = (hitp[0] + (5.0 - hitp[0]) * q, GROUND - 0.15 - (hitp[1] - GROUND + 0.15) * -(1 - _c(q / 0.12))
-                    - 0.25 * abs(math.sin(math.pi * 2.5 * q)) * (1 - q))
-            alpha = 1 - _seg(q, 0.85, 1.0)
+    elif end in ("six", "four"):  # over the top, or skimming along the floor under the bowler's leap: far across
+        six = end == "six"  # the screen, and the bowler has to go and get it
+        L = _far_x(v, 1)
+        h6 = max(4.6, 0.3 * (L - hitp[0]))  # the further it goes, the higher
+        ball = _lost(t - T_HIT, a, hitp, L, 1, h6 if six else 0.35, 1.5 if six else 0.9, DUO_A)
+        if six and t < T_HIT + 0.5:
+            props += [("ball", *_fly(max(0.0, (t - T_HIT) / 1.5 - 0.03 * k), hitp, (L, GROUND - 0.19), h6),
+                       0.2, col, 0.3 / k) for k in (1, 2)]
     elif end == "bowled":  # past the bat into the stumps, then it drops and rolls
         if t < T_HIT + 0.2:
             q = _seg(t, T_HIT, T_HIT + 0.2)
@@ -9832,20 +9830,22 @@ def mv_cricket(t, D, v):
             ang += (-10 - follow) * _eio(_seg(t, ts + 0.9, ts + 1.5))
     hit_u = _seg(t, T_HIT, T_HIT + 0.5)
     # how they take it
-    if end == "six":
-        props += _spark(hitp[0], hitp[1] - 0.2, hit_u, 6, 0.7)
-        if t > T_HIT:
-            _cheer(b, _c(t - T_HIT - 0.3), 2, 0.35, 1.0)
-            ang += 8 * math.sin(t * 10) * (t > T_HIT + 0.3)
-            a.update(look=(1, -1.5) if ball else (0.5, -1), eyes="wide", mouth="o")
-    elif end == "four" and t > T_HIT:
-        y, sx, sy = _hop(_c(t - T_HIT - 0.06), 0.55, 1, 0.65, 0.06)  # leaps, and it shoots under
-        a.update(y=y, sx=sx, sy=sy, eyes="wide", mouth="o", look=(1 if t > T_HIT + 0.35 else -1, 0.4))
-        b.update(eyes="happy", mouth="grin")
+    if end in ("six", "four") and t > T_HIT:  # the batter's delighted; it watches the bowler go and get it
+        if end == "six":
+            props += _spark(hitp[0], hitp[1] - 0.2, hit_u, 6, 0.7)
+            ang += 8 * math.sin(t * 10) * (T_HIT + 0.3 < t < T_HIT + 2.0)
+        elif t < T_HIT + 0.62:
+            y, sx, sy = _hop(_c(t - T_HIT - 0.06), 0.55, 1, 0.65, 0.06)  # the bowler leaps, and it shoots under
+            a.update(y=y, sx=sx, sy=sy, mouth="o")
+        _cheer(b, (t - T_HIT - 0.3) % 1.1 if t < T_HIT + 2.5 else 1.0, 2, 0.35, 1.0)
+        b.update(eyes="happy", mouth="grin", look=(ball[0] - b["x"], ball[1] - _ctr(b)[1]))
     elif end == "bowled" and t > T_HIT + 0.2:
         props += _spark(sx_, GROUND - 1.15, _seg(t, T_HIT + 0.2, T_HIT + 0.75), 5, 0.6, 0.17)
         _cheer(a, _c(t - T_HIT - 0.3), 2, 0.5, 1.1)
-        b.update(look=(-1, 0.3), eyes="wide" if t < T_HIT + 0.7 else "closed", sy=1 - 0.07 * _seg(t, T_HIT + 0.6, T_HIT + 1.0))
+        if t < T_HIT + 0.7:  # out! it looks round at its stumps, and it's crushed
+            b.update(look=(-1, 0.3), eyes="wide", mouth="o")
+        else:
+            _sad(b, t - T_HIT - 0.7)
     elif end == "caught" and t > T_HIT:
         a.update(look=(ball[0] - a["x"], ball[1] - _ctr(a)[1]) if t < T_HIT + 1.15 else (0, -1), eyes="wide")
         if t > T_HIT + 1.15:
@@ -9854,8 +9854,10 @@ def mv_cricket(t, D, v):
             _cheer(a, _c(t - T_HIT - 1.35), 2, 0.4, 0.9)
             ball = _top(a)
             props += _spark(ball[0], ball[1] - 0.3, _seg(t, T_HIT + 1.15, T_HIT + 1.7), 5, 0.6, 0.17)
-        b.update(look=(ball[0] - b["x"], ball[1]), eyes="closed" if t > T_HIT + 1.3 else "open",
-                 sy=1 - 0.06 * _seg(t, T_HIT + 1.3, T_HIT + 1.6))
+        if t > T_HIT + 1.3:  # out, caught: crushed
+            _sad(b, t - T_HIT - 1.3)
+        else:
+            b.update(look=(ball[0] - b["x"], ball[1]), mouth="o" if t > T_HIT + 1.0 else "smile")
     _home([a, b], t, D, 0.4)
     fall = _seg(t, T_HIT + 0.2, T_HIT + 0.65) if end == "bowled" else 0.0
     props += [("stumps", sx_, fall, gear), ("bat", b["x"] + 0.55, 0.2 + b["y"], ang, 1.0, gear)]
@@ -9999,8 +10001,10 @@ def mv_pingpong(t, D, v):
             u = t - t0
             _cheer(bods[wi], u, 2, 0.45, 1.0)
             props += _spark(bods[wi]["x"], -1.3, _c(u / 0.6), 6, 0.7, 0.18)
-            bods[1 - wi].update(look=(-1 if wi == 0 else 1, -0.5), eyes="squint" if u < 0.5 else "happy",
-                                mouth="o" if u < 0.5 else "grin")
+            if u < 0.5:  # it looks round after it... and hangs its head
+                bods[1 - wi].update(look=(-1 if wi == 0 else 1, -0.5), eyes="wide", mouth="o")
+            else:
+                _sad(bods[1 - wi], u - 0.5)
             ball = None
         else:
             ball = face[hit_i][0], face[hit_i][1] - 0.35 * (1 - t / 0.35)
@@ -10102,6 +10106,8 @@ def mv_hoop(t, D, v):
             ball = rim[0] + 1.6 + (gx - rim[0] - 1.6) * _eo(w / 0.45), GROUND - 0.19 - _bounce(w, 0.45)
         wob = 0.4 * math.exp(-u * 4) * math.sin(u * 30)
         sh.update(eyes="closed" if u < 0.5 else "open", sy=1 - 0.06 * _arc(_c(u / 0.6)))
+        if u >= 0.5:  # missed: that stings
+            _sad(sh, u - 0.5)
     for bd in bods:
         if bd["look"] in ((-1, 0), (1, 0)):
             bd["look"] = (ball[0] - bd["x"], ball[1] - _ctr(bd)[1])
@@ -10206,7 +10212,11 @@ def mv_tug(t, D, v):
             hx, hy = _top(bd, 0.0)
             stars += [("star", hx + 0.42 * math.cos(t * 6 + 2.1 * k), hy - 0.15 + 0.1 * math.sin(t * 6 + 2.1 * k), 0.13,
                        BUDDY_COL[("gold", "pink", "sky")[k]], math.sin(math.pi * dz)) for k in range(3)]
-    elif dz >= 1:  # and then they laugh about it
+    elif dz >= 1 and d:  # the winner's delighted; the one that went flying sulks
+        _cheer(win, (u - 2.35) % 0.9, 2, 0.35, 0.9)
+        win.update(eyes="happy", mouth="grin")
+        _sad(lose, u - 2.35)
+    elif dz >= 1:  # the rope snapped: they laugh about it
         for bd in bods:
             _cheer(bd, u - 2.35, 2, 0.3, 0.8)
     return _home(bods, t, D, 0.5), props + stars + [rope]
@@ -10282,21 +10292,508 @@ def mv_leapfrog(t, D, v):
     return [a, b], []
 
 
-def mv_hide(t, D, v):
-    hider = 1 if v["who"] == "b" else 0
-    a, b = _duo()
+# --- out across the screen, and how they feel about it
+def _sad(bd, t):
+    """It takes it badly: slumps, looks at the floor, brows up in the middle, a frown."""
+    k = _eo(t / 0.4)
+    bd.update(eyes="sad", mouth="frown", look=(0.15 * (bd["look"] or (0, 0))[0], 0.9), sy=bd["sy"] * (1 - 0.07 * k),
+              sx=bd["sx"] * (1 + 0.035 * k))
+
+
+def _laugh(bd, t):
+    """Laughing: eyes happy, a big grin, shaking with it."""
+    k = abs(math.sin(t * 15))
+    bd.update(eyes="happy", mouth="grin", sy=bd["sy"] * (1 + 0.045 * k), sx=bd["sx"] * (1 - 0.02 * k), y=bd["y"] - 0.05 * k)
+
+
+def _run(bd, x0, x1, q, step=0.95):
+    """Bounding along the floor from x0 to x1 (q 0..1, easing in and out): little hops, a squash at each landing."""
+    x = x0 + (x1 - x0) * _eio(q)
+    hop = abs(math.sin(math.pi * abs(x - x0) / step)) if 0 < q < 1 else 0.0
+    bd.update(x=x, y=-0.28 * hop, sy=1 + 0.06 * hop - 0.05 * (1 - hop) * (0 < q < 1), sx=1 - 0.03 * hop,
+              look=(1 if x1 > x0 else -1, 0.1))
+
+
+def _lost(u, bd, H0, L, d, h, TF, x_back):
+    """A ball gone far across the screen, u seconds after it's hit from H0: it flies TF seconds (rising h), lands at
+    L, bounces and rolls on. bd watches it go (eyes wide), runs after it, scoops it up onto its head and brings it
+    home to x_back. Returns where the ball is."""
+    xs = L + 1.3 * d
+    x_at, TR, TA = xs - 0.6 * d, 0.5, TF + 1.1
+    TB = 0.5 + abs(x_at - x_back) / 13
+    bd["floor"] = True
+    if u < TF:
+        ball = _fly(u / TF, H0, (L, GROUND - 0.19), h)
+    else:
+        w = u - TF
+        ball = (L + 1.3 * d * _eo(w / 1.0), GROUND - 0.19 - _bounce(w, 0.55))
+    if u < TR:
+        bd.update(eyes="wide", mouth="o", look=(ball[0] - bd["x"], ball[1] - _ctr(bd)[1]))
+    elif u < TA:  # off after it
+        _run(bd, bd["x"], x_at, (u - TR) / (TA - TR))
+    elif u < TA + 0.45:  # there: a crouch, and the ball hops up onto its head
+        k = _seg(u, TA, TA + 0.45)
+        bd.update(x=x_at, sy=1 - 0.12 * math.sin(math.pi * k), look=(d, 0.7) if k < 0.4 else (-d, 0.0),
+                  eyes="happy" if k > 0.6 else "open")
+        ball = _fly(_seg(k, 0.3, 1.0), (xs, GROUND - 0.19), _top(bd), 0.7) if k > 0.3 else (xs, GROUND - 0.19)
+    elif u < TA + 0.45 + TB:  # and home with it, bouncing on its head
+        _run(bd, x_at, x_back, (u - TA - 0.45) / TB)
+        bd.update(eyes="happy", mouth="grin")
+        ball = _top(bd)
+    else:
+        bd.update(x=x_back, eyes="happy", mouth="grin")
+        ball = _top(bd)
+    return ball
+
+
+def _fetch_d(TF, far, x_back):
+    """How long a fetch takes at most, from the hit: the flight, the roll, there and back."""
+    return TF + 1.1 + 0.45 + 0.5 + abs(far + 0.7 - abs(x_back)) / 13 + 0.6
+
+
+def _far_x(v, d, lo=4.6):
+    """How far a ball goes this time, d the way: its variation's distance, kept on the screen."""
+    room = v.get("room", (60.0, 60.0))[0 if d > 0 else 1]
+    return d * max(lo, min(v["far"], room - 2.2))
+
+
+_TOPICS = {"game": ((0, "wow"), (1, "!"), (0, "wow"), (1, "ha")),  # (who: 0 starts, 1 answers; how it's said)
+           "joke": ((0, "talk"), (0, "talk"), (1, "?"), (0, "ha")),
+           "question": ((0, "?"), (1, "talk"), (0, "!"), (1, "ha")),
+           "song": ((0, "sing"), (1, "sing")),
+           "story": ((0, "talk"), (1, "!"), (0, "talk"), (1, "ha"))}
+
+
+def mv_chat(t, D, v):
+    """Between games they chat, the way two friends do: one talks (mouth going, leaning in a little, a bounce on
+    something exciting, a tilt of the head for a question), the other listens and nods, eyes going wide at the good
+    bit, then answers back; a punchline has them both laughing, and now and then they hum something together."""
+    script = _TOPICS[v["topic"]]
+    br = math.sin(t * 2.1)
+    a, b = _duo(a_sy=1 + 0.022 * br, a_sx=1 - 0.012 * br, b_sy=1 + 0.022 * math.sin(t * 2.1 + 1.3))
     bods = [a, b]
-    other = bods[1 - hider]
-    u = _c(t / D)
-    go = _eio(u / 0.25) if u < 0.25 else 1.0 if u < 0.75 else 1 - _eio((u - 0.75) / 0.25)
-    hx = other["x"] + (0.35 if hider == 0 else -0.35)
-    h = bods[hider]
-    h.update(x=h["x"] + (hx - h["x"]) * go, k=DUO_K * (1 - 0.35 * go), eyes="happy", back=True)
-    peek = 0.55 < u < 0.7
-    if peek:
-        h.update(y=-0.55 * math.sin(math.pi * (u - 0.55) / 0.15), eyes="wide")
-    other.update(look=(1 if hider == 0 else -1, 0) if u < 0.5 else (0, -1), eyes="wide" if peek else "open")
+    T0 = 0.35
+    per = max(0.85, (D - 0.5 - T0) / len(script))
+    j = int((t - T0) // per) if t >= T0 else -1
+    if 0 <= j < len(script):
+        rel, how = script[j]
+        t0 = T0 + j * per
+        q = (t - t0) / per
+        i = (v["first"] + rel) % 2
+        sp, ls = bods[i], bods[1 - i]
+        to = 1 if i == 1 else -1  # the twin stands on the left
+        if how == "sing":  # humming a tune together, swaying
+            for bd, k in ((sp, 0.0), (ls, 0.6)):
+                beat = abs(math.sin((t - t0) * 5 + k))
+                bd.update(mouth="sing", talk=0.3 + 0.5 * beat, x=bd["x"] + 0.07 * math.sin((t - t0) * 3.2),
+                          eyes="happy" if beat > 0.8 else "open")
+        elif how == "ha":  # the punchline: they both laugh
+            _laugh(sp, t)
+            _laugh(ls, t + 0.4)
+        else:
+            lean = 0.08 * _eo(q / 0.2) * (1 - _seg(q, 0.85, 1.0))
+            sp.update(mouth="talk" if q < 0.85 else "smile", talk=1.0, x=sp["x"] + to * lean,
+                      sy=sp["sy"] * (1 + 0.025 * math.sin(t * 13) * (q < 0.85)))
+            if how == "!":  # said with a bounce
+                sp["y"] -= 0.18 * _arc(_c(q / 0.25))
+            elif how == "?":  # a tilt of the head
+                sp["spin"] = -to * 0.13 * math.sin(math.pi * q)
+            ls["sy"] *= 1 - 0.035 * max(0.0, math.sin(t * 8)) * (q > 0.3)  # nodding along
+            if how == "wow":  # the good bit
+                ls["eyes"] = "wide" if q > 0.3 else "open"
+                ls["mouth"] = "o" if q > 0.5 else "smile"
     return bods, []
+
+
+def mv_impress(t, D, v):
+    """He tries to impress her. He fluffs himself up, walks over to her, and: holds out a flower (she gasps, smells
+    it and takes it with a happy wiggle... or sneezes all over it), sings to her (she sways along, or his voice
+    cracks and she giggles), does a big flip (a perfect landing she claps for, or flat on his face), or talks
+    himself up, chest out (she's won over, or she laughs and he deflates). Then back to his place, proud or sheepish."""
+    how, ok = v["how"], v["end"] == "charmed"
+    a, b = _duo()
+    bods, props = [a, b], []
+    bx1 = DUO_A - 2.75  # closer, not on top of her
+    if t < 0.4:  # he fluffs himself up
+        b.update(fluff=math.sin(math.pi * t / 0.4), eyes="squint", sx=1 + 0.05 * math.sin(t * 40))
+    elif t < 1.0:  # and walks over
+        _run(b, DUO_B, bx1, (t - 0.4) / 0.6, 0.75)
+    else:
+        b["x"] = bx1
+    a["look"] = (b["x"] - a["x"], 0.0)
+    if how == "flower":
+        fl, fal = None, 1.0
+        if 1.0 <= t < 1.5:  # shy, eyes down, swaying: something behind his back
+            b.update(look=(0.2, 0.8), eyes="happy", x=bx1 - 0.08 * math.sin((t - 1.0) * 9))
+        if t >= 1.5:  # out it comes
+            u = _eo(_seg(t, 1.5, 1.8))
+            fl = [b["x"] + 0.2 + 0.65 * u, 0.5 - 0.6 * u, 0.22 + 0.12 * u, -15 * (1 - u)]
+            props += _spark(fl[0], fl[1] - 0.2, _seg(t, 1.5, 2.1), 5, 0.6, 0.14)
+            b.update(eyes="happy", mouth="grin", look=(1, -0.2))
+        if 1.8 <= t < 2.6:  # she gasps
+            a.update(eyes="wide", mouth="o", y=-0.12 * _arc(_seg(t, 1.8, 2.05)), look=(-1, -0.1))
+        if t >= 2.6 and ok:
+            if t < 3.2:  # she leans in and smells it
+                a.update(x=a["x"] - 0.25 * _eo(_seg(t, 2.6, 2.9)), eyes="closed", mouth="smile",
+                         sy=1 + 0.03 * math.sin(t * 20))
+            else:  # takes it with a happy wiggle; he's very pleased with himself
+                w = _eio(_seg(t, 3.2, 3.7))
+                fl = [fl[0] + (a["x"] - 0.7 - fl[0]) * w, fl[1] + 0.15 * w, fl[2], 10 * w]
+                a.update(eyes="happy", mouth="grin", x=a["x"] + 0.05 * math.sin(t * 9))
+                b.update(sx=1.06, sy=1.03, eyes="happy", mouth="grin")
+                if t > 4.2:
+                    _cheer(b, (t - 4.2) % 1.4, 2, 0.3, 1.0)
+        elif t >= 2.6:
+            if t < 3.35:  # sniff, sniff... ah...
+                a.update(x=a["x"] - 0.25 * _eo(_seg(t, 2.6, 2.9)), eyes="squint", mouth="o" if t > 3.05 else "smile",
+                         sy=1 + 0.06 * _seg(t, 3.0, 3.35) + 0.02 * math.sin(t * 25))
+            elif t < 3.75:  # ACHOO, all over it: the petals fly
+                k = _seg(t, 3.35, 3.75)
+                a.update(x=a["x"] - 0.25 - 0.12 * math.sin(math.pi * k), sy=1 - 0.18 * math.sin(math.pi * k),
+                         sx=1 + 0.12 * math.sin(math.pi * k), eyes="closed", mouth="o")
+                props.append(("puff", fl[0] + 0.3, fl[1], 0.2 + 0.3 * k, 1 - k))
+                b.update(fluff=1.0, eyes="wide", mouth="o", x=b["x"] - 0.25 * _eo(k))
+            else:  # she laughs; he stands there, fur blown back, then laughs too
+                _laugh(a, t)
+                b.update(x=b["x"] - 0.25, eyes="sad" if t < 4.6 else "happy", mouth="grin", fluff=max(0.0, 1 - (t - 3.75)))
+            if t >= 3.35:
+                fal = 0.0
+                u = _seg(t, 3.35, 4.6)
+                props += [("star", fl[0] + (0.4 + 1.1 * u) * math.cos(k * 1.26 + 0.3), fl[1] + 1.4 * u * u - 0.5 * u
+                           + 0.3 * math.sin(k * 1.26 + 0.3), 0.13 * (1 - u), BUDDY_COL["pink"], 1 - u)
+                          for k in range(5)] if u < 1 else []
+        if fl and fal > 0:
+            props.append(("flower", fl[0], fl[1], fl[2], BUDDY_COL["pink"], fal, fl[3]))
+    elif how == "song":
+        u = t - 1.0
+        cracked = not ok and 2.9 <= t < 3.35
+        if 1.0 <= t < 4.3 and (ok or t < 3.35):
+            beat = abs(math.sin(u * math.pi * 1.6))
+            b.update(mouth="o" if cracked else "sing", talk=0.4 + 0.6 * beat, look=(1, -0.2),
+                     eyes="wide" if cracked else "closed" if beat > 0.85 else "happy",
+                     x=bx1 + 0.08 * math.sin(u * 3.2), sy=1.12 if cracked else 1 + 0.03 * beat)
+            props += [("note", b["x"] + 0.5 + 1.3 * w, -0.6 - 1.1 * w + 0.12 * math.sin(9 * w), 0.2,
+                       BUDDY_COL["coral"] if cracked else BUDDY_COL[_COLS[k % 6]], math.sin(math.pi * w))
+                      for k in range(4) for w in [(u * 0.6 + k * 0.25) % 1]]
+            if ok:  # she sways along with him
+                a.update(x=a["x"] + 0.07 * math.sin(u * 3.2 + 0.5), eyes="happy" if u > 1.0 else "open", mouth="smile")
+            elif cracked:
+                a.update(eyes="wide", mouth="o")
+        elif not ok and t >= 3.35:  # she can't help it; he's sheepish, then laughs too
+            _laugh(a, t)
+            b.update(eyes="sad" if t < 4.5 else "happy", mouth="grin", look=(0.3, 0.6) if t < 4.5 else (1, 0))
+            if t >= 4.5:
+                _laugh(b, t + 0.3)
+        if ok and t >= 4.3:  # they sway together, smiling
+            for bd, k in ((a, 0.5), (b, 0.0)):
+                bd.update(x=bd["x"] + 0.06 * math.sin(t * 3.2 + k), eyes="happy", mouth="grin")
+    elif how == "trick":
+        if 1.0 <= t < 1.6:  # watch this: he puffs up, a little bounce, a crouch
+            b.update(sx=1.06, mouth="grin", look=(1, -0.2), y=-0.12 * _arc(_seg(t, 1.0, 1.3)),
+                     sy=1 - 0.1 * _seg(t, 1.4, 1.6))
+            a.update(eyes="wide" if t > 1.3 else "open")
+        elif 1.6 <= t < 2.5:  # up, and over
+            q = (t - 1.6) / 0.9
+            b.update(y=-1.7 * _arc(q), spin=2 * math.pi * _eio(q) * (1.0 if ok else 1.3), eyes="closed", mouth="grin",
+                     sy=1 + 0.08 * _arc(q))
+            a.update(eyes="wide", mouth="o", look=(b["x"] - a["x"], -1.6 * _arc(q) - 0.2))
+        elif t >= 2.5 and ok:  # a perfect landing and a bow; she claps
+            k = _seg(t, 2.5, 2.8)
+            b.update(sy=1 - 0.15 * math.sin(math.pi * k), sx=1 + 0.08 * math.sin(math.pi * k), eyes="happy", mouth="grin",
+                     spin=0.3 * math.sin(math.pi * _seg(t, 3.0, 3.7)))
+            props += _spark(b["x"], -0.9, _seg(t, 2.5, 3.1), 6, 0.8, 0.18)
+            _cheer(a, (t - 2.7) % 0.8, 2, 0.35, 0.8)
+        elif t >= 2.5:  # over-rotated: flat on his face, seeing stars; she laughs, he gets up sheepish
+            k = _seg(t, 2.5, 2.7)
+            up = _eio(_seg(t, 3.5, 3.9))
+            b.update(spin=2.6 * math.pi - 0.6 * math.pi * up, sy=1 - (0.22 - 0.2 * up) * (0.5 + 0.5 * k),
+                     sx=1 + 0.18 * (1 - up), eyes="closed" if t < 3.6 else "sad", mouth="o" if t < 3.6 else "grin",
+                     y=0.12 * (1 - up))
+            dz = _seg(t, 2.6, 3.6)
+            if 0 < dz < 1:
+                hx, hy = _top(b, 0.0)
+                props += [("star", hx + 0.42 * math.cos(t * 6 + 2.1 * k_), hy - 0.15 + 0.1 * math.sin(t * 6 + 2.1 * k_),
+                           0.13, BUDDY_COL[("gold", "pink", "sky")[k_]], math.sin(math.pi * dz)) for k_ in range(3)]
+            _laugh(a, t)
+            if t > 4.3:
+                _laugh(b, t)
+    else:  # talk: chest out, he tells her how great he is
+        if 1.0 <= t < 4.3:
+            j = int((t - 1.05) // 1.0)
+            b.update(sx=1.1, sy=1.05, mouth="talk", talk=1.0, look=(1, -0.1), x=bx1 + 0.1,
+                     y=-0.15 * _arc(_c(((t - 1.05) % 1.0) / 0.3)))
+            a.update(eyes="happy" if (ok and j >= 2) else "squint" if (not ok and j >= 1) else "open")
+        elif ok:  # she's won over; he hops for joy
+            a.update(eyes="happy", mouth="grin", x=a["x"] + 0.04 * math.sin(t * 9))
+            _cheer(b, (t - 4.4) % 1.0, 2, 0.35, 1.0)
+        else:  # she laughs; he deflates, then laughs along
+            _laugh(a, t)
+            b.update(sx=0.95, sy=0.96, eyes="sad" if t < 5.2 else "happy", mouth="grin")
+            if t >= 5.2:
+                _laugh(b, t)
+    return _home(bods, t, D, 0.7), props
+
+
+def mv_football(t, D, v):
+    """Football, a penalty. The twin in goal, bouncing on his toes; the other places the ball, steps back, runs in
+    and shoots: into the top corner over his dive (the net bulges, the scorer jumps for joy, the keeper sits sadly in
+    the net), a save (he leaps and holds on: now he's the happy one), off the crossbar (a clang; they both laugh),
+    or over the bar and away across the screen: the keeper trots off to fetch it while the shooter holds its head."""
+    end = v["end"]
+    a, b = _duo()
+    bods, props, col = [a, b], [], (248, 250, 252)
+    gx, kx, spot = DUO_B - 0.6, DUO_B + 0.3, -0.75
+    T_K = 1.65
+    b.update(x=kx, look=(1, 0.2))
+    ball, bulge = (spot, GROUND - 0.19), 0.0
+    if t < 0.25:  # places the ball
+        a.update(look=(-1, 0.6))
+    elif t < 0.9:  # steps back to run up
+        _run(a, DUO_A, DUO_A + 0.8, (t - 0.25) / 0.65, 0.8)
+        a["look"] = (-1, 0.3)
+    elif t < 1.2:  # eyes on the goal
+        a.update(x=DUO_A + 0.8, look=(-1, -0.2), sy=1 - 0.04 * _seg(t, 1.0, 1.2))
+    elif t < T_K:  # the run-up
+        _run(a, DUO_A + 0.8, spot + 0.62, (t - 1.2) / (T_K - 1.2), 0.65)
+    else:
+        a.update(x=spot + 0.62)
+    if t < T_K:  # the keeper, on his toes
+        b.update(y=-0.08 * abs(math.sin(t * 6)), eyes="wide" if t > 1.2 else "open", look=(spot - kx, 0.4))
+        return _home(bods, t, D, 0.4), props + [("goal", gx, -1, 0.0, 1.0), ("ball", *ball, 0.2, col), _shade(*ball)]
+    u = t - T_K
+    k = _seg(u, 0.0, 0.12)  # the kick: a lunge
+    a.update(sx=1 + 0.1 * math.sin(math.pi * k), spin=-0.25 * math.sin(math.pi * k), mouth="o" if u < 0.4 else a["mouth"])
+    if end in ("goal", "save"):
+        TF = 0.45
+        tgt = (gx - 0.4, -0.95) if end == "goal" else (kx - 0.05, -0.85)
+        if u < TF:
+            ball = _fly(u / TF, (spot, GROUND - 0.19), tgt, 0.5)
+        dv = _seg(u, 0.1, 0.45)  # the keeper's leap
+        if end == "goal":
+            b.update(y=-0.35 * _arc(dv), spin=0.5 * math.sin(math.pi * dv), eyes="wide", mouth="o", x=kx + 0.2 * _eo(dv))
+            if u >= TF:  # in the net: it bulges, and the ball drops inside
+                w = u - TF
+                bulge = math.exp(-w * 3) * math.sin(w * 14) * 0.8 + 0.3 * math.exp(-w * 2)
+                ball = (gx - 0.4 - 0.25 * _eo(w / 0.5), GROUND - 0.19 - max(0.0, 1.1 - 1.1 * (w / 0.45) ** 2)
+                        - _bounce(max(0.0, w - 0.45), 0.3))
+                _cheer(a, w % 0.85, 2, 0.5, 0.85)
+                a.update(eyes="happy", mouth="grin", spin=0.0)
+                props += _spark(a["x"], -1.0, _c(w / 0.7), 6, 0.8, 0.18)
+                if w > 0.5:
+                    _sad(b, w - 0.5)
+                    b["look"] = (gx - 0.4 - b["x"], 0.8)
+        else:
+            b.update(y=-0.75 * math.sin(math.pi / 2 * _c(u / TF)) * (1 - _seg(u, TF + 0.1, TF + 0.45)), eyes="wide",
+                     mouth="o")
+            if u >= TF:  # caught! on his head, and he's the happy one
+                w = u - TF
+                ball = _top(b)
+                b.update(eyes="happy", mouth="grin")
+                if w > 0.4:
+                    _cheer(b, (w - 0.4) % 0.85, 2, 0.4, 0.85)
+                props += _spark(ball[0], ball[1] - 0.2, _c(w / 0.6), 6, 0.7, 0.17)
+                if w > 0.3:
+                    _sad(a, w - 0.3)
+    elif end == "bar":
+        TF = 0.5
+        bar = (gx, -1.6)
+        if u < TF:
+            ball = _fly(u / TF, (spot, GROUND - 0.19), bar, 0.4)
+            b.update(y=-0.4 * _arc(_seg(u, 0.15, 0.5)), eyes="wide", mouth="o")
+        else:  # CLANG: back out, bouncing to the shooter
+            w = u - TF
+            ball = (bar[0] + (spot + 0.25 - bar[0]) * _eo(w / 1.0), GROUND - 0.19 - (GROUND - 0.19 - bar[1]) * max(
+                0.0, 1 - (w / 0.4) ** 2) - _bounce(max(0.0, w - 0.4), 0.4))
+            props += _spark(bar[0], bar[1], _c(w / 0.5), 6, 0.6, 0.15)
+            for bd in bods:
+                if w < 0.6:
+                    bd.update(eyes="wide", mouth="o", sy=bd["sy"] * (1 - 0.05 * math.sin(math.pi * w / 0.6)))
+                else:
+                    _laugh(bd, t + (0.3 if bd is b else 0.0))
+    else:  # over the bar, and far away
+        L = _far_x(v, -1)
+        qg = (spot - gx) / (spot - L)  # high enough to clear the bar
+        ball = _lost(u, b, (spot, GROUND - 0.19), L, -1, max(4.5, 3.1 / (4 * qg * (1 - qg))), 1.5, DUO_B)
+        if u < 0.5:
+            b.update(y=-0.3 * _arc(_seg(u, 0.1, 0.5)))
+        if u > 0.35:  # the shooter holds its head: so close
+            _sad(a, u - 0.35)
+            if u > 2.6:
+                a.update(eyes="open", mouth="smile", look=(ball[0] - a["x"], ball[1] - _ctr(a)[1]))
+    for bd in bods:
+        if bd["look"] in ((1, 0), (-1, 0), (1, 0.2)):
+            bd["look"] = (ball[0] - bd["x"], ball[1] - _ctr(bd)[1])
+    props += [("goal", gx, -1, bulge, 1.0), ("ball", *ball, 0.2, col), _shade(*ball)]
+    return _home(bods, t, D, 0.4), props
+
+
+# hide and seek: places to hide (in R from home): peeking out, hidden, where the seeker stands to look, and what it
+# hides behind (cut away). With no screen to plan round (a test), the screen's two edges just past the window.
+_SEEK_SPOTS = ({"peek": (-6.0, 0.0), "hide": (-7.2, 0.0), "near": (-3.8, 0.0), "rect": (-99.0, -99.0, -6.4, 99.0)},
+               {"peek": (6.2, 0.0), "hide": (7.4, 0.0), "near": (4.0, 0.0), "rect": (6.6, -99.0, 99.0, 99.0)})
+
+
+def _trip(p, q):
+    """Seconds to hop from p to q."""
+    return 0.35 + math.hypot(q[0] - p[0], q[1] - p[1]) / 14
+
+
+def _seek_plan(v, spots=None, rnd=None):
+    """Hide and seek over the whole screen, planned start to end: the seeker shuts its eyes and counts, nodding,
+    while the other hops off and hides (behind the taskbar, the pill, a window, the screen's edge), peeking out now
+    and then; the seeker looks round, checks a place or two, and finds it: a peek at the wrong moment, a jolt, out it
+    pops, they laugh and hop home. Or, its back turned, the hider slips out and races home first: home free.
+    -> {"D", "keys": a track for each [(t, (x, y), how)], "ev": [(t0, t1, who, what)], "behind"}"""
+    rnd = rnd or random.Random(7)
+    spots = list(spots or _SEEK_SPOTS)
+    h = 0 if v["who"] == "a" else 1
+    s_ = 1 - h
+    home = [(DUO_A, 0.0), (DUO_B, 0.0)]
+    hide = rnd.choice(spots)
+    decoys = rnd.sample([p for p in spots if p is not hide], min(2, len(spots) - 1))
+    end = v["end"] if decoys else "found"
+    ev, behind = [(0.0, 0.6, h, "grin")], []
+    # the hider runs off and hides
+    th = 0.6 + _trip(home[h], hide["peek"])
+    hidden = th + 0.35
+    count_end = max(3.0, hidden + 0.5)
+    ev.append((0.45, count_end, s_, "count"))
+    # the seeker: ready or not... then the places it checks
+    S = [(0.0, home[s_], "hop"), (count_end + 0.8, home[s_], "hop")]
+    ev.append((count_end, count_end + 0.8, s_, "around"))
+    t, pos, slip = count_end + 0.8, home[s_], None
+    for j, d_ in enumerate(decoys):
+        if end == "home free" and j == len(decoys) - 1:
+            slip = t  # as it heads off to look here, the hider slips out
+        ta = t + _trip(pos, d_["near"])
+        S.append((ta, d_["near"], "hop"))
+        ev.append((ta, ta + 1.1, s_, "around"))
+        S.append((ta + 1.1, d_["near"], "hop"))
+        t, pos = ta + 1.1, d_["near"]
+    H = [(0.0, home[h], "hop"), (0.6, home[h], "hop"), (th, hide["peek"], "hop"), (hidden, hide["hide"], "slide")]
+    behind.append((th - 0.15, 1e9, h, hide["rect"]))
+    out_at = slip + 0.3 if end == "home free" else t + _trip(pos, hide["near"]) + 0.35
+    tp = hidden + 1.3
+    while tp < out_at - 1.8:  # now and then it peeks out
+        H += [(tp, hide["hide"], "slide"), (tp + 0.25, hide["peek"], "slide"), (tp + 0.95, hide["peek"], "slide"),
+              (tp + 1.2, hide["hide"], "slide")]
+        ev.append((tp + 0.2, tp + 0.95, h, "peek"))
+        tp += 2.7
+    if end == "found":
+        ta = t + _trip(pos, hide["near"])
+        S.append((ta, hide["near"], "hop"))
+        tp = ta + 0.35  # it peeks just as the seeker arrives: caught
+        nx, ny = hide["near"]
+        px_, py_ = hide["peek"]
+        out = (px_ + (nx - px_) * 0.45, py_ + (ny - py_) * 0.45)
+        H += [(tp, hide["hide"], "slide"), (tp + 0.25, hide["peek"], "slide"), (tp + 0.95, out, "hop")]
+        behind[-1] = behind[-1][:1] + (tp + 0.75,) + behind[-1][2:]
+        ev += [(tp, tp + 0.95, h, "caught"), (tp + 0.25, tp + 1.0, s_, "wide"), (tp + 1.0, tp + 2.1, h, "laugh"),
+               (tp + 1.1, tp + 2.1, s_, "laugh")]
+        t = tp + 2.1
+        H += [(t, out, "hop"), (t + _trip(out, home[h]), home[h], "hop")]
+        S += [(t, hide["near"], "hop"), (t + _trip(hide["near"], home[s_]), home[s_], "hop")]
+        D = max(H[-1][0], S[-1][0]) + 0.6
+    else:  # home free: it races home while the seeker's back is turned
+        tl = slip + 0.3
+        thome = tl + 0.25 + _trip(hide["peek"], home[h])
+        H += [(tl, hide["hide"], "slide"), (tl + 0.25, hide["peek"], "slide"), (thome, home[h], "hop")]
+        behind[-1] = behind[-1][:1] + (tl + 0.5,) + behind[-1][2:]
+        ev.append((thome, thome + 1.6, h, "cheer"))
+        t_see = max(t, thome - 0.3)
+        ev.append((t_see, t_see + 0.5, s_, "wide"))
+        ts = t_see + 0.5 + _trip(pos, home[s_])
+        S += [(t_see + 0.5, pos, "hop"), (ts, home[s_], "hop")]
+        ev += [(ts, ts + 1.0, s_, "sad"), (ts + 1.0, ts + 2.0, s_, "laugh"), (ts + 1.0, ts + 2.0, h, "laugh")]
+        D = ts + 2.2
+    keys = [None, None]
+    keys[h], keys[s_] = H, S
+    return {"D": D, "keys": keys, "ev": ev, "behind": behind}
+
+
+def _keys(track, t):
+    """Where a body is at t on its track [(t, (x, y), how)], hopping (or sliding) from one place to the next. -> (x, y,
+    how far up in its hop 0..1, the way it's going)."""
+    if t <= track[0][0]:
+        return track[0][1][0], track[0][1][1], 0.0, 0.0
+    for (t0, p0, _), (t1, p1, how) in zip(track, track[1:]):
+        if t < t1:
+            q = (t - t0) / max(1e-6, t1 - t0)
+            dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+            if not dx and not dy:
+                return p0[0], p0[1], 0.0, 0.0
+            if how == "slide":
+                e = _eio(q)
+                return p0[0] + dx * e, p0[1] + dy * e, 0.0, 0.0
+            n = max(1, round(math.hypot(dx, dy) / 3.2))
+            hop = _arc((q * n) % 1)
+            return p0[0] + dx * q, p0[1] + dy * q - 0.7 * hop, hop, (1.0 if dx > 0 else -1.0) if abs(dx) > 0.3 else 0.0
+    return track[-1][1][0], track[-1][1][1], 0.0, 0.0
+
+
+def mv_seek(t, D, v):
+    """Hide and seek, all over the screen: _seek_plan says who goes where and when; this is how it looks."""
+    P = v.get("plan") or _seek_plan(v)
+    a, b = _duo()
+    bods, props = [a, b], []
+    for i, bd in enumerate(bods):
+        x, y, hop, way = _keys(P["keys"][i], t)
+        bd.update(x=x, y=y, sy=1 + 0.07 * hop, sx=1 - 0.04 * hop)
+        if way:
+            bd["look"] = (way, 0.1)
+    for t0, t1, i, what in P["behind"]:
+        if t0 <= t < t1:
+            bods[i]["behind"] = what
+    for t0, t1, i, what in P["ev"]:
+        if not t0 <= t < t1:
+            continue
+        bd, other = bods[i], bods[1 - i]
+        if what == "count":  # eyes shut, counting: a nod for every number
+            bd.update(eyes="closed", look=(0.0, 0.3), mouth="talk", talk=0.6,
+                      sy=bd["sy"] * (1 - 0.045 * max(0.0, math.sin(t * 8.4))))
+        elif what == "around":  # where could it be?
+            bd.update(look=(math.sin((t - t0) * 3.4), -0.15), eyes="open")
+        elif what == "grin":
+            bd.update(eyes="happy", mouth="grin", look=(other["x"] - bd["x"], 0.0))
+        elif what == "peek":
+            bd.update(eyes="wide", look=(other["x"] - bd["x"], other["y"] - bd["y"]))
+        elif what == "caught":
+            bd.update(eyes="wide", mouth="o", look=(other["x"] - bd["x"], other["y"] - bd["y"]))
+        elif what == "wide":  # there you are! a jolt
+            bd.update(eyes="wide", mouth="o", y=bd["y"] - 0.15 * _arc(_c((t - t0) / 0.3)))
+        elif what == "laugh":
+            _laugh(bd, t + i * 0.4)
+        elif what == "cheer":
+            _cheer(bd, (t - t0) % 0.8, 2, 0.4, 0.8)
+        elif what == "sad":
+            _sad(bd, t - t0)
+    return bods, props
+
+
+def far_split(bodies, props):
+    """Out on the screen, away from home: the ones that go in windows of their own, so they can go anywhere (one far
+    off fetching a ball or hiding behind something; a ball hit far). -> (bodies here, things here, outs): outs[0] and
+    outs[1] each body's own window, outs[2] things on their own: [x, y, bodies, things, behind, on the floor]."""
+    outs, here_b, here_p = [None, None, None], [], []
+    for i, b in enumerate(bodies):
+        if i < 2 and (abs(b["x"]) > 4.4 or not -3.6 < b["y"] < 1.2 or b.get("behind")):
+            fl = bool(b.get("floor")) and -1.2 < b["y"] < 0.6
+            ay = 0.0 if fl else b["y"]
+            outs[i] = [b["x"], ay, [dict(b, x=0.0, y=b["y"] - ay, twin=i > 0)], [], b.get("behind"), fl]
+            b = dict(b, away=True)
+        here_b.append(b)
+    for q in props:
+        x, y = q[1], q[2]
+        if abs(x) <= 4.7 and -5.5 < y < 3.0:
+            here_p.append(q)
+            continue
+        g = min((o for o in outs[:2] if o), key=lambda o: math.hypot(x - o[0], y - o[1]), default=None)
+        if g is None or math.hypot(x - g[0], y - g[1]) > 3.5:
+            if outs[2] is None:
+                outs[2] = [x, 0.0 if -5.5 < y < 3.0 else y, [], [], None, True]
+            g = outs[2]
+        g[3].append((q[0], x - g[0], y - g[1]) + tuple(q[3:]))
+    return here_b, here_p, outs
 
 
 # --- at work: while she thinks and works it busies itself, one little story at a time, in turn ---
@@ -10578,7 +11075,12 @@ def buddy_catalog():
     add("split", "split", 1.3, mv_split, style=("ease", "spring", "pop"))
     add("merge", "merge", 1.1, mv_merge, style=("rush", "hop", "glide"))
     add("catch", "duo", _catch_d, mv_catch, style=tuple(_PLAN), n=(3, 4, 5), col=cols)
-    add("cricket", "duo", 4.8, mv_cricket, end=("six", "four", "bowled", "caught"), col=("coral", "gold"))
+    add("cricket", "duo", lambda v: 4.8 if v["end"] in ("bowled", "caught") else
+        2.15 + _fetch_d(1.5 if v["end"] == "six" else 0.9, v["far"], DUO_A) + 0.3, mv_cricket,
+        end=("six", "four", "bowled", "caught"), col=("coral", "gold"), far=(12, 22, 36))
+    add("football", "duo", lambda v: 1.65 + (_fetch_d(1.5, v["far"], DUO_B) + 0.3 if v["end"] == "over" else 2.9),
+        mv_football, end=("goal", "save", "bar", "over"), far=(12, 22, 36))
+    add("impress", "duo", 7.0, mv_impress, how=("flower", "song", "trick", "talk"), end=("charmed", "giggle"))
     add("balloon pop", "duo", lambda v: 1.7 + 1.15 * v["hits"] + 1.1 + 1.9, mv_balloonpop, col=cols, hits=(3, 4))
     add("keepy-uppy", "duo", lambda v: 0.4 + 0.78 * v["n"] + 1.5, mv_keepy, n=(4, 6), end=("miss", "catch"),
         col=("gold", "mint", "sky"))
@@ -10593,7 +11095,7 @@ def buddy_catalog():
     add("seesaw", "duo", lambda v: 0.8 * v["n"], mv_seesaw, n=(3, 4))
     add("bubble pass", "duo", 4.0, mv_bubblepass, dir=lr)
     add("leapfrog", "duo", 3.2, mv_leapfrog)
-    add("hide and seek", "duo", 4.0, mv_hide, who=("a", "b"))
+    add("hide and seek", "duo", lambda v: _seek_plan(v)["D"], mv_seek, who=("a", "b"), end=("found", "home free"))
     return cat
 
 
@@ -10614,13 +11116,15 @@ def system_idle_s():
 
 
 _FLIP_X = {"balloon": (1, 5), "table": (1, 2), "rope": (1, 3)}  # which numbers of a toy are x (the rest: 1 only)
-_FLIP_A = {"bat": 3, "paddle": 3, "disc": 3, "hoop": 3, "brush": 3}  # and which is an angle or a facing
+_FLIP_A = {"bat": 3, "paddle": 3, "disc": 3, "hoop": 3, "brush": 3, "flower": 6, "goal": 2}  # and which
+# is an angle or a facing
 
 
 def _flip(bodies, props):
     """The same act, mirrored: the twin plays on the right (the buddy rests near the screen's left edge)."""
     bodies = [dict(b, x=-b["x"], mirror=not b["mirror"], look=None if b["look"] is None else (-b["look"][0], b["look"][1]),
-                   spin=-b.get("spin", 0.0), **({"spots": [(-sp[0],) + tuple(sp[1:]) for sp in b["spots"]]} if "spots" in b else {}))
+                   spin=-b.get("spin", 0.0), **({"spots": [(-sp[0],) + tuple(sp[1:]) for sp in b["spots"]]} if "spots" in b else {}),
+                   **({"behind": (-b["behind"][2], b["behind"][1], -b["behind"][0], b["behind"][3])} if b.get("behind") else {}))
               for b in bodies]
     out = []
     for q in props:
@@ -10663,11 +11167,37 @@ def screen_free():
     return not (r.left <= 0 and r.top <= 0 and r.right >= u32.GetSystemMetrics(0) and r.bottom >= u32.GetSystemMetrics(1))
 
 
+def work_area(W, H):
+    """The main screen less the taskbar, in pixels: (left, top, right, bottom)."""
+    r = wintypes.RECT()
+    if sys.platform == "win32" and u32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0):
+        return r.left, r.top, r.right, r.bottom
+    return 0, 0, W, H
+
+
+def front_window():
+    """The window in front as you see it (no invisible borders): (left, top, right, bottom), or None when it's ZEHEN,
+    the desktop, minimized or maximized (then the screen's own edges are the places to hide)."""
+    if sys.platform != "win32":
+        return None
+    h, r = u32.GetForegroundWindow(), wintypes.RECT()
+    if not h or window_pid(h) == os.getpid() or u32.IsZoomed(h) or u32.IsIconic(h) or not u32.IsWindowVisible(h):
+        return None
+    cls = ctypes.create_unicode_buffer(32)
+    u32.GetClassNameW(h, cls, 32)
+    if cls.value in ("Progman", "WorkerW", "Shell_TrayWnd"):
+        return None
+    if ctypes.windll.dwmapi.DwmGetWindowAttribute(ctypes.c_void_p(h), 9, ctypes.byref(r), ctypes.sizeof(r)) != 0 and \
+            not u32.GetWindowRect(h, ctypes.byref(r)):
+        return None
+    return (r.left, r.top, r.right, r.bottom) if r.right - r.left > 0 and r.bottom - r.top > 0 else None
+
+
 class BuddyArt:
     """ZEHEN's mascot, painted each frame with numpy and cv2 in a few milliseconds: the cyan drop with its point, soft
     and furry (a fringe of fine strands that sway as it breathes and trail behind when it moves, a furry texture, a
     soft sheen), white eyes that follow you, pink cheeks, a real soft shadow. It can be two (its twin, mirrored), it
-    has toys and signs (balls, notes, hearts, bubbles, balloons, speech bubbles), and a mouth that shapes every sound
+    has toys and signs (balls, notes, bubbles, balloons, a flower), and a mouth that shapes every sound
     of her voice. Every pose blends with easing (never a snap), hops have a crouch before and a wobble after, and only
     the pixels a layer covers are painted, so it stays light on the PC."""
     DARK, MID, LIGHT_C, TIP = (np.array(c, np.float32) for c in ((7, 104, 134), (23, 188, 214), (120, 236, 252),
@@ -10704,9 +11234,6 @@ class BuddyArt:
                      int((py_ + ln * math.sin(ang)) * 16)), float(rng.uniform(0.4, 1.0)), 1, cv2.LINE_AA, 4)
         tex = cv2.GaussianBlur(tex, (0, 0), 0.45)
         self.tex = (tex - tex.mean()) / (tex.std() + 1e-6)
-        t = np.linspace(0, 2 * np.pi, 40, endpoint=False)  # a heart of radius about 1
-        self._heart = np.stack([16 * np.sin(t) ** 3, -(13 * np.cos(t) - 5 * np.cos(2 * t) - 2 * np.cos(3 * t)
-                                                       - np.cos(4 * t))], 1) / 17
 
     def _ease(self, key, target, rate):
         v = self.sm.get(key, target)
@@ -10772,9 +11299,15 @@ class BuddyArt:
             o += rgb * al[..., None]
             oa *= 1 - al
             oa += al
-        where = {i: self._body(i, bodies[i], a, R, now, dt, over)  # the ones behind first
-                 for i in sorted(range(len(bodies)), key=lambda i: (not bodies[i]["back"], i))}
-        self._props(a, over, *where[0], now)
+        where = {i: self._body(i, bodies[i], a, R, now, dt, over)  # the ones behind first; one out on the screen
+                 for i in sorted(range(len(bodies)), key=lambda i: (not bodies[i]["back"], i))  # (in a window of its
+                 if not bodies[i].get("away")}  # own) only keeps its place here, for when it comes back
+        for i, b in enumerate(bodies):
+            if b.get("away"):
+                self.sm[f"{i}:x"], self.sm[f"{i}:y"] = b["x"] * R, b["y"] * R
+                self.sm.pop(f"{i}:_bx", None), self.sm.pop(f"{i}:_by", None)
+        if 0 in where:
+            self._props(a, over, *where[0], now)
         self._things(a["props"], over, R, now)
         bgra = np.empty((N, N, 4), np.uint8)
         bgra[..., :3] = np.clip(out_rgb[..., ::-1], 0, 255)  # already premultiplied, as UpdateLayeredWindow wants
@@ -10784,10 +11317,11 @@ class BuddyArt:
     def _body(self, i, b, a, R, now, dt, over):
         """One of it: shadow, glow, the furry drop, its coat and its face. Returns its centre and radius."""
         N, B, s, K, local = self.N, self.B, self.s, f"{i}:", self._local
-        mode, calm, main = a["mode"], a["calm"], i == 0
-        boy = 0.0 if main else self.sm.get(K + "boy", 0.0)  # the twin turns blue as it splits off: a boy
-        if not main:
-            self.sm[K + "boy"] = boy = boy + (1 - boy) * 0.07
+        mode, calm, main = a["mode"], a["calm"], i == 0 and not b.get("twin")  # (twin: him, alone out on the screen)
+        boy = 0.0 if main else self.sm.get(K + "boy", 1.0 if b.get("twin") else 0.0)  # the twin turns blue as it
+        if not main:  # splits off: a boy
+            boy += (1 - boy) * 0.07
+        self.sm[K + "boy"] = boy
         DARK, MID, LIGHT_C, TIP = (c0 + (c1 - c0) * boy for c0, c1 in (
             (self.DARK, self.B_DARK), (self.MID, self.B_MID), (self.LIGHT_C, self.B_LIGHT), (self.TIP, self.B_TIP)))
         k = self._ease(K + "k", b["k"], 0.3)
@@ -10945,11 +11479,12 @@ class BuddyArt:
         blink = max(math.sin(math.pi * bl / 0.15) if bl < 0.15 else 0.0,  # now and then a double; the twin on its own
                     math.sin(math.pi * bl2 / 0.15) if bl2 < 0.15 else 0.0)
         eyes = "closed" if mode == "paused" else b["eyes"]
-        open_ = self._ease(K + "open", {"closed": 0.0, "squint": 0.45}.get(eyes, 1.0) * (1 - blink), 0.6)
+        open_ = self._ease(K + "open", {"closed": 0.0, "squint": 0.45, "sad": 0.8}.get(eyes, 1.0) * (1 - blink), 0.6)
         happy = self._ease(K + "happy", 1.0 if eyes == "happy" else 0.0, 0.3)
         wide = self._ease(K + "wide", 1.18 if eyes == "wide" or mode == "listening" else 1.0, 0.3)
         th_ = max(2, int(round(0.11 * R)))
-        boy = self.sm.get(K + "boy", 0.0) if i else 0.0
+        boy = self.sm.get(K + "boy", 0.0)
+        sad = self._ease(K + "sad", 1.0 if eyes == "sad" else 0.0, 0.25)
         for side in ((-0.30, 0.34) if b["mirror"] else (-0.34, 0.30)):
             ex, ey = cx + side * Rx + turn, cy + 0.04 * Ry
             if happy > 0.5:  # ^ ^
@@ -10974,13 +11509,14 @@ class BuddyArt:
                                              cv2.LINE_AA, 4))
             over(np.array((255, 158, 192), np.float32), cv2.GaussianBlur(ck.astype(np.float32) * (1 / 255), (0, 0),
                                                                          0.6 * self.s), 0.9 * (1 - 0.55 * boy), at)
-            if boy > 0.05:  # his brows: a little bolder, lifted when he's happy or surprised
-                lift = (0.05 if happy > 0.5 else 0.0) + 0.08 * (wide - 1) / 0.18
+            if boy > 0.05 or sad > 0.05:  # his brows: a little bolder, lifted when he's happy or surprised; and
+                lift = (0.05 if happy > 0.5 else 0.0) + 0.08 * (wide - 1) / 0.18  # sad, anyone's: up in the middle
                 o_ = -1 if side < 0 else 1  # toward the outside of the face
                 yb = ey - (0.43 + lift) * R
-                br = np.array([[ex + o_ * 0.16 * R, yb + 0.05 * R], [ex, yb - 0.03 * R], [ex - o_ * 0.14 * R, yb + 0.02 * R]])
-                over(self.INK, local(lambda m: cv2.polylines(m, [np.round(br * 16).astype(np.int32)], False, 255,
-                                                             max(1, int(round(0.075 * R))), cv2.LINE_AA, 4)), boy, at)
+                br = np.array([[ex + o_ * 0.16 * R, yb + (0.05 + 0.08 * sad) * R], [ex, yb - 0.03 * R],
+                               [ex - o_ * 0.14 * R, yb + (0.02 - 0.11 * sad) * R]])
+                over(self.INK, local(lambda m: cv2.polylines(m, [np.round(br * 16).astype(np.int32)], False, 255, max(
+                    1, int(round((0.05 + 0.025 * boy) * R))), cv2.LINE_AA, 4)), max(boy, sad), at)
         self._mouth(i, b, a, over, at, cx + turn - 0.02 * R, cy + 0.33 * R, R, now)
         if boy > 0.05:  # and his bow tie
             tx_, ty_ = cx + turn * 0.6, cy + 0.68 * Ry
@@ -10998,7 +11534,7 @@ class BuddyArt:
         too. Nothing else moves while she speaks."""
         K, m, talk = f"{i}:", b["mouth"], b["talk"]
         voice = a.get("voice") if i == 0 else None
-        op, rnd, wd, teeth, smile = 0.0, 0.3, 1.0, 0.0, 0.0
+        op, rnd, wd, teeth, smile, frown = 0.0, 0.3, 1.0, 0.0, 0.0, 0.0
         if voice is not None:
             loud, bright, hiss = voice
             op = _c((loud - 0.22) / 0.6)
@@ -11010,6 +11546,8 @@ class BuddyArt:
             smile = 1.0
         elif m == "closed":
             smile = 0.25
+        elif m == "frown":  # sad: the corners turned down
+            frown = 1.0
         elif m == "grin":
             op, rnd, wd, teeth, smile = 0.5, 0.0, 1.3, 0.5, 1.0
         elif m == "o":
@@ -11023,9 +11561,14 @@ class BuddyArt:
             op = talk * (0.3 + 0.7 * syl) if m == "talk" else 0.2 + 0.6 * talk
             rnd, smile = 0.5 + 0.5 * math.sin(now * 5.3 + i), 0.2
         rate = 0.6 if voice is not None else 0.35
-        op, rnd, wd, teeth, smile = (self._ease(K + n, v, rate) for n, v in (("op", op), ("rnd", rnd), ("wd", wd),
-                                                                              ("teeth", teeth), ("smile", smile)))
+        op, rnd, wd, teeth, smile, frown = (self._ease(K + n, v, rate) for n, v in (
+            ("op", op), ("rnd", rnd), ("wd", wd), ("teeth", teeth), ("smile", smile), ("frown", frown)))
         p = self._p
+        if op < 0.07 and frown > 0.4:  # a sad little mouth
+            over(self.INK, self._local(lambda mm: cv2.ellipse(mm, p(mx, my + 0.07 * R), p(R * 0.1, R * 0.06 * frown), 0,
+                                                              200, 340, 255, max(1, int(round(0.055 * R))),
+                                                              cv2.LINE_AA, 4)), 1.0, at)
+            return
         if op < 0.07:  # lips together: a smile, or a soft line
             hh = R * (0.025 + 0.055 * smile)
             over(self.INK, self._local(lambda mm: cv2.ellipse(mm, p(mx, my - 0.03 * R), p(R * (0.09 + 0.04 * smile), hh),
@@ -11439,6 +11982,42 @@ class BuddyArt:
                             for a_ in (math.radians(18 + 72 * k_) for k_ in range(5))]), al)
                         over(np.array((250, 204, 21), np.float32), full(lambda m: cv2.circle(
                             m, p(fx, fy), int(0.065 * R * 16) + 1, 255, -1, cv2.LINE_AA, 4)), al)
+            elif kind == "flower":  # held out: a green stem, five petals round a gold centre
+                z, col, al, an = q[3] * R, np.array(q[4], np.float32), q[5], math.radians(q[6])
+                if al <= 0.01:
+                    continue
+                ex_, ey_ = x - math.sin(an) * 2.2 * z, y + math.cos(an) * 2.2 * z
+                over(np.array((74, 222, 128), np.float32), full(lambda m: (
+                    cv2.line(m, p(x, y), p(ex_, ey_), 255, max(1, int(round(0.2 * z))), cv2.LINE_AA, 4),
+                    cv2.ellipse(m, p((x + ex_) / 2 + 0.3 * z, (y + ey_) / 2), p(0.32 * z, 0.14 * z), -30, 0, 360, 255, -1,
+                                cv2.LINE_AA, 4))), al)
+                over(col, full(lambda m: [cv2.circle(m, p(x + 0.55 * z * math.cos(a_), y + 0.55 * z * math.sin(a_)),
+                                                     int(0.4 * z * 16), 255, -1, cv2.LINE_AA, 4)
+                                          for a_ in (an + k_ * 1.2566 for k_ in range(5))]), al)
+                over(np.array((250, 204, 21), np.float32), full(lambda m: cv2.circle(
+                    m, p(x, y), int(0.3 * z * 16), 255, -1, cv2.LINE_AA, 4)), al)
+            elif kind == "goal":  # a football goal side on: the post, the bar running back, the net (it bulges)
+                sd, bulge, al = q[2], q[3], q[4]
+                if al <= 0.01:
+                    continue
+                top, gy = self.cy - 1.6 * R, self.cy + GROUND * R
+                xb, xf = x + sd * 1.0 * R, x + sd * (1.25 + 0.35 * bulge) * R
+                lw2 = max(2, int(round(0.1 * R)))
+
+                def mesh(m):
+                    for k_ in range(1, 7):
+                        u_ = k_ / 7
+                        cv2.line(m, p(x + (xb - x) * u_, top), p(x + (xf - x) * u_, gy), 255, 1, cv2.LINE_AA, 4)
+                    for k_ in range(1, 6):
+                        v_ = k_ / 6
+                        yy = top + (gy - top) * v_
+                        cv2.line(m, p(x, yy), p(xb + (xf - xb) * v_ + sd * 0.2 * R * bulge * math.sin(math.pi * v_), yy),
+                                 255, 1, cv2.LINE_AA, 4)
+                over(np.array((226, 232, 240), np.float32), full(mesh), 0.4 * al)
+                over(np.array((248, 250, 252), np.float32), full(lambda m: (
+                    cv2.line(m, p(x, gy), p(x, top), 255, lw2, cv2.LINE_AA, 4),
+                    cv2.line(m, p(x, top), p(xb, top), 255, lw2, cv2.LINE_AA, 4),
+                    cv2.line(m, p(xb, top), p(xf, gy), 255, max(1, lw2 // 2), cv2.LINE_AA, 4))), al)
             elif kind == "note":
                 z, col, al = q[3] * R * 1.35, np.array(q[4], np.float32), q[5]
 
@@ -11954,6 +12533,8 @@ class HUD:
             self.aura.close()
         if getattr(self, "sprite", None):
             self.sprite.close()
+        for sp, _ in getattr(self, "_far", []):
+            sp.close()
         if sys.platform == "win32":
             ctypes.windll.winmm.timeEndPeriod(1)
         self.root.destroy()
@@ -12166,6 +12747,7 @@ class HUD:
         if spot is None:
             if getattr(self, "sprite", None):
                 self.sprite.hide()
+                self.paint_far(now, [None] * 3, 0, 0, 0, {})
             return
         x, y = spot
         age = now - a["seen"]
@@ -12312,13 +12894,45 @@ class HUD:
             lk = b["look"] or (b0["x"] - b["x"], 0.0)
             g = math.hypot(*lk) or 1
             return dict(b, look=(lk[0] / g, lk[1] / g))
-        img = art.frame(now, {"bodies": [unit(b0)] + [unit(b) for b in bodies[1:]], "props": act["props"] if act else [],
+        bodies, props, outs = [unit(b0)] + [unit(b) for b in bodies[1:]], act["props"] if act else [], [None] * 3
+        if act and home and kind == "life":  # some may be out on the screen, away from home
+            bodies, props, outs = far_split(bodies, props)
+        img = art.frame(now, {"bodies": bodies, "props": props,
                               "kind": kind, "t": act["t"] if act else 0.0,
                               "ball": act.get("ball", (0.0, 0.0)) if act else (0.0, 0.0), "mode": mode,
                               "level": (v.level if v and mode == "listening" else 0.0),
                               "voice": v.mouth_now() if v and mode == "speaking" else None,
                               "tip": (x - cx, y - cy) if busy else None, "calm": reduce_motion(), "home": home}, R)
         self.sprite.show(img, cx - art.cx, cy - art.cy, now)
+        self.paint_far(now, outs, cx, cy, R, {"kind": kind, "t": act["t"] if act else 0.0, "ball": (0.0, 0.0),
+                                              "mode": "idle", "level": 0.0, "voice": None, "tip": None,
+                                              "calm": reduce_motion(), "home": True})
+
+    def paint_far(self, now, outs, cx, cy, R, base):
+        """The ones out on the screen, away from home (off after a ball hit far, hiding behind the taskbar; a ball on
+        its own), each in a little window of its own that goes where it goes; what it hides behind is cut out of it.
+        Nothing out there: the windows are hidden, and cost nothing."""
+        wins = self.__dict__.setdefault("_far", [])
+        for k, o in enumerate(outs):
+            if o is None:
+                if k < len(wins) and wins[k][0].visible:
+                    wins[k][0].hide()
+                    wins[k][1].sm.clear()
+                continue
+            while len(wins) <= k:
+                art = BuddyArt(self.s)
+                wins.append((Sprite(self.root, art.N, art.N), art))
+            sp, art = wins[k]
+            if not sp.enabled:
+                continue
+            x, y, bods, things, behind, floor = o
+            img = art.frame(now, dict(base, bodies=bods, props=things, shadow=floor), R)
+            X, Y = cx + x * R - art.cx, cy + y * R - art.cy
+            if behind:  # hiding: the part behind the taskbar, the pill, a window, the screen's edge isn't there
+                x0, y0, x1, y1 = (int(round(min(1e6, max(-1e6, c_)))) for c_ in (
+                    cx + behind[0] * R - X, cy + behind[1] * R - Y, cx + behind[2] * R - X, cy + behind[3] * R - Y))
+                img[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = 0
+            sp.show(img, X, Y, now)
 
     def buddy_act(self, now, mode, R):
         """What the buddy does at home by the pill. While she thinks it does one little job after another, dealt at
@@ -12427,10 +13041,11 @@ class HUD:
         - 5 seconds on (BUDDY_PAUSE_S): its acts, one after another with a short rest between (a book, bubbles, a
           song, juggling, bubble gum, a seedling...), never the same twice running;
         - 20 to 40 seconds (BUDDY_AWAY_S, a new pick each time) without a word to her, nothing full screen: it
-          finishes its act, splits in two and the pair play: two games, then a breather, a rest between each; every game comes up before any
-          comes again, and every outcome in turn (a six, then bowled...). Ten minutes on they settle down: quiet acts
-          (reading together, bubbles, hide and seek), long rests;
-        - the moment she's needed (you call her), they rush together and merge into one.
+          finishes its act, splits in two and the pair play: two games, then a break (a high five, his tries to
+          impress her, hide and seek all over the screen...), and between each they chat; every game comes up before
+          any comes again, and every outcome in turn (a six that he fetches from across the screen, then bowled...),
+          and they feel it: the winner's joy, the loser's sulk. Ten minutes on they settle down: quiet acts, long rests;
+        - the moment she's needed (you call her), they rush together from wherever they are and merge into one.
         Returns the pose, or None when her mode has its own."""
         L = getattr(self, "_life", None)
         if L is None or now - L["seen"] > 0.5:  # new, or it was away (out acting, carried about): start fresh
@@ -12450,8 +13065,12 @@ class HUD:
         cur = L["act"]
         kind = cur[1] if cur else None
         tired = now - L["busy_at"] >= BUDDY_TIRED_S
-        if L["duo"] and not L["away"] and kind not in ("split", "merge"):  # she's needed (or a film's on): merge
-            cur = self._life_go(L, now, "merge", speed=1.0 if mode == "idle" else 1.7)
+        if L["duo"] and not L["away"] and kind not in ("split", "merge"):  # she's needed (or a film's on): merge,
+            cur = self._life_go(L, now, "merge", speed=1.0 if mode == "idle" else 1.7)  # from wherever they are
+            (ax, ay), (bx, by) = L.get("pose") or ((DUO_A, 0.0), (DUO_B, 0.0))
+            far = max(abs(ax - DUO_A) + abs(ay), abs(bx - DUO_A) + abs(by))
+            cur = L["act"] = cur[:2] + (cur[2] + max(0.0, far - 4) / 25,) + cur[3:4] + (
+                dict(cur[4], ax=ax, ay=ay, bx=bx, by=by),)
         elif kind in ("solo", "work") and mode != "idle":  # she's needed: it drops what it was doing
             cur = L["act"] = None
         if cur is None and mode == "idle" and now >= L["next"]:
@@ -12472,6 +13091,8 @@ class HUD:
             t = (now - L["t0"]) * L["speed"]
             if t < D:
                 bodies, props = fn(t, D, v)
+                if kind == "duo":  # where they are (one may be far off): a merge starts from there
+                    L["pose"] = [(b["x"], b["y"]) for b in bodies[:2]]
                 if L["flip"] and kind not in ("solo", "work"):
                     bodies, props = _flip(bodies, props)
                 self._easing = self._easing or kind in ("split", "merge")  # the big moments get 60 fps
@@ -12481,16 +13102,25 @@ class HUD:
             L["fidget"] = max(L["fidget"], now + random.uniform(60, 120))
             L["next"] = now + (random.uniform(10, 18) if L["duo"] and tired else  # a rest between
                                random.uniform(4, 6) if L["duo"] else random.uniform(2.5, 4.5))
+            L["rest0"], L["pose"] = now, None  # and in it, the pair chat
+            L["chat"] = {"topic": self._deck("chat", tuple(_TOPICS)), "first": random.randrange(2)}
         if mode != "idle":
             return None
         br = math.sin(now * 2.1)  # resting between acts: breathing, and now and then a glance (at uneven times)
         glance = (-1.0 if now % 19 < 1.3 else 1.0 if (now + 7) % 29 < 1.3 else 0.0)
-        if L["duo"]:
-            a, b = _duo(a_sy=1 + 0.022 * br, a_sx=1 - 0.012 * br, b_sy=1 + 0.022 * math.sin(now * 2.1 + 1.3))
-            if glance:
-                a["look"] = b["look"] = (0.0, 0.3)  # both glance out at the room
-            bodies = _flip([a, b], [])[0] if L["flip"] else [a, b]
-            return {"kind": "life", "t": 0.0, "bodies": bodies, "props": [], "fps": 20}
+        if L["duo"]:  # between games they chat (a long rest: a chat, then quiet)
+            tr = now - L.get("rest0", now)
+            Dc = min(7.0, L["next"] - L.get("rest0", now))
+            if L.get("chat") and Dc > 2.5 and tr < Dc:
+                bodies, props = mv_chat(tr, Dc, L["chat"])
+            else:
+                a, b = _duo(a_sy=1 + 0.022 * br, a_sx=1 - 0.012 * br, b_sy=1 + 0.022 * math.sin(now * 2.1 + 1.3))
+                if glance:
+                    a["look"] = b["look"] = (0.0, 0.3)  # both glance out at the room
+                bodies, props = [a, b], []
+            if L["flip"]:
+                bodies, props = _flip(bodies, props)
+            return {"kind": "life", "t": tr, "bodies": bodies, "props": props, "fps": 20}
         b = _B(sy=1 + 0.022 * br, sx=1 - 0.012 * br)
         if glance:
             b["look"] = (glance, -0.15)
@@ -12498,9 +13128,9 @@ class HUD:
 
     _FIDGETS = ("look around", "yawn")  # while you work: small and in place
     _PAUSE = ("read", "bubble", "sing", "juggle", "firefly", "count stars", "balloon", "gum", "plant")  # calm ones
-    _GAMES = ("cricket", "balloon pop", "tug of war", "ping-pong", "basketball", "keepy-uppy", "catch")
-    _BREAKS = ("reading together", "high five", "bubble pass", "hide and seek", "seesaw", "leapfrog")  # between games
-    _RESTFUL = ("reading together", "bubble pass", "hide and seek")  # away a long while: quiet ones, long rests
+    _GAMES = ("cricket", "football", "balloon pop", "tug of war", "ping-pong", "basketball", "keepy-uppy", "catch")
+    _BREAKS = ("reading together", "high five", "bubble pass", "hide and seek", "impress", "seesaw", "leapfrog")
+    _RESTFUL = ("reading together", "bubble pass")  # away a long while: quiet ones, long rests
     _WORK = ("laptop", "gum", "notes", "plant")  # while she thinks: dealt at random, never twice running
     _TAPS = _PAUSE + _FIDGETS + ("hops", "dance", "head ball", "kick", "star catch", "slide", "sneeze", "fluff shake",
                                  "peek", "turn around", "jelly", "big jump")  # you tapped it: anything goes
@@ -12523,11 +13153,67 @@ class HUD:
         then bowled, then...)."""
         moves = [m for m in BUDDY_MOVES if (m[0] == name if name else m[1] == kind)]
         cur = self._room(moves[self._deck("v:" + moves[0][0], range(len(moves)))])
+        if kind == "duo":
+            cur = self._out_there(L, cur)
         L.update(act=cur, t0=now, speed=speed)
         if kind == "split":  # the twin goes left, away from the pill, unless that's off the screen
             L["flip"] = AGENT["home"][0] + (1.25 - 5.2) * 15 * self.s < 0
-        trace("buddy", cur[0], cur[4] or "")
+        trace("buddy", cur[0], {k: x for k, x in cur[4].items() if k not in ("plan", "room")} or "")
         return cur
+
+    def _out_there(self, L, cur):
+        """A game that goes out over the screen, fitted to it as it is now: the room each way (a ball hit far lands
+        on the screen), and hide and seek planned round the real hiding places."""
+        name, kind, D, fn, v = cur
+        R, fl = 15 * self.s, (-1 if L["flip"] else 1)
+        hx, hy = AGENT["home"][0] + 1.25 * R, AGENT["home"][1] + 1.25 * R
+        wa = work_area(self.W, self.H)
+        room = ((wa[2] - hx) / R, (hx - wa[0]) / R)  # to the right, to the left
+        v = dict(v, room=room if fl > 0 else room[::-1])
+        if name == "hide and seek":
+            v["plan"] = _seek_plan(v, self._hide_spots(hx, hy, R, fl, wa) or None, random.Random())
+            D = v["plan"]["D"]
+        return name, kind, D, fn, v
+
+    def _hide_spots(self, hx, hy, R, fl, wa):
+        """Places to hide on the screen as it is: behind the taskbar (or the screen's bottom), round its left and
+        right edges, behind the pill, over the top of the window in front or round its side. In R from home,
+        mirrored when the pair play mirrored."""
+        l, tp, r, bt = wa
+        BIG, rnd, spots = 1e5, random.Random(), []
+
+        def to(x, y):
+            return (x - hx) / R * fl, (y - hy) / R
+
+        def box(x0, y0, x1, y1):
+            (a0, b0), (a1, b1) = to(x0, y0), to(x1, y1)
+            return min(a0, a1), b0, max(a0, a1), b1
+
+        def under(x, e, occ):  # peeking up over a top edge e, hiding down behind it (the point pokes out)
+            side = 1 if x < hx else -1  # the seeker stands on the edge, on the home side of it
+            spots.append({"peek": to(x, e - 0.5 * R), "hide": to(x, e + 0.65 * R), "near": to(x + side * 2.2 * R, e - R),
+                          "rect": box(*occ)})
+
+        def beside(e, y, d, occ):  # peeking round a side edge e, hiding the way d behind it
+            spots.append({"peek": to(e - d * 0.35 * R, y), "hide": to(e + d * 0.95 * R, y),
+                          "near": to(e - d * 2.6 * R, y), "rect": box(*occ)})
+        if r - l > 10 * R and bt - tp > 8 * R:
+            under(rnd.uniform(l + 4 * R, r - 4 * R), bt, (-BIG, bt, BIG, BIG))
+            beside(l, rnd.uniform(tp + 3 * R, bt - 3 * R), -1, (-BIG, -BIG, l, BIG))
+            beside(r, rnd.uniform(tp + 3 * R, bt - 3 * R), 1, (r, -BIG, BIG, BIG))
+        pb = getattr(self, "pill_box", None)
+        if pb and pb[2] - pb[0] > 3 * R and pb[3] - pb[1] > 1.7 * R and pb[1] - tp > 2.5 * R:
+            under(rnd.uniform(pb[0] + R, pb[2] - R), pb[1], pb)
+        w = front_window()
+        if w:
+            x0, y0, x1, y1 = w
+            if y0 - tp > 2.5 * R and x1 - x0 > 6 * R and y1 - y0 > 3 * R:
+                under(rnd.uniform(x0 + 2 * R, x1 - 2 * R), y0, w)
+            if y1 - y0 > 5 * R and x0 - l > 2.5 * R:
+                beside(x0, rnd.uniform(y0 + 2 * R, y1 - 2 * R), 1, w)
+            elif y1 - y0 > 5 * R and r - x1 > 2.5 * R:
+                beside(x1, rnd.uniform(y0 + 2 * R, y1 - 2 * R), -1, w)
+        return spots
 
     def _work_go(self):
         """Its next little job while she works, in its next variation, its things set out where there's room."""
@@ -13010,6 +13696,7 @@ class HUD:
             self.bloom_rgn(w, h, 0, 0, None)
         self._rgn = k is not None
         self.panel_xy = (x0, y0)
+        self.pill_box = (x0, y0, x0 + w, y0 + h)
         self.pill_bottom = y0 + h
         self.cap_x = min(self.W - px(16), max(px(330), x0 + w))  # captions and the task list line up under it
         self.cap_low = low
@@ -15092,12 +15779,22 @@ def selftest():
     except ImportError:
         pass  # no livekit: she still hears you, talking over her needs "Zehen"
     assert len(BUDDY_MOVES) >= 200 and {m[1] for m in BUDDY_MOVES} == {"solo", "duo", "split", "merge", "work"}
-    assert not {"chat", "duet", "hearts", "heart pass"} & {m[0] for m in BUDDY_MOVES}  # the pair play, they don't talk
+    for topic in _TOPICS:  # between games the pair chat
+        assert all(len(mv_chat(t, 4.5, {"topic": topic, "first": 1})[0]) == 2 for t in (0.0, 1.7, 4.4))
     for name, kind, D, fn, v in BUDDY_MOVES:  # every act plays start to end, and stays inside the buddy's window
+        out = "far" in v or name == "hide and seek"  # (unless it goes out over the screen)
         for t in (0.0, D * 0.37, D * 0.81, D - 1e-3):
             bods, things = fn(t, D, v)
-            assert (len(bods) == 1 if kind == "solo" else 1 <= len(bods) <= 2) and all(abs(b["x"]) + b["k"] < 5.2 and -4.5 < b["y"] < 0.6 for b in bods), (name, v, t)
-            assert all(abs(q[1]) < 5.2 and -5.5 < q[2] < 3 for q in things), (name, v, t)
+            assert (len(bods) == 1 if kind == "solo" else 1 <= len(bods) <= 2) and all(abs(b["x"]) + b["k"] < (60 if out else 5.2) and -4.5 < b["y"] < 0.6 for b in bods), (name, v, t)
+            assert all(abs(q[1]) < (60 if out else 5.2) and (-15 if out else -5.5) < q[2] < 3 for q in things), (name, v, t)
+    hb, hp, outs = far_split([_B(), _B(x=20.0, floor=True)], [("ball", 20.3, .5, .2, (1, 2, 3)), ("ball", 1, 0, .2, (1, 2, 3)),
+                                                              ("ball", -30, -2, .2, (1, 2, 3))])
+    assert hb[1]["away"] and outs[0] is None and outs[1][0] == 20.0 and outs[1][2][0]["twin"] and len(outs[1][3]) == 1
+    assert len(hp) == 1 and outs[2][0] == -30 and outs[2][3][0][1] == 0  # a ball alone gets a window of its own
+    for w in "ab":
+        for e in ("found", "home free"):
+            pl = _seek_plan({"who": w, "end": e}, None, random.Random(3))
+            assert all(k1[0] >= k0[0] for tr in pl["keys"] for k0, k1 in zip(tr, tr[1:])), (w, e)
     assert len(mv_split(1.29, 1.3, {"style": "ease"})[0]) == 2 and len(mv_merge(1.09, 1.1, {"style": "rush"})[0]) == 1
     art = BuddyArt(1.25)
     every = [("ball", 1, -1, .2, (1, 2, 3)), ("note", 1, -1, .3, (1, 2, 3), 1), ("star", 1, -1, .3, (1, 2, 3), 1),
@@ -15109,10 +15806,13 @@ def selftest():
              ("book", 0, .9, 1, .5, (1, 2, 3), 1), ("easel", 2, .7, 1), ("brush", .8, .15, 115, .75, 1, (1, 2, 3)),
              ("drops", 0, 0, [(.5, -.5, 2, -1, .05, (1, 2, 3), 1, False), (1, .97, 0, 0, .05, (1, 2, 3), 1, True)], 1),
              ("gum", 0, .3, .45, .02, .8, 0, (1, 2, 3)), ("gum", 0, .3, 0, 0, .9, 1, (1, 2, 3)),
-             ("laptop", 1.3, GROUND, 1, 1, 7.5, .5, 1, 1), ("plant", -1.15, GROUND, 1, .8, 1, (1, 2, 3), .05)]
+             ("laptop", 1.3, GROUND, 1, 1, 7.5, .5, 1, 1), ("plant", -1.15, GROUND, 1, .8, 1, (1, 2, 3), .05),
+             ("flower", 1, -.5, .3, (1, 2, 3), 1, 10),
+             ("goal", -3.5, -1, .3, 1)]
     for k in range(3):  # two bodies, every toy, her voice on the mouth: a picture with something in it
         img = art.frame(k * 0.03, {"bodies": [_B(mouth="grin", spots=[(.3, -.2, .17, (1, 2, 3), 1)]),
-                                              _B(x=DUO_B, k=DUO_K, mirror=True, mouth="talk", talk=1)],
+                                              _B(x=DUO_B, k=DUO_K, mirror=True, mouth="talk", talk=1),
+                                              _B(x=2.6, k=DUO_K, eyes="sad", mouth="frown", twin=True)],
                                    "props": every, "kind": "life", "t": 0.0, "ball": (0, 0), "mode": "speaking",
                                    "level": 0.0, "voice": (0.8, 1800.0, 0.05), "tip": None, "calm": False, "home": True}, 18.75)
     assert img.shape == (art.N, art.N, 4) and img[..., 3].max() == 255 and (img[..., 3] > 0).mean() < 0.6

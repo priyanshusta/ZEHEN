@@ -4,19 +4,7 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
-### Changed
-- While she thinks, the buddy's jobs are dealt at random (its laptop for a story or two, bubble gum, a checklist,
-  a seedling); the moment she acts on the screen it puts them away and rides her cursor, and while she draws in
-  Paint it paints at its easel.
-- Site: the page's cursor and the swing game's player are the furry buddy, painted by ZEHEN's own renderer.
-
-### Fixed
-- The buddy never split in two: Windows counted ZEHEN's own edge glow (a window the size of the screen) as a full
-  screen app. The window in front is checked instead; a maximized window doesn't count.
-- Drawings that came from Claude, Antigravity or a browser AI didn't show the buddy at its easel.
-- Fills near the screen's edges were undone as "spills": the edge glow shifting over the canvas read as paint. The
-  glow stays off while she paints, and a spill has to be a real change of colour.
-- "mailto:" and "tel:" links opened as broken web addresses; they open in the app that handles them.
+## [0.5.3] - 2026-12-18
 
 ### Added
 - The buddy, reborn: ZEHEN's cursor is a furry mascot painted live (soft light, real fur, true transparency, about
@@ -33,7 +21,26 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   wide two-column layout.
 - Site and README: the launch film and an animated buddy showcase star the new mascot.
 
+### Changed
+- While she thinks, the buddy's jobs are dealt at random (its laptop for a story or two, bubble gum, a checklist,
+  a seedling); the moment she acts on the screen it puts them away and rides her cursor, and while she draws in
+  Paint it paints at its easel.
+- Site: the page's cursor and the swing game's player are the furry buddy, painted by ZEHEN's own renderer.
+- The pair never sit idle: between games they chat (one talks, the other nods along, a punchline and they both
+  laugh), and they feel every result: the winner jumps for joy, the loser hangs its head with a little frown.
+- The pair play over the whole screen: a six or a four in cricket flies far across it and the bowler runs to fetch
+  it; hide and seek goes behind the taskbar, the pill, the window in front or the screen's edges. Whoever is out
+  there is drawn in a small window of its own, only while it's out.
+- New: football (a penalty: goal, save, off the bar, or over and far away), and the twin's tries to impress her
+  (a flower, a song, a flip, a little speech), each landing or not.
+
 ### Fixed
+- The buddy never split in two: Windows counted ZEHEN's own edge glow (a window the size of the screen) as a full
+  screen app. The window in front is checked instead; a maximized window doesn't count.
+- Drawings that came from Claude, Antigravity or a browser AI didn't show the buddy at its easel.
+- Fills near the screen's edges were undone as "spills": the edge glow shifting over the canvas read as paint. The
+  glow stays off while she paints, and a spill has to be a real change of colour.
+- "mailto:" and "tel:" links opened as broken web addresses; they open in the app that handles them.
 - Paint fills stay inside their shapes: outlines are drawn twice, a pixel apart, because Paint's fill slips through
   the diagonal steps of a one-pixel line; the spill check matches how Paint pours.
 - When the offline brain can't load or crashes, she reports the cloud error instead of failing silently.

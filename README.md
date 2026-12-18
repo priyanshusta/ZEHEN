@@ -28,7 +28,7 @@
 
 <img src="docs/media/zehen-buddy.webp" alt="ZEHEN's furry mascot: its mouth follows her voice sound by sound; it reads a little ZEHEN book and paints a rainbow, then shakes the paint off; left alone it splits in two, its blue twin wears a bow tie, and the pair play cricket, tug of war and balloon pop, then merge back into one when you call her" width="100%">
 
-<sub><b>Meet the buddy.</b> ZEHEN's furry mascot lives on your desktop and its mouth follows her voice, sound by sound. It reads, it paints (then shakes the paint off like a wet dog). Leave ZEHEN be for half a minute or so and it splits in two, its twin a little blue fellow in a bow tie: cricket, catch, balloon pop, ping-pong, tug of war. Call her and they merge back into one. <a href="#the-buddy">More about the buddy</a></sub>
+<sub><b>Meet the buddy.</b> ZEHEN's furry mascot lives on your desktop and its mouth follows her voice, sound by sound. It reads, it paints (then shakes the paint off like a wet dog). Leave ZEHEN be for half a minute or so and it splits in two, its twin a little blue fellow in a bow tie: cricket and football with the ball flying across your screen, hide and seek behind your taskbar and windows, tug of war, and chats in between. Call her and they merge back into one. <a href="#the-buddy">More about the buddy</a></sub>
 
 <br><br>
 
@@ -214,19 +214,22 @@ ZEHEN's mascot is a small furry drop with a point. It is ZEHEN's own cursor: it 
 - **Its point stays put.** Whatever it does, its point stays on its own side. Only now and then, when it hops right about to face the other way, does the point swing over the top to trail behind it, its fur swishing after it, its face just as it is.
 - **It reads.** A little book held up in front of it, the cover to you (*ZEHEN, Workflows* on the front, a blurb and a barcode on the back), its eyes peeking over the top, each page rising over the top edge as it turns. Now and then it chuckles at a good bit.
 - **It paints while ZEHEN draws.** While her pen draws in Paint, it stays home at a little easel and paints along, dab by dab, for as long as she draws: a sky, the sun, a green hill, a rainbow band by band, flecks of each colour landing on its fur. Then it shakes like a wet dog and the paint whooshes off into the air. (Each outline in Paint is drawn twice, a pixel apart, so the fills stay inside the lines.)
-- **Left alone, it splits in two.** Somewhere between 20 and 40 seconds after you last used ZEHEN (a new pick each time, so it never feels like a timer) it finishes its act and splits in two, as long as nothing is full screen. Its twin is a little blue fellow with brows and a red bow tie. The two never chat; they play, two games and then a breather (reading together, a high five, bubble pass, hide and seek, seesaw or leapfrog), with a few seconds' rest between each:
+- **Left alone, it splits in two.** Somewhere between 20 and 40 seconds after you last used ZEHEN (a new pick each time, so it never feels like a timer) it finishes its act and splits in two, as long as nothing is full screen. Its twin is a little blue fellow with brows and a red bow tie. They play two games, then take a break (reading together, a high five, bubble pass, hide and seek, his tries to impress her, seesaw or leapfrog), and between each they chat like two friends: one talks, leaning in, the other nods along, eyes going wide at the good bit, and a punchline has them both laughing. They feel every result: the winner jumps for joy, the loser hangs its head, brows up, a little frown.
 
 | Game | What happens |
 |---|---|
-| Cricket | The run-up and the ball: a six over the top, a four along the floor, bowled (stumps flying), or caught. |
+| Cricket | The run-up and the ball: a six or a four flies far across your screen and the bowler runs after it, scoops it onto its head and brings it home; or bowled (stumps flying), or caught. |
+| Football | A penalty, the twin in goal: top corner over his dive (the net bulges), a save he holds on to, off the crossbar, or over the bar and far across the screen, and he trots off to fetch it. |
 | Catch | Lobs, fast ones, bounce passes, sky-high ones, a frisbee. |
 | Balloon pop | Blown up, batted back and forth, bigger with every hit, until it trembles and pops. |
 | Tug of war | Every match sways its own way and either can win: a last yank sends the loser tumbling head over heels, or the rope snaps and both roll away. They sit up dizzy, stars round their heads, and laugh. |
 | Ping-pong, keepy-uppy, basketball | Rallies that speed up to a smash, headers, swishes and rim-outs. |
 | Reading together | Side by side with their books; one chuckles and the other leans over to see. |
+| Hide and seek | All over your screen: the seeker shuts its eyes and counts while the other hops off and hides behind the taskbar, the pill, the window in front or the screen's edge, peeking out now and then. The seeker checks a place or two and finds it, or the hider slips out and races home first. |
+| Impressing her | He fluffs himself up and walks over: a flower (she smells it, or sneezes all over it), a song (his voice cracks, or she sways along), a big flip (a perfect landing, or flat on his face), or a little speech, chest out. |
 
-- **The moment you call ZEHEN**, they rush together and merge into one.
-- **Light on your PC.** Nothing is drawn while your PC is locked, quiet acts are drawn 20 times a second, and ten minutes after you last used ZEHEN the pair slow right down: reading together, passing bubbles, hide and seek, with long rests.
+- **The moment you call ZEHEN**, they rush together from wherever they are and merge into one.
+- **Light on your PC.** Nothing is drawn while your PC is locked, quiet acts are drawn 20 times a second, and whoever is out on the screen gets a little window of its own only while it's out there. Ten minutes after you last used ZEHEN the pair slow right down: reading together and passing bubbles, with long rests.
 - **Play with it.** Drag it anywhere and it stays there. Tap it for a random act.
 - **Calm when you want calm.** With Windows' *Animation effects* turned off (Settings, Accessibility, Visual effects), it stands still and only blinks.
 

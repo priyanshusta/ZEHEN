@@ -26,6 +26,12 @@
 
 <br><br>
 
+<img src="docs/media/zehen-buddy.webp" alt="ZEHEN's furry mascot: its mouth follows her voice sound by sound; it reads a little ZEHEN book and paints a rainbow, then shakes the paint off; left alone it splits in two, its blue twin wears a bow tie, and the pair play cricket, tug of war and balloon pop, then merge back into one when you call her" width="100%">
+
+<sub><b>Meet the buddy.</b> ZEHEN's furry mascot lives on your desktop and its mouth follows her voice, sound by sound. It reads, it paints (then shakes the paint off like a wet dog). Leave ZEHEN be for half a minute or so and it splits in two, its twin a little blue fellow in a bow tie: cricket, catch, balloon pop, ping-pong, tug of war. Call her and they merge back into one. <a href="#the-buddy">More about the buddy</a></sub>
+
+<br><br>
+
 <table>
 <tr>
 <td width="50%" align="center"><a href="https://priyanshusta.github.io/ZEHEN/#demo"><img src="docs/media/zehen-paints.webp" alt="ZEHEN demo: one sentence, and ZEHEN paints a colourful outer-space scene across a whole Microsoft Paint page with the real mouse" width="100%"></a><br><sub><b>“Hey Zehen, paint an outer-space scene”</b><br>A whole page in Paint: real strokes, colours, fills.</sub></td>
@@ -73,7 +79,7 @@ Point to move, pinch to click or drag, double-pinch to open, two fingers to scro
 
 **Frosted-Glass Stark HUD**
 
-A small Windows acrylic pill displays live hand state, wake waveform, and spoken captions. Point at the pill to expand the full panel, or switch to voice-only mode with a single click or `"turn off the camera"` — turning the physical webcam stream off completely.
+A small Windows acrylic pill displays live hand state, wake waveform, and spoken captions. Point at the gear on the pill and it starts to spin (and the pointer turns into a hand) so you know it's the way in; click it and the full panel blooms open right there, petal by petal out of the gear (it folds back into it the same way); pointing at the pill never opens it. You can switch to voice-only mode with a single click or `"turn off the camera"` — turning the physical webcam stream off completely.
 
 </td>
 </tr>
@@ -191,6 +197,34 @@ Ask about what you are looking at, and ZEHEN looks first:
 | AI it runs on | Your Claude or Antigravity plan, a free key, or fully offline | ChatGPT |
 | Wake word and languages | "Hey Zehen" (or your own phrase); English, Hindi, Hinglish | In the ChatGPT app |
 | Extras | Webcam hand-gesture mouse, offline neural voice | — |
+
+### The Buddy
+
+ZEHEN's mascot is a small furry drop with a point. It is ZEHEN's own cursor: it glides to whatever ZEHEN is about to click, and between jobs it rests by the pill and lives a little life of its own. It is painted live with soft light, real fur and true transparency in about 3 milliseconds a frame, so it stays light on your PC.
+
+- **It talks with her voice.** While ZEHEN speaks it turns to look right at you, and only its mouth moves, shaped by every sound: it opens wide for loud vowels, rounds into an *o* for dark ones, widens into an *e* for bright ones, shows its teeth on an *s*, and closes between words.
+- **It thinks at its laptop.** The moment she starts thinking it crouches, pops a little laptop out of its belly, tosses it to its side and flips the lid up, turned to itself: you see the lid's back, never the screen, only the screen's light on its face. Then it works, one story after another for as long as she thinks: it types, stops to think with its eyes up while the light goes warm, gets it (an *o*), and its eyes run down the lines as the answer streams in; or it sends a prompt and leans back to watch; or the light flashes red, it jolts back, leans in, squints and types the fix. Each ends in green light and a proud look at you.
+- **Then it gets to work.** When ZEHEN goes off to click or type on your screen, the lid snaps shut and the laptop flies back into it on the way (and when she starts drawing, it swaps the laptop for its easel). Back home between her steps it does other little jobs: it works down a checklist (a clipboard turned to itself, a pencil writing, a green tick popping up for every line), blows a bubble-gum bubble until it pops all over its face, or grows a seedling into a flower. When she's done it puts its things away at once and gives a happy squish. It perks up while she listens and dozes while paused.
+- **Its own little shows.** Just after ZEHEN has done something for you it only breathes, blinks and follows your mouse with its eyes. Five seconds after you last used her it starts its acts, one after another with a short rest between: a book, bubbles, a song, juggling, fireflies, counting stars, a balloon, bubble gum, a seedling. Tap it any time for one (and many more).
+- **Never the same act twice in a row.** Acts are dealt like cards: every one comes round once before any comes again, and each game's endings (a six, a four, bowled, caught; who wins the tug) take their turns too.
+- **Its point stays put.** Whatever it does, its point stays on its own side. Only now and then, when it hops right about to face the other way, does the point swing over the top to trail behind it, its fur swishing after it, its face just as it is.
+- **It reads.** A little book held up in front of it, the cover to you (*ZEHEN, Workflows* on the front, a blurb and a barcode on the back), its eyes peeking over the top, each page rising over the top edge as it turns. Now and then it chuckles at a good bit.
+- **It paints while ZEHEN draws.** While her pen draws in Paint, it stays home at a little easel and paints along, dab by dab, for as long as she draws: a sky, the sun, a green hill, a rainbow band by band, flecks of each colour landing on its fur. Then it shakes like a wet dog and the paint whooshes off into the air. (Each outline in Paint is drawn twice, a pixel apart, so the fills stay inside the lines.)
+- **Left alone, it splits in two.** Somewhere between 20 and 40 seconds after you last used ZEHEN (a new pick each time, so it never feels like a timer) it finishes its act and splits in two, as long as nothing is full screen. Its twin is a little blue fellow with brows and a red bow tie. The two never chat; they play, two games and then a breather (reading together, a high five, bubble pass, hide and seek, seesaw or leapfrog), with a few seconds' rest between each:
+
+| Game | What happens |
+|---|---|
+| Cricket | The run-up and the ball: a six over the top, a four along the floor, bowled (stumps flying), or caught. |
+| Catch | Lobs, fast ones, bounce passes, sky-high ones, a frisbee. |
+| Balloon pop | Blown up, batted back and forth, bigger with every hit, until it trembles and pops. |
+| Tug of war | Every match sways its own way and either can win: a last yank sends the loser tumbling head over heels, or the rope snaps and both roll away. They sit up dizzy, stars round their heads, and laugh. |
+| Ping-pong, keepy-uppy, basketball | Rallies that speed up to a smash, headers, swishes and rim-outs. |
+| Reading together | Side by side with their books; one chuckles and the other leans over to see. |
+
+- **The moment you call ZEHEN**, they rush together and merge into one.
+- **Light on your PC.** Nothing is drawn while your PC is locked, quiet acts are drawn 20 times a second, and ten minutes after you last used ZEHEN the pair slow right down: reading together, passing bubbles, hide and seek, with long rests.
+- **Play with it.** Drag it anywhere and it stays there. Tap it for a random act.
+- **Calm when you want calm.** With Windows' *Animation effects* turned off (Settings, Accessibility, Visual effects), it stands still and only blinks.
 
 ### Built-In Capabilities
 

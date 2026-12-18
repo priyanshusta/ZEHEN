@@ -4,6 +4,27 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+### Added
+- The buddy, reborn: ZEHEN's cursor is a furry mascot painted live (soft light, real fur, true transparency, about
+  3 ms a frame) with over 200 acts, dealt like cards so none comes twice running.
+- Its mouth follows her voice sound by sound, and it looks right at you while she speaks.
+- While she thinks it pops a laptop out of its belly and works at it side on (you see the lid's back and the screen's
+  light on its face, never the screen). When she goes off to click, the laptop flies back in; between her steps it
+  works down a checklist, blows bubble gum or grows a seedling. While she draws in Paint it paints at its easel.
+- Its own life: acts start 5 s after you last used ZEHEN; 20 to 40 s on it splits in two and the pair play games
+  (cricket, catch, tug of war, ping-pong, balloon pop and more), merging back the moment you call her.
+- Mail, meetings, WhatsApp messages and calls, and reminders by voice (reminders survive a restart).
+- Brains: each key's live model list, and a model is checked with one tiny question before ZEHEN switches to it.
+- Panel: it blooms open out of the gear like a flower, the gear spins when you point at it, softer colours, and a
+  wide two-column layout.
+- Site and README: the launch film and an animated buddy showcase star the new mascot.
+
+### Fixed
+- Paint fills stay inside their shapes: outlines are drawn twice, a pixel apart, because Paint's fill slips through
+  the diagonal steps of a one-pixel line; the spill check matches how Paint pours.
+- When the offline brain can't load or crashes, she reports the cloud error instead of failing silently.
+- A click never lands on ZEHEN's own panel or pill.
+
 ## [0.5.2] - 2026-12-17
 
 ### Fixed

@@ -16,6 +16,7 @@ its source and this notice. The name ZEHEN, its logo and the buddy mascot are no
 import ast
 import collections
 import csv
+import datetime
 import ctypes
 import difflib
 import hashlib
@@ -24,6 +25,7 @@ import atexit
 import base64
 import contextlib
 import faulthandler
+import functools
 import gc
 import json
 import math
@@ -49,6 +51,7 @@ import zipfile
 from pathlib import Path
 from tkinter import messagebox
 from types import SimpleNamespace
+sys.coinit_flags = 0  # COM threads join the shared apartment (comtypes reads this when first imported): see uia_thread
 
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")  # else camera open takes ~20 s on Windows
 import cv2
@@ -81,7 +84,7 @@ TUTORIAL_SPEECH = [
 ]
 TUTORIAL_END = "That's everything. Point at the little pill to open this panel again. Say Zehen whenever you need me."
 PRAISE = ["Nice.", "Perfect.", "Smooth.", "There you go.", "Well done."]
-DWELL_S, CLOSE_S = 0.6, 5.0        # side panel: point at the pill this long to open it; folds after this long unused
+CLOSE_S = 5.0                      # the open panel (Home tab) folds back after this long unused
 SCROLL_SPEED = 400 if sys.platform == "win32" else 10  # Windows wheel units are 120 per notch
 SCROLL_DEADZONE = 0.03
 LIVE_MIN_CHANGE = 0.3              # avg frame-to-frame pixel change for a "live" camera (real ~2, placeholder 0)
@@ -156,10 +159,60 @@ KEY = "#000102"   # overlay colour that Windows makes see-through; near-black so
 CYAN, DIM, DARK, GREEN, AMBER, BG, TILE, TEXT = ("#00e5ff", "#007a8a", "#003a44", "#3dff9a", "#ffb340",
                                                  "#08121a", "#0d1f2a", "#cfeff4")
 CHIP, HAIR, SUB = "#0b222c", "#1d6674", "#7cc4cf"  # side panel: solid chips on the glass, hairlines, secondary text
+PILL_BG = "#07141b"  # the pill's own capsule: solid (so it catches your click), a shade off the see-through KEY
 VIOLET, CARD, CARD_HI = "#9d7bff", "#06161d", "#0b2833"  # panel: the hologram's second colour, cards, a lit row
+PINK = "#ff5fae"
+# the panel and pill wear "midnight aurora": a soft indigo night (dark, never black), aurora teal into violet into
+# pink, warm amber and mint for status. Calm to look at for hours, bright where it matters.
+PAPER, INK, LINE_L, SLATE = "#1a1e2b", "#e9ecf5", "#343c52", "#9aa3b9"  # panel ground, text, lines, quiet text
+L_CYAN, L_VIOLET, L_PINK = "#5eead4", "#a78bfa", "#f472b6"  # the aurora gradient
+PILL_FACE = "#20253a"  # the pill's capsule
+_LIGHT = {CYAN: L_CYAN, VIOLET: L_VIOLET, PINK: L_PINK, GREEN: "#4ade80", AMBER: "#fbbf24", "#ff7a8a": "#fb7185",
+          DIM: "#7dd3fc", TEXT: INK, "#f2feff": INK, SUB: SLATE, HAIR: LINE_L, CARD: "#232839", CARD_HI: "#2c3248",
+          CHIP: "#262c3f", BG: "#1d2232", TILE: "#262c3f", DARK: "#2a3044", PILL_BG: PILL_FACE, KEY: KEY,
+          "#00b8d4": "#2dd4bf", **{c: c for c in (PAPER, INK, LINE_L, SLATE, PILL_FACE, "#ffffff")}}
+
+
+@functools.lru_cache(maxsize=4096)
+def light_ink(col):
+    """A colour of the old neon HUD, as the panel draws it now: black plates become soft indigo cards, near-white
+    text a gentle off-white, quiet greys slate, hairlines muted lines, neon the softer aurora tones."""
+    if not isinstance(col, str) or len(col) != 7 or not col.startswith("#"):
+        return col
+    if col in _LIGHT:
+        return _LIGHT[col]
+    import colorsys
+    r, g, b = (int(col[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    hue, lum, sat = colorsys.rgb_to_hls(r, g, b)
+    chroma = max(r, g, b) - min(r, g, b)
+    if lum < 0.22:
+        hue, lum, sat = 0.63 * 0.7 + hue * 0.3, 0.15 + lum * 0.4, 0.24  # a plate: indigo night, lit by its old hue
+    elif lum < 0.34 and sat < 0.7:
+        return LINE_L
+    elif lum > 0.8 and chroma < 0.16:
+        return INK
+    elif 0.5 <= lum <= 0.8 and chroma < 0.4:
+        return SLATE
+    else:
+        lum, sat = max(0.62, min(lum, 0.74)), min(max(sat, 0.6), 0.85)  # neon, softened: bright but kind
+    return "#%02x%02x%02x" % tuple(round(v * 255) for v in colorsys.hls_to_rgb(hue, lum, sat))
+
+
+class ThemedCanvas(tk.Canvas):
+    """The panel's canvas: every colour it is given goes through light_ink on the way in (one place, the whole panel)."""
+
+    def _create(self, itemType, args, kw):
+        tags = kw.get("tags") or ()
+        if "raw" in (tags.split() if isinstance(tags, str) else tags):  # drawn in the light palette already
+            return super()._create(itemType, args, kw)
+        for k in ("fill", "outline", "activefill", "activeoutline", "disabledfill", "disabledoutline"):
+            if isinstance(kw.get(k), str) and kw[k].startswith("#"):
+                kw[k] = light_ink(kw[k])
+        return super()._create(itemType, args, kw)
 COLORS = {"cyan": CYAN, "dim": DIM, "green": GREEN, "amber": AMBER, "white": TEXT}
 
 
+@functools.lru_cache(maxsize=4096)
 def mix(a, b, f):
     """The colour f of the way from a to b ('#rrggbb'): gradients, for a canvas that has none."""
     f = min(1.0, max(0.0, f))
@@ -323,9 +376,14 @@ if sys.platform == "win32":
                        ("SetClipboardData", [wintypes.UINT, wintypes.HANDLE])):
         getattr(u32, name).argtypes = args
     u32.GetWindow.restype = u32.GetForegroundWindow.restype = wintypes.HWND
+    u32.WindowFromPoint.argtypes, u32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+    u32.GetAncestor.argtypes, u32.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
     u32.GetClipboardData.restype = u32.SetClipboardData.restype = wintypes.HANDLE
     u32.EmptyClipboard.restype = wintypes.BOOL
     k32.GlobalAlloc.argtypes, k32.GlobalAlloc.restype = [wintypes.UINT, ctypes.c_size_t], wintypes.HGLOBAL
+    g32 = ctypes.WinDLL("gdi32")
+    g32.CreatePolygonRgn.argtypes, g32.CreatePolygonRgn.restype = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int], wintypes.HANDLE
+    u32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
     k32.GlobalLock.argtypes, k32.GlobalLock.restype = [wintypes.HGLOBAL], ctypes.c_void_p
     k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
     k32.OpenProcess.argtypes, k32.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
@@ -657,11 +715,11 @@ def list_windows():
     """App windows the taskbar would show: [(hwnd, title)], most recently used first."""
     if sys.platform != "win32":
         return []
-    out = []
+    out, brain = [], web_pid()  # her own browser (Gemini / ChatGPT) is never one of your windows
 
     def check(h, _):
         if (u32.IsWindowVisible(h) and not u32.GetWindow(h, 4) and u32.GetWindowTextLengthW(h)  # 4 = GW_OWNER
-                and not u32.GetWindowLongW(h, -20) & 0x80):                                     # TOOLWINDOW
+                and not u32.GetWindowLongW(h, -20) & 0x80 and not (brain and window_pid(h) == brain)):  # TOOLWINDOW
             cloaked = ctypes.c_int()  # hidden UWP / other-desktop windows are "cloaked"
             dwm.DwmGetWindowAttribute(h, 14, ctypes.byref(cloaked), 4)
             title = window_text(h)
@@ -1016,6 +1074,7 @@ Never reply with just "Done": say what you did ("Opened Spotify."). Never add fi
 ACTION is an object with exactly one key:
 {"open_app": "<app name>"}  {"focus_window": "<part of an open window's title>"}  {"open_url": "https://..."}
 {"search_web": "<query>"}  {"type": "<text to type>"}  {"press": "<key or combo like ctrl+t or win+d>"}
+{"send": ""} sends what was typed: presses the app's own Send button (any chat or mail app), else Enter
 {"window": "max"|"min"|"close"}  {"volume": "up"|"down"}  {"media": "playpause"|"nexttrack"|"prevtrack"}
 {"open_folder": "desktop"|"downloads"|"documents"|"pictures"|"music"|"videos"}
 {"play": "first"|"2"|"<words from a video's title>"} plays a video on the page, or finds it on YouTube
@@ -1081,7 +1140,7 @@ def audit_action_safety(kind, v):
     return "safe", None
 
 
-ACTIONS = {"open_app", "focus_window", "open_url", "search_web", "type", "press", "window", "volume", "media",
+ACTIONS = {"open_app", "focus_window", "open_url", "search_web", "type", "send", "press", "window", "volume", "media",
            "powershell", "wait", "ui_list", "ui_map", "click", "click_id", "fill_id", "fill_form", "extract",
            "workflow", "scroll", "mouse", "zoom", "open_folder", "tab", "switch", "play",
            "focus_input", "dictate", "system_info", "clipboard", "empty_recycle_bin", "timer", "network", "open_download",
@@ -1092,6 +1151,7 @@ WORKFLOWS_FILE = DATA / "workflows.json"
 MAX_STEPS = 8
 _local, _local_lock, _tts, _local_used = None, threading.Lock(), None, 0.0
 _stt_lock, _tts_lock = threading.Lock(), threading.Lock()
+_espeak_lock = threading.Lock()  # espeak-ng (words to sounds) isn't thread-safe: one sentence at a time, whoever asks
 
 
 def fetch(url, dest, unzip=False, progress=lambda done, size: None):
@@ -1531,11 +1591,14 @@ def _strip_custom_once(s):
     norm = [re.sub(r"[^a-z0-9']", "", t.lower()) for t in toks]
     target, n0 = "".join(WAKE_CORE), len(WAKE_CORE)
     best = (0.0, 0, 0)
-    for i in [0] + ([1] if norm and norm[0] in WAKE_GREET | {"and", "so", "uh", "um", "oh", "well"} else []):
+    greet = bool(norm) and norm[0] in WAKE_GREET | {"and", "so", "uh", "um", "oh", "well"}
+    for i in (0, 1):  # after a word Whisper made of "hey" ("Space Skydive"), only a near-exact name counts
         for n in {n0, n0 + 1, max(1, n0 - 1)}:
             cand = "".join(norm[i:i + n])
             if cand:
                 r = difflib.SequenceMatcher(None, cand, target).ratio()
+                if i == 1 and not greet and (r < 0.9 or len(norm[0]) > 6):
+                    continue
                 if (r, -n) > (best[0], -best[2]):
                     best = (r, i, n)
     if best[0] >= 0.75:
@@ -1692,7 +1755,9 @@ def tts_engine():
             for name in KOKORO_FILES:
                 if not (DATA / name).exists():
                     fetch(KOKORO_URL + name, DATA / name)
-            _tts = Kokoro(str(DATA / KOKORO_FILES[0]), str(DATA / KOKORO_FILES[1]))
+            tts = Kokoro(str(DATA / KOKORO_FILES[0]), str(DATA / KOKORO_FILES[1]))
+            tts_phonemes(tts, "Hello, ज़ेहेन.")  # both languages' espeak set up now, once, not halfway through a reply
+            _tts = tts
         return _tts
 
 
@@ -1704,8 +1769,9 @@ def tts_phonemes(tts, text):
     as English, so a Hindi name comes out the way it is said at home, not spelled out in English sounds."""
     for en, hi in NAMES.items():
         text = re.sub(rf"\b{en}\b", hi, text, flags=re.I)
-    return " ".join(tts.tokenizer.phonemize(p, "hi" if "\u0900" <= p.strip()[0] <= "\u097f" else "en-us")
-                    for p in re.findall(r"[\u0900-\u097f]+|[^\u0900-\u097f]+", text) if p.strip())
+    with _espeak_lock:  # a reply you talked over can still be finishing its sentence on another thread
+        return " ".join(tts.tokenizer.phonemize(p, "hi" if "\u0900" <= p.strip()[0] <= "\u097f" else "en-us")
+                        for p in re.findall(r"[\u0900-\u097f]+|[^\u0900-\u097f]+", text) if p.strip())
 
 
 def llm_endpoint(cfg):
@@ -1722,6 +1788,26 @@ def provider_of(key, llm=None):
     """Which service a key belongs to: the one you picked, else its prefix, else None."""
     chosen = (llm or {}).get("provider", "")
     return chosen if chosen in PROVIDER_DEFAULTS else next((n for p, n in KEY_PREFIXES if key.startswith(p)), None)
+
+
+NOT_CHAT = re.compile(r"whisper|embed|tts|guard|moderation|audio|image|dall-?e|transcri|rerank|clip|playai|orpheus|"
+                      r"imagen|veo|aqa|lyria|search-preview|realtime|computer-use|babbage|davinci|-instruct\b", re.I)
+
+
+def list_models(url, key):
+    """The chat models a service offers this key, read live from its /models list (every OpenAI-compatible service
+    has one: Groq, Gemini, OpenRouter, NVIDIA, OpenAI, Ollama on this PC). [] when it can't be reached."""
+    req = urllib.request.Request(url.rstrip("/") + "/models", headers={"Authorization": "Bearer " + key,
+                                                                       "User-Agent": "ZEHEN"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.load(r).get("data", [])
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, AttributeError):
+        return []
+    ids = {str(m.get("id", "")).removeprefix("models/") for m in data if isinstance(m, dict)}
+    ids = sorted(i for i in ids if i and not NOT_CHAT.search(i))
+    free = [i for i in ids if i.endswith(":free")]
+    return free if len(ids) > 40 and free else ids  # OpenRouter lists hundreds: the free ones are the point
 
 
 def verify_key(key, provider="Auto-detect", base_url="", model=""):
@@ -1888,10 +1974,13 @@ def _quick_one(t, text, apps):
         return "Minimize", [{"window": "min"}]
     if re.fullmatch(r"maximi[sz]e(?: (?:this|it|the window))?", t):
         return "Maximize", [{"window": "max"}]
+    if SEND_ONLY.fullmatch(t):  # "send it": the message already in the box
+        return "Sending", [{"send": ""}]
     if (m := re.fullmatch(r"(?:type|write|dictate) (.+)", text.strip(" .,!?"), re.I)) and not re.match(
             r"(?:a|an|the|my|me|to|about|something|some|note|email|letter|message|story|poem)\b|.*\b(?:in|on|into|using) \w+$",
             m[1], re.I):  # "type hello" is quick; "write a note in notepad" needs the AI
-        return "Typing", [{"type": m[1]}]
+        words, send = split_send(m[1])
+        return ("Typing and sending", [{"type": words}, {"send": ""}]) if send else ("Typing", [{"type": words}])
     if t in ("what time is it", "what's the time", "whats the time", "what is the time", "tell me the time", "the time",
              "current time", "time"):
         return time.strftime("It's %I:%M %p.").replace("It's 0", "It's "), []  # an answer, not an action
@@ -1983,6 +2072,35 @@ def _quick_one(t, text, apps):
     return None
 
 
+SEND_ONLY = re.compile(r"(?:(?:now|ok|okay|and|then|please)\s+)*(?:send|submit|hit send|click send|press send)"
+                       r"(?: it| this| that| the message| now| it now)?")
+_SEND_TAIL = re.compile(r"(?:\s*[,.;]\s*(?:(?:and|then)\s+)?|\s+(?:and|then|and then)\s+)(?:send|submit|hit send|click send|press send|press enter|hit enter)"
+                        r"(?: it| this| that| the message| now| it now)?[\s.!]*$", re.I)
+
+
+def split_send(words):
+    """'hi how are you and send it' -> ('hi how are you', True): what to type, and whether to send it after."""
+    m = _SEND_TAIL.search(words)
+    return (words[:m.start()].strip(" ,"), True) if m and words[:m.start()].strip(" ,") else (words, False)
+
+
+SEND_BUTTON = re.compile(r"(?:send|send message|send now|send reply|submit|post|reply|tweet)(?:\s*[\u202a(].*)?", re.I)
+
+
+def send_now():
+    """Send what's in the box, in whatever app is in front: its own Send button (pressed through accessibility, no
+    pointer), else Enter. Never "Send document" or "Send media": only a button that is plainly Send."""
+    btns = [c for k, n, c in ui_controls() if k == "button" and SEND_BUTTON.fullmatch(n.strip())]
+    if btns:
+        c = btns[-1]  # the last one on the page: the composer's, under the conversation
+        agent_at(c, "Sending")
+        if not ui_press(c):
+            c.Click()
+        return "sent"
+    pyautogui.press("enter")
+    return "sent (Enter)"
+
+
 def quick_command(text, apps):
     """(what to show, [actions]) for "scroll down", "click", "open youtube", "click on videos", "go back",
     "type hello", and chains like "open youtube and click on trending"; None when it needs the AI."""
@@ -2070,8 +2188,8 @@ def chat(cfg, messages, note=lambda s, frac=None: None):
         note(f"{cloud_error}. Using my offline brain.")
         try:
             return _chat_local(_text_only(messages), note)
-        except RuntimeError:
-            raise cloud_error  # no offline brain either: say what went wrong with the key
+        except Exception:  # no offline brain either (missing, or it failed to load or crashed): say what went wrong
+            raise cloud_error  # with the key
 
 
 def run_powershell(cmd, timeout=30):
@@ -2092,20 +2210,42 @@ UI_KINDS = {"ButtonControl": "button", "EditControl": "text box", "ListItemContr
 
 
 _UIA = threading.local()
+_MTA = []  # the cookie that keeps the shared COM apartment alive for as long as ZEHEN runs
+
+
+def com_start():
+    """Once: the shared apartment pinned for ZEHEN's life, and comtypes imported in a thread of its own inside it.
+    comtypes sets COM up in whichever thread first imports it, and Tk's thread already has the other kind."""
+    if _MTA or sys.platform != "win32":
+        return
+
+    def go():
+        cookie = ctypes.c_void_p()
+        if ctypes.windll.ole32.CoIncrementMTAUsage(ctypes.byref(cookie)) == 0:
+            _MTA.append(cookie)
+        with contextlib.suppress(Exception):
+            import comtypes  # noqa: F401
+        _clicks_clear()  # imports UI Automation: here, inside the shared apartment
+    t = threading.Thread(target=go, name="com")
+    t.start()
+    t.join()
 
 
 def uia_thread():
-    """COM for UI Automation in this thread: started once and left on for the thread's life. Controls outlive the walk
-    that found them (callers click and read them later), and touching one after COM shut down in its thread writes
-    into freed memory: that was the random 'alloc: invalid block' crash. A `with` block, like the library's own."""
+    """COM for UI Automation in this thread. Every thread joins the one shared, multithreaded apartment (what
+    Microsoft says UI Automation clients should use), and it is kept alive for good: Windows tears a single-threaded
+    apartment down when its thread ends, and the UI Automation objects made in a finished hand-off thread went dead
+    with it ("object disconnected", 0x80010108); the next touch broke memory: the random 'alloc: invalid block'
+    crash. A `with` block, like the library's own."""
     if not getattr(_UIA, "on", False):
+        com_start()
         import comtypes
         import uiautomation
         uiautomation.Logger.SetLogFile(str(DATA / "uia.log"))  # not "@AutomationLog.txt" in whatever folder ZEHEN runs in
         try:
-            comtypes.CoInitializeEx()
+            comtypes.CoInitializeEx()  # the shared apartment (sys.coinit_flags)
         except OSError:
-            pass  # already on in this thread
+            pass  # already on in this thread: Tk's own thread keeps the single-threaded one it made
         _UIA.on = True
     return contextlib.nullcontext()
 
@@ -2561,6 +2701,18 @@ def agent_pos(now):
 ACTIVE_S, HOME_S = 2.2, 0.3  # how long it stays at a spot after acting; how long the trip home takes
 
 
+@functools.lru_cache(maxsize=2048)
+def round_pts(x0, y0, x1, y1, r):
+    """A rounded rectangle's outline with truly circular corners, as polygon points (tk has no rounded shapes)."""
+    r = max(0.0, min(r, (x1 - x0) / 2, (y1 - y0) / 2))
+    pts = []
+    for cx, cy, a0 in ((x1 - r, y0 + r, -90), (x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90), (x0 + r, y0 + r, 180)):
+        for k in range(9):
+            a = math.radians(a0 + k * 11.25)
+            pts += (cx + r * math.cos(a), cy + r * math.sin(a))
+    return tuple(pts)
+
+
 def agent_where(now):
     """Where ZEHEN's cursor is drawn right now: gliding out, at the spot it acted on, or gliding back to its home
     beside the pill. None before the HUD has given it a home."""
@@ -2609,6 +2761,7 @@ def agent_at(control, label, icon="click"):
 # --- Seeing the screen: what is in front, read on this PC; a picture only for AI keys that can see ---
 
 _hud_boxes = []  # where ZEHEN's own pill, panel and captions are: blanked out so it never reads itself
+_agent_box = []  # and where the buddy is drawn (its own window, its things about it): ignored when she checks a fill
 SCREEN_ASK = re.compile(r"\b(?:screen|this|that|these|those|here|selected|selection|highlighted|page|window|article|"
                         r"email|mail|message|chat|error|code|document|pdf|says?|read|summari[sz]e|explain|translate|"
                         r"rewrite|reply|respond|answer|look|see|showing|what am i|extract|scrape|pull|table|csv|excel|"
@@ -2617,11 +2770,12 @@ READ_ALOUD = {"read this", "read it", "read that", "read this out", "read it out
               "read my screen", "read it to me", "read this to me", "read the selection", "read selected text"}
 
 
-def front_window_rect():
-    """(left, top, right, bottom) of the window in front, clamped to the main screen; the whole screen otherwise."""
+def front_window_rect(h=None):
+    """(left, top, right, bottom) of the window in front (or of window h), clamped to the main screen; the whole
+    screen otherwise."""
     sw, sh = pyautogui.size()
     if sys.platform == "win32":
-        h = u32.GetForegroundWindow()
+        h = h or u32.GetForegroundWindow()
         pid = wintypes.DWORD()
         u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
         if h and pid.value == os.getpid():  # her own panel is in front: you mean your window behind it
@@ -3062,6 +3216,9 @@ WEB_JS = r"""var __z = (() => {
     if (!mine) return '';
     while (mine.parentElement && mine.parentElement !== root && flat(mine.parentElement.textContent).length < p.length + 2000
            && flat(probe).includes(flat(mine.parentElement.textContent).slice(0, 200))) mine = mine.parentElement;
+    // the whole of your message, never part way: Gemini shows it twice ("You said ..." and again), and the second
+    // copy once came back as Gemini's answer
+    mine = mine.closest('user-query, [data-message-author-role="user"], [data-message-role="user"]') || mine;
     const rg = document.createRange(); rg.setStartAfter(mine); rg.setEnd(root, root.childNodes.length);
     const tmp = document.createElement('div'); tmp.style.cssText = 'position:fixed;left:-99999px;top:0;width:800px';
     tmp.appendChild(rg.cloneContents());
@@ -3112,10 +3269,236 @@ WEB_WAIT = re.compile(r"(?:(?:chatgpt|gemini) said:?\s*)?(?:thinking|searching(?
                       r"working|show thinking|just a sec(?:ond)?|one moment)?[\s.…]*", re.I)
 
 
+# --- Mail, meetings, WhatsApp and reminders: each opens the real app or site already filled in (a link, so no
+# hunting for buttons), and nothing goes out until you say yes.
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+          "november", "december"]
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+_AMOUNT = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10, "fifteen": 15,
+           "twenty": 20, "thirty": 30, "forty": 40, "forty five": 45, "half an": 0.5, "half a": 0.5}
+_SPAN = r"(\d+|an?|one|two|three|four|five|ten|fifteen|twenty|thirty|forty(?: five)?|half an?) (minutes?|mins?|hours?|hrs?)"
+
+
+def _minutes(n, unit):
+    return (_AMOUNT[n] if n in _AMOUNT else int(n)) * (60 if unit.startswith("h") else 1)
+
+
+def parse_when(s, now=None):
+    """When something is, in plain words: 'tomorrow at 4 pm for 30 minutes' -> (start datetime or None, minutes or
+    None, the words left over). 'at 4' means 4 pm; a time already gone today means tomorrow."""
+    import datetime as dt
+    now = now or dt.datetime.now()
+    s = " " + re.sub(r"(\d)\s*([ap])\.?\s*m\b\.?", r"\1 \2m", s.lower()) + " "  # "4 p.m." / "4pm" -> "4 pm"
+    start, day, hm, dur, said_day = None, None, None, None, False
+
+    def cut(m):
+        nonlocal s
+        s = s[:m.start()] + " " + s[m.end():]
+    if m := re.search(rf"\bfor {_SPAN}\b", s):
+        dur = _minutes(m[1], m[2])
+        cut(m)
+    if m := re.search(rf"\b(?:in|after) {_SPAN}\b", s):  # "in 10 minutes": from now, to the minute
+        start = now + dt.timedelta(minutes=_minutes(m[1], m[2]))
+        cut(m)
+        return start, dur, " ".join(s.split())
+    if m := re.search(r"\b(day after tomorrow|today|tonight|tomorrow)\b", s):
+        day = now.date() + dt.timedelta(days={"today": 0, "tonight": 0, "tomorrow": 1}.get(m[1], 2))
+        hm = (20, 0) if m[1] == "tonight" else None
+        said_day = True
+        cut(m)
+    elif m := re.search(rf"\b(?:on |this |next |coming )?({'|'.join(WEEKDAYS)})\b", s):
+        ahead = (WEEKDAYS.index(m[1]) - now.weekday()) % 7 or 7
+        day, said_day = now.date() + dt.timedelta(days=ahead), True
+        cut(m)
+    elif m := (re.search(rf"\b(?:on )?(?:the )?(\d{{1,2}})(?:st|nd|rd|th)?(?: of)? ({'|'.join(MONTHS)})\b", s)
+               or re.search(rf"\b(?:on )?({'|'.join(MONTHS)}) (?:the )?(\d{{1,2}})(?:st|nd|rd|th)?\b", s)):
+        d, mo = (m[1], m[2]) if m[1].isdigit() else (m[2], m[1])
+        with contextlib.suppress(ValueError):
+            day = dt.date(now.year, MONTHS.index(mo) + 1, int(d))
+            day = day if day >= now.date() else day.replace(year=now.year + 1)
+            said_day = True
+        cut(m)
+    if m := re.search(r"\b(?:at |by |around )?(\d{1,2})(?:[:.](\d{2}))? ?(am|pm)\b", s):
+        h = int(m[1]) % 12 + (12 if m[3] == "pm" else 0)
+        hm = (h, int(m[2] or 0))
+        cut(m)
+    elif m := re.search(r"\bat (\d{1,2})(?:[:.](\d{2}))?\b(?! ?(?:minutes?|mins?|hours?|%))", s):
+        h = int(m[1])
+        hm = (h + 12 if 1 <= h <= 7 else h, int(m[2] or 0))  # "at 4": afternoon, as people mean it
+        cut(m)
+    elif m := re.search(r"\b(?:at |in the |this )?(noon|midday|midnight|morning|afternoon|evening)\b", s):
+        hm = {"noon": (12, 0), "midday": (12, 0), "midnight": (0, 0), "morning": (9, 0), "afternoon": (15, 0),
+              "evening": (18, 0)}[m[1]]
+        cut(m)
+    if day is None and hm is None:
+        return None, dur, " ".join(s.split())
+    start = dt.datetime.combine(day or now.date(), dt.time(*(hm or (10, 0))))
+    if start <= now and not said_day:
+        start += dt.timedelta(days=1)
+    return start, dur, " ".join(s.split())
+
+
+def spoken_email(s):
+    """'rahul dot sharma at gmail dot com' -> 'rahul.sharma@gmail.com'; None if it isn't an address."""
+    s = re.sub(r"\s+dot\s+", ".", re.sub(r"\s+at(?: the rate)?\s+", "@", " " + (s or "").lower().strip() + " "))
+    s = s.replace(" ", "").strip(".,")
+    return s if re.fullmatch(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", s) else None
+
+
+def phone_digits(s, country="91"):
+    """A phone number for WhatsApp links: digits with the country code ('98765 43210' -> '919876543210')."""
+    d = re.sub(r"\D", "", s or "")
+    d = country + d if len(d) == 10 else d
+    return d if 11 <= len(d) <= 15 else None
+
+
+def contact_key(name):
+    """How a contact is filed: 'My Mom' -> 'mom'."""
+    return " ".join(re.sub(r"^(?:my|the|to)\s+", "", (name or "").lower().strip(" .,'\"")).split())
+
+
+_THEN = r"(?:,?\s+(?:saying|that says|that|about|to say|and say|and tell (?:him|her|them)|telling (?:him|her|them)|with the message)\s+|\s*:\s*)"
+_MAIL = r"(?:e-?mail|mail)"
+_WA = r"(?:the )?what'?s ?app"  # "call mom on the whatsapp"
+COMMS = [  # (kind, pattern): matched whole, on what you said (wake words already off)
+    ("save", rf"(?:save |remember |add |note )?(?:that )?(?P<who>[\w ]{{1,30}}?)(?:'s| s|s)\s+{_MAIL}(?: address| id)?\s+(?:is\s+)?(?P<v>.+)"),
+    ("save", rf"(?:save |remember |add |note )?(?:that )?(?P<who>[\w ]{{1,30}}?)(?:'s| s|s)\s+(?:phone |mobile |{_WA} |contact )?(?:number|no)\s+(?:is\s+)?(?P<v>[\d\s()+-]{{7,}})"),
+    ("remind", r"(?:please |can you )?(?:remind me|set (?:a |an )?(?:reminder|alarm)(?: for me)?|add a reminder)\b(?P<rest>.*)"),
+    ("reminders", r"(?:what are |show |list |read |tell me )?(?:my |all )?reminders(?: (?:for )?today)?|what (?:reminders )?do i have"),
+    ("unremind", r"(?:cancel|clear|delete|remove) (?:all )?(?:my |the )?reminders?"),
+    ("hangup", r"(?:cut|end|stop|drop|disconnect|finish|close|hang up)(?: the| this| my)?(?: whatsapp)? (?:call|phone)"
+               r"(?: now)?|hang up(?: now)?"),
+    ("forget", r"(?:forget everything|(?:delete|clear|erase|wipe|reset|forget) (?:all )?(?:of )?(?:your |my |the |zehen'?s? )?"
+               r"(?:saved |old |chat |conversation )?(?:memory|memories|history|conversations?)(?: of (?:me|us))?)"),
+    ("meet", r"(?:please |can you )?(?:book|schedule|set up|arrange|create|add|plan|fix)\s+(?:a |an |the )?(?:quick )?(?P<what>call|meeting|meet|video call|event|appointment)\b(?P<rest>.*)"),
+    ("wcall", rf"(?:open {_WA},? (?:and |then )?)?(?P<video>video )?call (?P<who>[\w ]{{1,30}}?)(?: on {_WA})?"),
+    ("wcall", rf"(?:{_WA}|make a {_WA}) (?P<video>video )?call (?:to )?(?P<who>[\w ]{{1,30}}?)"),
+    ("wmsg", rf"(?:send |open {_WA},? (?:and |then )?send )?(?:a )?(?:{_WA} )?(?:message|text|msg)\s+(?:to )?(?P<who>[\w ]{{1,30}}?)\s+on {_WA}{_THEN}?(?P<msg>.+)"),
+    ("wmsg", rf"(?:send |open {_WA},? (?:and |then )?send )?(?:a )?(?:{_WA} )?(?:message|text|msg) (?:to )?(?P<who>[\w ]{{1,30}}?)(?: on {_WA})?{_THEN}(?P<msg>.+)"),
+    ("wmsg", rf"(?:send )?(?P<who>[\w ]{{1,30}}?) an? {_WA}(?: message)?{_THEN}(?P<msg>.+)"),
+    ("wmsg", rf"(?:send an? )?{_WA}(?: message)? (?:to )?(?P<who>[\w ]{{1,30}}?){_THEN}(?P<msg>.+)"),
+    ("mail", rf"(?:please |can you )?(?:send|write|compose|draft)\s+(?:an? )?{_MAIL}\s+to\s+(?P<who>[\w.@ ]+?)(?:{_THEN}(?P<msg>.+))?"),
+    ("mail", rf"(?:please |can you )?(?:send|write) (?P<who>[\w.@ ]{{1,40}}?) an? {_MAIL}(?:{_THEN}(?P<msg>.+))?"),
+    ("mail", rf"(?:please |can you )?{_MAIL} (?:to )?(?P<who>[\w.@ ]{{1,40}}?)(?:{_THEN}(?P<msg>.+))?"),
+]
+COMMS = [(k, re.compile(p, re.I)) for k, p in COMMS]
+
+
+def parse_comm(text):
+    """What a mail / meeting / WhatsApp / reminder request asks for: {"kind": ..., fields}, or None."""
+    s = " ".join((text or "").strip().rstrip(".!?").split())
+    s = re.sub(r"^(?:(?:hey|hi|hello|ok|okay|please|so|uh|um|and|now|[a-z])[,.!]?\s+)+", "", s, flags=re.I)  # "C Call Mom": a stutter
+    first = re.split(r"(?<=[.!?])\s+", s, maxsplit=1)[0].rstrip(".!?")  # "Call Mom. Thank you Mom.": the ear added one
+    verbs = list(re.finditer(r"\b(?:video call|call|message|text|e-?mail|remind me)\b", s, re.I))
+    tail = s[verbs[-1].start():] if verbs else s  # "call on open whatsapp and call mom": the ear doubled the start
+    for said in dict.fromkeys((s, first, tail)):
+        for kind, rx in COMMS:
+            if m := rx.fullmatch(said):
+                d = {k: (v or "").strip(" ,.") for k, v in m.groupdict().items()}
+                if "who" in d and (len(d["who"].split()) > 4 or not d["who"] or contact_key(d["who"]).split()[0] in
+                                   ("me", "it", "this", "that", "back", "him", "her", "them", "us", "you", "here", "there", "now")):
+                    continue
+                return {"kind": kind, **d}
+    return None
+
+
+def calendar_link(title, start, minutes=30, details="", guests=()):
+    """A Google Calendar event, filled in and waiting for Save (times in your calendar's own time zone)."""
+    import datetime as dt
+    f = "%Y%m%dT%H%M%S"
+    q = {"action": "TEMPLATE", "text": title, "dates": f"{start:{f}}/{start + dt.timedelta(minutes=minutes):{f}}"}
+    if details:
+        q["details"] = details
+    if guests:
+        q["add"] = ",".join(guests)
+    return "https://calendar.google.com/calendar/render?" + urllib.parse.urlencode(q)
+
+
+def mail_link(to, subject, body, app="gmail"):
+    """A new email, filled in and waiting for Send: Gmail by default, Outlook if you use that ("mail": "outlook")."""
+    if app == "outlook":
+        return "https://outlook.live.com/mail/0/deeplink/compose?" + urllib.parse.urlencode(
+            {"to": to, "subject": subject, "body": body}, quote_via=urllib.parse.quote)
+    return "https://mail.google.com/mail/?" + urllib.parse.urlencode(
+        {"view": "cm", "fs": "1", "to": to, "su": subject, "body": body}, quote_via=urllib.parse.quote)
+
+
+def mail_subject(body):
+    """A short subject from the message itself: its first sentence, cut at a word."""
+    first = re.split(r"(?<=[.!?])\s", body.strip(), maxsplit=1)[0].rstrip(".!?")
+    if len(first) > 60:
+        first = first[:57].rsplit(" ", 1)[0] + "…"
+    return first[:1].upper() + first[1:]
+
+
+YES_GO = {"yes", "yeah", "yep", "ok", "okay", "sure", "confirm", "go ahead", "do it", "yes do it", "yes please",
+          "send", "send it", "yes send", "yes send it", "send now", "send it now", "save", "save it", "yes save it",
+          "book it", "yes book it", "call", "call now", "call him", "call her", "yes call", "call them"}
+NO_GO = {"no", "nope", "cancel", "cancel it", "stop", "don't", "dont", "don t", "don't send", "don t send", "no thanks",
+         "leave it", "not now", "wait"}
+
+
+def hang_up():
+    """End the call in progress: the End call button of WhatsApp's call window (pressed through accessibility, no
+    pointer). Its call window is a window of its own, so every WhatsApp window is looked through."""
+    import uiautomation as auto
+    want = re.compile(r"(?:end call|hang up|leave call|end)", re.I)
+    for h, _ in list_windows():
+        if "whatsapp" not in process_exe(h):
+            continue
+        with contextlib.suppress(Exception), uia_thread():
+            top = auto.ControlFromHandle(h)
+            for k, n, ctl in ui_controls(top=top):
+                if k == "button" and want.fullmatch(n.strip()):
+                    if not ui_press(ctl):
+                        ctl.Click()
+                    return "Call ended."
+    return "There's no call going on."
+
+
+def wa_top_result(who):
+    """Is WhatsApp's first search result the chat called who? Its rows read "[View status] [N unread messages] Mom
+    9:34 pm ..."; a group that only mentions Mom has its own name first."""
+    import uiautomation as auto
+    first, t0 = "", time.monotonic()
+    with contextlib.suppress(Exception), uia_thread():
+        for c, _ in auto.WalkControl(_uia_top(auto, None), maxDepth=45):
+            if time.monotonic() - t0 > 4:
+                break
+            if c.ControlTypeName == "DataItemControl" and c.Name and c.Name.strip().lower() not in (
+                    "chats", "contacts", "messages", "groups", "groups in common", "calls"):  # section headings
+                first = c.Name
+                break
+    return wa_row_is(first, who)
+
+
+def wa_row_is(row, who):
+    row = re.sub(r"^(?:view status |\d+ unread messages? )+", "", " ".join(row.lower().split()))
+    return bool(who.strip()) and re.match(re.escape(contact_key(who)) + r"\b", row) is not None
+
+
+def yes_no(t):
+    """Your answer to "send it?": "yes", "no" or "" (something else). Short, and may carry a greeting or a stray word
+    the ear added ("hello call here")."""
+    w = re.sub(r"^(?:(?:hello|hi|hey)\s+)+", "", t.lower()).split()
+    if not w or len(w) > 4:
+        return ""
+    if " ".join(w) in YES_GO or (w[0] in ("send", "call", "save", "book", "yes", "yeah", "yep", "confirm") and len(w) <= 3):
+        return "yes"
+    if " ".join(w) in NO_GO or w[0] in ("no", "nope", "cancel", "don't", "dont", "stop"):
+        return "no"
+    return ""
+
+
+CLEAR_DRAWING = re.compile(r"(?:please |now |just |can you |okay |ok )*(?:delete|delet|clear|erase|wipe|remove|clean)"
+                           r"(?: out| off)? (?:this |the |that |my |your |her )?(?:whole |entire |full )?"
+                           r"(?:painting|drawing|picture|canvas|paint|image|art)(?: please| now)?")  # all of it, not "delete the sun"
 CONNECT_BROWSER = re.compile(r"(?:please |zehen |hey zehen )*(?:connect|link|hook up|set up)(?: to| with)? "
                              r"(?:my |the |your )?(?:browser|chrome|edge|chat ?gpt|gemini)(?: please| now)?")
 
 
+WEB_FAIL = re.compile(r"\b(?:having a hard time fulfilling|encounter(?:ed|ing)? an error|something went wrong|"
+                      r"an error (?:occurred|has occurred)|error generating|seems to have gone wrong)\b", re.I)  # the site's own stock error, not an answer
 WEB_EMPTY = "\x00empty"  # what web_wait returns when the site finished with no words: it refused this one
 
 
@@ -3148,6 +3531,91 @@ def web_port():
         except Exception:
             continue
     return None
+
+
+_WEB_PID = {"at": -9.0, "pid": None}
+
+
+_SELF_POINTER = [0.0]  # until when the pointer is hers (a click she's making): her pill doesn't open for it
+
+
+@contextlib.contextmanager
+def clear_of_me(x, y):
+    """A click at x, y never lands on ZEHEN herself: her panel or pill, if it's the window under that point, steps
+    aside for the click and comes straight back. (Her buddy lets clicks through, so it never needs to.)"""
+    hidden = []
+    _SELF_POINTER[0] = time.monotonic() + 2.5
+    try:
+        for _ in range(4):  # her windows can sit on top of each other
+            h = u32.WindowFromPoint(wintypes.POINT(int(x), int(y))) if sys.platform == "win32" else None
+            root = u32.GetAncestor(h, 2) if h else None  # GA_ROOT: the top window, not a button inside it
+            if not root or window_pid(root) != os.getpid():
+                break
+            u32.ShowWindow(root, 0)  # SW_HIDE
+            hidden.append(root)
+        if hidden:
+            time.sleep(0.05)
+        yield
+    finally:
+        if hidden:
+            time.sleep(0.15)  # Windows hit-tests the click after it's sent: she comes back once it has landed
+        for h in reversed(hidden):
+            u32.ShowWindow(h, 8)  # SW_SHOWNA: back, without taking the keyboard
+        _SELF_POINTER[0] = time.monotonic() + 2.5
+
+
+def _clicks_clear():
+    """Every click ZEHEN makes, pyautogui's and UI Automation's alike, goes through clear_of_me."""
+    if getattr(pyautogui.click, "_clear", False):
+        return
+    pg_click = pyautogui.click
+
+    def click(x=None, y=None, *a, **k):
+        if isinstance(x, (tuple, list)):
+            pos = x[:2]
+        elif x is not None and y is not None:
+            pos = (x, y)
+        else:
+            pos = pyautogui.position()
+        with clear_of_me(*pos):
+            return pg_click(x, y, *a, **k)
+    click._clear = True
+    pyautogui.click = click
+    with contextlib.suppress(Exception):
+        import uiautomation.uiautomation as ua
+        ua_click = ua.Click
+
+        def uclick(x, y, *a, **k):
+            with clear_of_me(x, y):
+                return ua_click(x, y, *a, **k)
+        ua.Click = uclick
+        ua_move = ua.Control.MoveCursorToInnerPos
+
+        def umove(self, *a, **k):  # the pointer travels to the control first: hers, from that moment
+            _SELF_POINTER[0] = time.monotonic() + 2.5
+            return ua_move(self, *a, **k)
+        ua.Control.MoveCursorToInnerPos = umove
+
+
+def window_pid(h):
+    pid = wintypes.DWORD()
+    u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+    return pid.value
+
+
+def web_pid():
+    """The process id of her running browser (its windows are hers, not yours), or None. Cached 5 s: list_windows
+    asks often."""
+    now = time.monotonic()
+    if now - _WEB_PID["at"] > 5:
+        pid = None
+        with contextlib.suppress(Exception):
+            if port := web_port():
+                info = cdp(_local_json(port, "/json/version")["webSocketDebuggerUrl"],
+                           ("SystemInfo.getProcessInfo", {}), timeout=2)[0]["processInfo"]
+                pid = next((p["id"] for p in info if p["type"] == "browser"), None)
+        _WEB_PID.update(at=now, pid=pid)
+    return _WEB_PID["pid"]
 
 
 def web_profile():
@@ -3205,9 +3673,7 @@ def web_close_signin():
                              timeout=20, creationflags=0x08000000).stdout.split()
         pids = {int(x) for x in out if x.isdigit()}
         for hw, _ in list_windows():
-            pid = wintypes.DWORD()
-            u32.GetWindowThreadProcessId(hw, ctypes.byref(pid))
-            if pid.value in pids:
+            if window_pid(hw) in pids:
                 u32.PostMessageW(hw, 0x0010, 0, 0)  # WM_CLOSE
     t_end = time.monotonic() + 15
     while web_profile_open(prof) and time.monotonic() < t_end:
@@ -3325,7 +3791,13 @@ def web_tab(key, fresh=False, show=False):
         raise WebError(f"I couldn't open {site['name']} in my browser.")
     if fresh and urllib.parse.urlparse(page.get("url", "")).path.strip("/") not in ("", "app"):
         cdp(_page_ws(port, page), ("Page.navigate", {"url": site["url"]}))
-        time.sleep(1.0)  # the old chat unloads first
+        t_end = time.monotonic() + 10  # until the new chat is really there: replies counted on the old one, still
+        time.sleep(0.5)                # showing, made the new chat's first answer look old
+        while time.monotonic() < t_end:
+            with contextlib.suppress(Exception):
+                if (web_eval(port, page, "location.pathname", timeout=3) or "x").strip("/") in ("", "app"):
+                    break
+            time.sleep(0.3)
     WEB_TABS[key] = page["id"]
     with contextlib.suppress(Exception):
         if show:
@@ -3359,18 +3831,38 @@ def web_status():
     return out
 
 
+class WebLost(WebError):
+    """The box emptied but the message never showed up in the chat (a page still loading wipes what was typed)."""
+
+
 def web_send(key, prompt, new_chat=False, image=None):
     """Put the request in the site's chat box in her browser and send it, without ever taking the front. A handle
-    for web_wait. Raises WebError with what to say when it can't."""
+    for web_wait. Raises WebError with what to say when it can't. A message that got lost is typed once more."""
+    try:
+        return _web_send_once(key, prompt, new_chat, image)
+    except WebLost:
+        trace(f"{WEB_AI[key]['name']}: the message never showed in the chat, typing it again")
+        return _web_send_once(key, prompt, new_chat, image)
+
+
+def _web_send_once(key, prompt, new_chat=False, image=None):
     site = WEB_AI[key]
     with _web_lock:
         port, page = web_tab(key, fresh=new_chat)
-        st, t_end = {}, time.monotonic() + 30
-        while time.monotonic() < t_end:  # loaded, and not still answering something else
+        st, t0, kicked = {}, time.monotonic(), 0
+        while (waited := time.monotonic() - t0) < 30:  # loaded, and not still answering something else
             with contextlib.suppress(WebError, OSError):
                 st = web_eval(port, page, f"__z.status({json.dumps(site['signin'])})", timeout=5) or {}
             if st.get("box") and not st.get("busy"):
                 break
+            if st.get("busy") and kicked == 0 and waited > 8:  # an old answer nobody waits for now, or a hung one
+                _web_stop(port, page)
+                kicked = 1
+            elif kicked < 2 and waited > 16 and not st.get("guest"):  # still stuck or never loaded: a fresh chat
+                with contextlib.suppress(Exception):
+                    cdp(_page_ws(port, page), ("Page.navigate", {"url": site["url"]}))
+                trace(f"{site['name']}: tab stuck ({'busy' if st.get('busy') else 'not loaded'}), opened a new chat")
+                kicked = 2
             time.sleep(0.5)
         else:
             raise WebError(f"{site['name']} is still busy with the last answer." if st.get("busy") else
@@ -3443,17 +3935,39 @@ def web_send(key, prompt, new_chat=False, image=None):
         else:
             clear()
             raise WebError(f"{site['name']} didn't send the message.")
+        # really sent: the page is answering, or your words are in the chat (the box emptying alone can be a page
+        # that was still loading and wiped them)
+        tail = json.dumps(" ".join(prompt.split())[-40:].lower())
+        sent = (f"__z.status({json.dumps(site['signin'])}).busy || ({tail} && document.body.innerText"
+                f".replace(/\\s+/g, ' ').toLowerCase().includes({tail}))")
+        t_end = time.monotonic() + 8
+        while not web_eval(port, page, sent):
+            if time.monotonic() > t_end:
+                raise WebLost(f"{site['name']} didn't take the message.")
+            time.sleep(0.4)
         trace(f"{site['name']}: sent {len(prompt)} chars | new chat: {new_chat} | tab: {page.get('url', '')[:60]}")
         return {"key": key, "port": port, "page": page, "before": before, "probe": " ".join(prompt.split())[:60]}
 
 
 def web_settled(text, busy, last, same, busy_seen):
     """One poll of an answer being written: (finished?, same-count). Finished once Stop is gone and the words stopped
-    changing (two polls in a row; four when this site never showed a Stop button, so a pause can't end it)."""
-    if busy or not text or WEB_WAIT.fullmatch(text):
+    changing (two polls in a row; four when this site never showed a Stop button, so a pause can't end it). A tab
+    kept minimized can leave its Stop button up long after the answer is done (Gemini redraws it only when shown):
+    words that haven't moved for 20 polls are finished anyway."""
+    if not text or WEB_WAIT.fullmatch(text):
         return False, 0
     same = same + 1 if text == last else 0
+    if busy:
+        return same >= 20, same
     return same >= (1 if busy_seen else 3), same
+
+
+def _web_stop(port, page):
+    """The site's Stop button, clicked the way your mouse would (then by script, in case the click missed)."""
+    with contextlib.suppress(Exception):
+        if xy := web_eval(port, page, "__z.stopAt()", timeout=3):
+            web_click(port, page, xy)
+        web_eval(port, page, "__z.click('stop')", timeout=3)
 
 
 def web_wait(h, cancel=None, step=lambda s: None, timeout=600):
@@ -3463,13 +3977,11 @@ def web_wait(h, cancel=None, step=lambda s: None, timeout=600):
     read = (f"__z.read({json.dumps(site['reply'])}, {json.dumps(site['text'])}, {int(h['before'])}, "
             f"{json.dumps(h['probe'])})")
     last, same, busy_seen, fails, t_end = "", 0, False, 0, time.monotonic() + timeout
+    silent_until = time.monotonic() + 90  # a reply that shows no words for this long has hung
     empty_since = None  # the page marked its reply finished, with no words in it: the site failed this one
     while time.monotonic() < t_end:
         if cancel is not None and cancel.wait(0.7):
-            with contextlib.suppress(Exception):
-                if xy := web_eval(port, page, "__z.stopAt()", timeout=3):
-                    web_click(port, page, xy)
-                    web_eval(port, page, "__z.click('stop')", timeout=3)
+            _web_stop(port, page)
             return False, ""
         if cancel is None:
             time.sleep(0.7)
@@ -3488,6 +4000,12 @@ def web_wait(h, cancel=None, step=lambda s: None, timeout=600):
                 return True, WEB_EMPTY
         else:
             empty_since = None
+        if text:
+            silent_until = float("inf")
+        elif time.monotonic() > silent_until:
+            _web_stop(port, page)
+            trace(f"{site['name']}: no words after 90 s, stopped it")
+            return False, ""
         done, same = web_settled(text, r.get("busy"), last, same, busy_seen)
         step("Writing answer…" if text and not WEB_WAIT.fullmatch(text) else "Thinking…")
         last = text
@@ -3509,11 +4027,14 @@ THINK_JOB = re.compile(
 ON_SCREEN = re.compile(r"\b(?:this|these|selected|selection|highlighted|on (?:my|the) screen)\b")  # not "like that"
 # in Claude-only or Antigravity-only mode these stay with ZEHEN (she works the PC); everything else goes to the app
 PC_JOB = re.compile(
-    r"^(?:(?:please|can you|could you|now|then|and|ok|okay|just)\s+)*(?:open|close|launch|start|quit|exit|click|"
+    r"^(?:(?:please|can you|could you|now|then|and|ok|okay|just|hello|hi|hey|so|uh|um|[a-z])\s+)*"  # "hello c call mom"
+    r"(?:open|close|launch|start|quit|exit|click|call|video call|dial|ring|message|text|send|reply|email|mail|book|schedule|"
     r"double click|right click|tap|play|pause|resume|stop|skip|scroll|type|press|hit|search|google|go|switch|"
     r"minimi[sz]e|maximi[sz]e|mute|unmute|volume|turn|set|show|hide|take|copy|paste|select|save|delete|move|drag|"
     r"zoom|refresh|reload|lock|shut ?down|restart|remind|download|install|uninstall|empty|read|fill|log ?in|sign ?in)\b"
-    r"|\b(?:in|into|on) (?:notepad|word|excel|chrome|edge|firefox|brave|the browser|youtube|spotify|whatsapp|gmail)\b"
+    r"|\b(?:in|into|on) (?:the )?(?:notepad|word|excel|chrome|edge|firefox|brave|browser|youtube|spotify|whatsapp|gmail)\b"
+    r"|\b(?:call|ring|dial) (?:my |the )?\w+$"  # "...so call the mom": a call is always her hands
+    r"|\b(?:want to|wanna|let me) (?:watch|play|listen to|open)\b"  # "find the perfect reel i want to watch"
     r"|\b(?:open|opening|close|closing|play|playing|pause|click|clicking|switch|mute|scroll|skip)\b.*"
     r"\b(?:tabs?|windows?|videos?|songs?|youtube|browser|volume)\b")  # "I'm closing the tab"; not "what video do you see"
 # "how are you" / "hi, how are you?": ZEHEN answers at once herself; an app would take ten seconds to say hello
@@ -3676,12 +4197,10 @@ def ai_route(text, mode="hybrid", have=("claude", "antigravity"), drew_recently=
     if mode == "zehen" or len(t.split()) < 3:
         return None
     # If the user explicitly talks about "Claude / Cloud AI app" + a follow-up request ("open it and tell me..."), honour that app
-    named_claude = bool(re.search(rf"\b{_CLAUDE_REF}\b", t))
-    named_ag = bool(re.search(r"\bantigravity\b", t))
-    if named_claude ^ named_ag and len(t.split()) >= 6 and not re.match(r"^(?:open|close|quit|exit|launch|start)\s+(?:my\s+|the\s+)?(?:claude|claud|clawd|antigravity)$", t):
-        explicit = "claude" if named_claude else "antigravity"
-        if explicit in have:
-            return explicit, text, True
+    named = [k for k, pat in (("claude", rf"\b{_CLAUDE_REF}\b"), ("antigravity", r"\bantigravity\b"),
+                              ("chatgpt", r"\bchatgpt\b"), ("gemini", r"\bgemini\b")) if re.search(pat, t)]
+    if len(named) == 1 and len(t.split()) >= 6 and named[0] in have:  # "...and send it to Gemini in the browser"
+        return named[0], text, True
     if mode in BRAIN_NAMES:
         picture = DRAW_JOB.search(t) and not BASIC_SHAPE.search(t)  # a scene or chart: your app plans it
         picture = picture or (drew_recently and DRAW_EDIT.search(t))  # "make the sun bigger": same app, same picture
@@ -3840,7 +4359,8 @@ DRAW_HELP = ("one shape per line, numbers on a 1600 x 900 canvas (x right 0-1600
              "(CSS colour names or #hex), and list shapes back to front, as fills cover what's behind. Paint has a box "
              "of about 20 basic colours, so use bright, clearly different ones (sky blue, gold, orange, green, brown, "
              "pink...): never a near-black or very dark background or large dark area, it comes out solid black")
-DRAW_BRIEF = ("\n\n(ZEHEN, my assistant, will draw your answer for me. Reply with ONLY a drawing script, no other words: "
+DRAW_BRIEF = ("\n\n(ZEHEN, my assistant, will draw your answer for me in Paint. Never create or generate an image, and "
+              "don't use an image tool: reply in plain text with ONLY a drawing script, no other words: "
               + DRAW_HELP + ". Separate shapes with ; or new lines. Draw it like a picture-book illustration: 15 to 40 "
               "shapes with real details (a house: walls, roof, door and knob, windows with panes, chimney, path), using "
               "the whole canvas. To change an earlier drawing, send the whole new version: it's repainted. Sketch like a person: curve and blob for anything natural or soft (clouds, trees, bushes, "
@@ -3864,7 +4384,7 @@ CAN_DO = ("I run your PC by voice. I open apps and websites, click, type, fill i
           "in English or Hindi. Just tell me what you need.")
 # the follow-up brief: short, yet whole on its own. Claude keeps whatever chat you last opened, so "same format as
 # before" could land in a chat that never saw the format (it answered "paste it once"): the grammar always goes along
-DRAW_SHORT = ("\n\n(ZEHEN draws your reply: ONLY a drawing script, one shape per line, on a 1600 x 900 canvas: "
+DRAW_SHORT = ("\n\n(ZEHEN draws your reply in Paint: no image generation, plain text with ONLY a drawing script, one shape per line, on a 1600 x 900 canvas: "
               "circle cx cy r | ellipse cx cy rx ry | line x1 y1 x2 y2 | rect x y w h | polygon, curve or blob x1 y1 x2 y2 "
               "x3 y3 ... | text x y words. Colour: end a shape with fill <colour> and/or color <colour>; list shapes back "
               "to front; bright, clearly different colours, never a dark background (Paint turns it solid black). "
@@ -3878,7 +4398,7 @@ BASIC_SHAPE = re.compile(r"\b(?:circle|circles|square|squares|rectangle|triangle
 DRAW_JOB = re.compile(r"\b(?:draw|drawing|sketch|diagram|illustrat\w*|doodle|paint (?:a|an|me))\b|\bdraw(?!er|n\b|s\b)[a-z]{3,}"
                       r"|\b(?:make|create|put|add)\b.*\b(?:circle|square|triangle|star|clock|house|tree|shape|picture|"
                       r"smiley|face|flower|car|cat|dog|sun|heart|arrow|box)\b.*\b(?:paint|painting|canvas|excalidraw|whiteboard)\b"
-                      r"|\b(?:in|on) (?:paint|painting|excalidraw|the canvas|the whiteboard)\b.*\b(?:make|create|add)\b"
+                      r"|\b(?:in|on|open|opening) (?:ms |microsoft )?(?:paint|painting|excalidraw|the canvas|the whiteboard)\b.*\b(?:make|create|add)\b"
                       r"|\b(?:make|create|add|put)\s+(?:a|an|another|one|two|three|some)?\s*(?:perfect\s+|big\s+|small\s+)?"
                       r"(?:circles?|squares?|triangles?|stars?|rectangles?|ovals?|lines?|arrows?|boxes|box|hearts?)\b")
 _DRAW_NAMES = {"rectangle": "rect", "box": "rect", "square": "rect", "polyline": "poly", "path": "poly",
@@ -4149,9 +4669,16 @@ def paint_tools(h):
 
 
 def nearest_color(want, colors):
-    """Index of the colour in colors that looks closest to want (RGB tuples), judged in Lab, as eyes see it."""
+    """Index of the colour in colors that looks closest to want (RGB tuples), judged in Lab, as eyes see it. A real
+    colour, however dark, keeps its hue: Paint's 20 have no forest green, and black would turn every tree black."""
     lab = cv2.cvtColor(np.array([[want] + list(colors)], np.float32) / 255, cv2.COLOR_RGB2LAB)[0]  # true L*a*b*
-    return int(np.argmin(((lab[1:] - lab[0]) ** 2).sum(axis=1)))
+    d = ((lab[1:] - lab[0]) ** 2).sum(axis=1)
+    chroma = np.hypot(lab[:, 1], lab[:, 2])
+    if chroma[0] > 15 and (chroma[1:] > 15).any():
+        hue = np.arctan2(lab[:, 2], lab[:, 1])
+        dh = np.abs((hue[1:] - hue[0] + np.pi) % (2 * np.pi) - np.pi)  # radians apart on the colour wheel
+        d = np.where(chroma[1:] > 15, dh * 100 + np.abs(lab[1:, 0] - lab[0, 0]) * 0.5, np.inf)
+    return int(np.argmin(d))
 
 
 def paint_fill_seeds(img, outline, origin=(0, 0)):
@@ -4175,7 +4702,8 @@ def paint_fill_seeds(img, outline, origin=(0, 0)):
         y, x = left[len(left) // 2]
         mask = np.zeros((H + 2, W + 2), np.uint8)
         cv2.floodFill(arr.copy(), mask, (int(x), int(y)), (0, 0, 0), (0, 0, 0), (0, 0, 0),
-                      4 | cv2.FLOODFILL_MASK_ONLY | (1 << 8))  # 4-way and exact, as Paint pours
+                      8 | cv2.FLOODFILL_MASK_ONLY | (1 << 8))  # 8-way and exact, as Paint pours (it slips through
+        # the diagonal steps of a line one pixel wide)
         seen |= mask
         piece = mask[1:-1, 1:-1] > 0
         n = int(piece.sum())
@@ -4192,14 +4720,26 @@ def fill_spilled(before, after, outline, origin=(0, 0)):
     inside = np.zeros(a.shape[:2], np.uint8)
     cv2.fillPoly(inside, [np.array([(x - origin[0], y - origin[1]) for x, y in outline], np.int32)], 1)
     inside = cv2.dilate(inside, np.ones((7, 7), np.uint8))
-    return int(((a != b).any(axis=2) & (inside == 0)).sum()) > max(40, a.shape[0] * a.shape[1] // 400)
+    out = (a != b).any(axis=2) & (inside == 0)
+    for x0, y0, x1, y1 in list(_hud_boxes) + ([tuple(_agent_box)] if _agent_box else []):  # her own pill, captions
+        out[max(0, int(y0 - origin[1])):max(0, int(y1 - origin[1])),  # and cursor move on their own: not a spill
+            max(0, int(x0 - origin[0])):max(0, int(x1 - origin[0]))] = False
+    return int(out.sum()) > max(40, a.shape[0] * a.shape[1] // 400)
 
 
 def paint_canvas(rect):
     """The white drawing area inside Paint's window (screen pixels), found in a screenshot: Paint's canvas is the
     one large pure-white block; its toolbars and background are tinted."""
-    img, (l, t, _, _) = screen_shot(rect)
-    white = np.asarray(img.convert("RGB")).min(axis=2) >= 251
+    from PIL import ImageGrab
+    l, t = rect[:2]
+    white = np.asarray(ImageGrab.grab(bbox=rect).convert("RGB")).min(axis=2) >= 251
+    seen = np.ones_like(white)  # her own pill, captions and task card over the page: not counted either way
+    for x0, y0, x1, y1 in list(_hud_boxes):  # (screen_shot paints them black: the card read as the page's edge)
+        seen[max(0, y0 - t):max(0, y1 - t), max(0, x0 - l):max(0, x1 - l)] = False
+    def share(rows=None, axis=1):  # the white share of what can be seen, per row (axis=1) or column (axis=0)
+        w, s_ = (white, seen) if rows is None else (white[rows], seen[rows])
+        vis = s_.sum(axis=axis)
+        return np.where(vis > 0, (w & s_).sum(axis=axis) / np.maximum(vis, 1), 1.0)
     def longest(flags):
         best, start = (0, 0), None
         for i, f in enumerate(list(flags) + [False]):
@@ -4208,8 +4748,8 @@ def paint_canvas(rect):
             elif not f and start is not None:
                 best, start = max(best, (i - start, start)), None
         return best[1], best[1] + best[0]
-    y0, y1 = longest(white.mean(axis=1) > 0.3)
-    x0, x1 = longest(white[y0:y1].mean(axis=0) > 0.9) if y1 > y0 else (0, 0)
+    y0, y1 = longest(share(axis=1) > 0.3)
+    x0, x1 = longest(share(slice(y0, y1), axis=0) > 0.9) if y1 > y0 else (0, 0)
     if x1 - x0 < 120 or y1 - y0 < 120:
         return None
     return l + x0 + 4, t + y0 + 4, l + x1 - 4, t + y1 - 4
@@ -5065,6 +5605,8 @@ class Voice:
         self.hints, self.alts = hints, []  # names to listen for; the other ear's version of the last request
         self.state, self.error, self.muted = "loading", "", False  # loading|idle|listening|thinking|speaking|off
         self.level, self.speak_level, self.speak_rms, self.spoke = 0.0, 0.0, 0.0, False
+        # what her mouth is doing as you hear it: (time it leaves the speaker, loudness, brightness Hz, hiss 0..1)
+        self.speak_feed, self._mouth = collections.deque(maxlen=256), (0.0, 0.0, 0.0)
         self.ready, self.talk = threading.Event(), threading.Lock()  # greeting done; one voice at a time
         self.follow, self.chain, self.chain_on = False, 0, False  # keep listening only after a question of hers
         self.follow_pending = False
@@ -5960,6 +6502,7 @@ class Voice:
                                             break
                                         rms = float(np.sqrt(np.mean(blk * blk)))
                                         self.speak_rms = rms * 32768.0
+                                        self._mouth_feed(blk, rate, float(stream.latency))
                                         self.speak_level = self.speak_level * 0.4 + 0.6 * min(1.0, math.sqrt(rms / 0.12))
                                         if self.aec is not None:
                                             self.aec.played(blk, rate)
@@ -5998,10 +6541,39 @@ class Voice:
                 self.aec.reset_far()
             self.speak_level = 0.0
             self.speak_rms = 0.0
+            self.speak_feed.clear()
+            self._mouth = (0.0, 0.0, 0.0)
             self.muted = False
             if self.state == "speaking":
                 self.state = "idle"
             self.talk.release()
+
+    def _mouth_feed(self, blk, rate, latency):
+        """Lip-sync: each 20 ms of her voice as it will sound, stamped with when it leaves the speaker: how loud,
+        how bright (low for o/u, high for e/i) and how hissy (s, f, sh). The buddy's mouth shapes itself from it."""
+        n = max(256, int(rate * 0.02))
+        t0 = time.monotonic() + latency
+        for j in range(0, len(blk) - n // 2, n):
+            seg = blk[j:j + n]
+            if len(seg) < 64:
+                break
+            loud = min(1.0, math.sqrt(float(np.sqrt(np.mean(seg * seg))) / 0.12))
+            spec = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
+            freqs = np.fft.rfftfreq(len(seg), 1.0 / rate)
+            bright = float((spec * freqs).sum() / (spec.sum() + 1e-9))
+            hiss = float(np.mean(np.signbit(seg[1:]) != np.signbit(seg[:-1])))
+            self.speak_feed.append((t0 + j / rate, loud, bright, hiss))
+
+    def mouth_now(self):
+        """(loudness, brightness, hiss) of what you're hearing right now, or silence."""
+        now, f, cur = time.monotonic(), self.speak_feed, None
+        while f and f[0][0] <= now:
+            cur = f.popleft()
+        if cur is not None:
+            self._mouth = cur[1:]
+        elif not f and self.state != "speaking":
+            self._mouth = (0.0, 0.0, 0.0)
+        return self._mouth
 
 
 def clipboard_text():
@@ -6272,6 +6844,7 @@ class Tracker:
             threading.Thread(target=self._load_apps, daemon=True).start()
             threading.Thread(target=lambda: (time.sleep(2.0), self.sync_ai_telemetry()), daemon=True).start()
             threading.Thread(target=self._run, daemon=True).start()
+            threading.Thread(target=self._reminder_clock, daemon=True).start()
 
     @staticmethod
     def _load_memory():
@@ -6667,9 +7240,17 @@ class Tracker:
         """Voice: ask the model, do what it says, show it the output, repeat until done. Runs on the voice thread.
         Pausing (fist or ⏸) stops it between steps. Returns what to say back."""
         # Safeguard: Check if user is confirming or cancelling a pending destructive action
-        if getattr(self, "pending_action", None) and (time.monotonic() - self.pending_action.get("time", 0) <= 35.0):
+        if getattr(self, "pending_action", None) and (time.monotonic() - self.pending_action.get("time", 0)
+                                                      <= self.pending_action.get("ttl", 35.0)):
             t_conf = " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
             pending = self.pending_action
+            if pending.get("run") and yes_no(t_conf) == "yes":  # a mail, message, call or meeting she has ready
+                self.pending_action = None
+                trace("comm yes:", pending.get("desc"))
+                return pending["run"]()
+            if pending.get("run") and yes_no(t_conf) == "no":
+                self.pending_action = None
+                return pending.get("no", "Okay, I left it.")
             if t_conf in ("confirm", "yes confirm", "yes", "yes proceed", "proceed", "yes do it", "do it", "sure proceed", "go ahead"):
                 self.pending_action = None
                 self._say(f"Confirmed. Executing {pending['desc']}...")
@@ -6791,6 +7372,10 @@ class Tracker:
             return words[:700]
         if CONNECT_BROWSER.fullmatch(t):  # the CONNECT button, by voice
             return self.connect_browser()
+        if CLEAR_DRAWING.fullmatch(t):  # her hands, not a brain: Paint's own Select all + Delete (Ctrl+Z undoes it)
+            return self._clear_drawing()
+        if said := self._comm(text):  # mail, meetings, WhatsApp, reminders, contacts
+            return said
         if switch := ai_switch(text):  # "use Antigravity": from now on it does the work, not just opens
             return self._switch_route(switch)
         # Live silent account/model/limit check ("what limits do I have on Claude?", "check my AI limits")
@@ -6836,7 +7421,7 @@ class Tracker:
             if quick:
                 text = heard
                 break
-        if not quick and len(text.split()) < 2:
+        if not quick and len(text.split()) < 2 and not self.chatty:  # "yes" to her own question is an answer
             return ""  # one stray word ("hand") is noise, not a request: she does not make something up
         if quick and not quick[1]:  # a fact she knows for certain (the time): say it, no model to make one up
             self._say(quick[0])
@@ -6931,6 +7516,8 @@ class Tracker:
                             failed.append(o)
                             if o.startswith(("no '", "invalid id")):
                                 step_ui_miss = True
+                            if kind in ("focus_window", "switch", "tab", "open_app"):  # the window it meant to type
+                                break  # into isn't in front: its typing and keys would land in whatever is
                         elif o.startswith(("opened", "switched", "playing", "clicked", "filled", "extracted")):
                             worked.append(o)
                 ui_act = any(k in ("click", "click_id", "click_text", "fill_id", "fill_form", "ui_map", "ui_list",
@@ -7222,7 +7809,7 @@ class Tracker:
         """send_to_ai_app for ChatGPT/Gemini in her browser: '' when sent (job["web"] is its handle), else why not
         (and job["say"]: what she tells you)."""
         try:
-            job["web"] = web_send(job["app"], prompt, new_chat, image)
+            job["web"], job["web_args"] = web_send(job["app"], prompt, new_chat, image), (prompt, image)
             return ""
         except WebError as e:
             job["say"] = str(e)
@@ -7244,14 +7831,239 @@ class Tracker:
         shapes = fit_drawing(parse_draw(script))
         if not shapes:
             return "nothing to draw: give shapes like 'circle 500 500 300'"
-        self._drawing = True
-        try:
-            out = self._draw_now(shapes, new)
-        finally:
-            self._drawing = False
+        # one pen: a newer drawing stops this one at its next stroke and waits for it (two at once scribble together)
+        self._draw_gen = gen = getattr(self, "_draw_gen", 0) + 1
+        with self.__dict__.setdefault("_draw_lock", threading.Lock()):
+            if gen != self._draw_gen:
+                return "stopped drawing: a newer one came"
+            self._drawing, self._drawing_gen = True, gen
+            try:
+                out = self._draw_now(shapes, new)
+            finally:
+                self._drawing = False
         if not out.startswith("stopped"):
             self._drew_at = time.monotonic()
         return out
+
+    def _ready(self, run, desc, no):
+        """Something is filled in and waiting: it goes only when you say yes (send it / call / save), within 2 min."""
+        self.pending_action = {"run": run, "desc": desc, "no": no, "time": time.monotonic(), "ttl": 120.0}
+        if self.voice:
+            self.voice.follow = True  # your yes needs no wake word
+
+    def _contact(self, who, field):
+        """A saved email or number for a name (or the address / number itself, when that's what you said)."""
+        if field == "email" and (e := spoken_email(who)):
+            return e
+        if field == "phone" and (n := phone_digits(who, self.cfg.get("country_code", "91"))):
+            return n
+        return self.cfg.get("contacts", {}).get(contact_key(who), {}).get(field)
+
+    def _front(self, pattern, browser=False):
+        """Bring the window whose title matches to the front (a browser window, if asked): True once it's there."""
+        for h, title in list_windows():
+            if re.search(pattern, title, re.I) and (not browser or process_exe(h) in BROWSERS):
+                focus_window(h)
+                time.sleep(0.4)
+                return u32.GetForegroundWindow() == h
+        return False
+
+    def _comm(self, text):
+        """Mail, meetings, WhatsApp and reminders by voice. '' when it's none of them, else what to say."""
+        c = parse_comm(text)
+        if not c:
+            return ""
+        trace("comm", c)
+        kind, who = c["kind"], c.get("who", "")
+        name = who[:1].upper() + who[1:]
+        if kind == "save":
+            field = "email" if spoken_email(c["v"]) else "phone" if phone_digits(c["v"]) else None
+            if not field:
+                digits = re.sub(r"\D", "", c["v"])
+                return (f"I heard {len(digits)} digits, {' '.join(digits)}. Say {name}'s number again, all of it."
+                        if len(digits) >= 5 else f"That doesn't sound like an email address or a phone number for {name}.")
+            value = spoken_email(c["v"]) or phone_digits(c["v"], self.cfg.get("country_code", "91"))
+            book = self.cfg.setdefault("contacts", {})
+            book.setdefault(contact_key(who), {})[field] = value
+            save_config(self.cfg)
+            return f"Saved {name}'s {'email' if field == 'email' else 'number'}: {value}."
+        if kind == "remind":
+            return self._remind(c["rest"])
+        if kind == "hangup":
+            return hang_up()
+        if kind == "forget":
+            def forget():
+                self.memory, self.ai_chats = [], {}
+                self.cfg.pop("ai_threads", None)
+                save_config(self.cfg)
+                with contextlib.suppress(OSError):
+                    (DATA / "memory.json").unlink()
+                return "Done. I've forgotten our conversations. Your contacts and reminders are still saved."
+            self._ready(forget, "forgetting our conversations", "Okay, I kept everything.")
+            return "Forget everything we talked about? Your contacts and reminders stay. Say yes, or cancel."
+        if kind == "reminders":
+            due = sorted(self.cfg.get("reminders", []), key=lambda r: r["at"])
+            if not due:
+                return "You have no reminders."
+            return "Your reminders: " + "; ".join(f"{r['text']} at {time.strftime('%I:%M %p, %a %d %b', time.localtime(r['at'])).lstrip('0')}" for r in due[:5]) + "."
+        if kind == "unremind":
+            n = len(self.cfg.pop("reminders", []))
+            save_config(self.cfg)
+            return f"Cleared {n} reminder{'s' if n != 1 else ''}." if n else "You have no reminders."
+        if kind == "mail":
+            to = self._contact(who, "email")
+            if not to:
+                return f"I don't have {name}'s email yet. Say: {name}'s email is, and the address."
+            body = c.get("msg", "")
+            body = body[:1].upper() + body[1:]
+            go_url(mail_link(to, mail_subject(body) if body else "", body, self.cfg.get("mail", "gmail")))
+            app = "Outlook" if self.cfg.get("mail") == "outlook" else "Gmail"
+
+            def send():
+                if not self._front(r"compose|new message|gmail|outlook|mail", browser=True):
+                    return f"I couldn't find the email in {app}, so it's not sent. It's still open there."
+                pyautogui.hotkey("ctrl", "enter")
+                return f"Sent to {name}."
+            self._ready(send, f"sending the email to {name}", "Okay, not sent. It's still open if you want to change it.")
+            return f"Your email to {name} is ready in {app}. Say send it, or cancel."
+        if kind in ("wmsg", "wcall"):
+            num = self._contact(who, "phone")
+            msg = c.get("msg", "")
+            if not num:  # no saved number: find them by name in WhatsApp's own chat search
+                if not self._wa_find(who):
+                    return f"I couldn't find {name} in WhatsApp. Say: {name}'s number is, and the number."
+                if msg:
+                    type_text(msg)
+            else:
+                link = f"whatsapp://send?phone={num}" + (f"&text={urllib.parse.quote(msg)}" if msg else "")
+                try:
+                    os.startfile(link)  # the WhatsApp app, on that chat, your words typed in
+                except OSError:
+                    if kind == "wcall":
+                        return "WhatsApp calls need the WhatsApp app, and it isn't on this PC."
+                    go_url(f"https://web.whatsapp.com/send?phone={num}" + (f"&text={urllib.parse.quote(msg)}" if msg else ""))
+            if kind == "wmsg":
+                def send():
+                    if not self._front(r"whatsapp"):
+                        return "I couldn't find the WhatsApp chat, so it's not sent."
+                    pyautogui.press("enter")
+                    return f"Sent to {name}."
+                self._ready(send, f"sending the message to {name}", "Okay, not sent.")
+                return f"Your WhatsApp message to {name} is ready. Say send it, or cancel."
+            video = bool(c.get("video"))
+
+            def call():
+                if not self._front(r"whatsapp"):
+                    return "I couldn't find WhatsApp, so I didn't call."
+                time.sleep(0.6)
+                # the chat's own call button, by its exact name: a fuzzy match would hit the sidebar's "Calls" tab
+                want = re.compile(r"(?:start )?video call" if video else r"(?:start )?(?:voice |audio )?call", re.I)
+                for _, n, ctl in ui_controls():
+                    if want.fullmatch(n.strip()):
+                        agent_at(ctl, "Calling " + name)
+                        if not ui_press(ctl):  # no pointer at all; a real click only if the app refuses that
+                            ctl.Click()
+                        return f"Calling {name}."
+                return f"I couldn't find the {'video' if video else 'voice'} call button in {name}'s chat."
+            self._ready(call, f"calling {name}", "Okay, no call.")
+            return f"{name}'s chat is open. Say call to {'video ' if video else ''}call now, or cancel."
+        if kind == "meet":
+            rest = c["rest"]
+            m = re.match(r"\s*with ((?:(?!\b(?:today|tonight|tomorrow|on|at|this|next|for|in|about|to)\b)[\w.@ ])+)", rest, re.I)
+            guest = m[1].strip() if m else ""
+            start, minutes, left = parse_when(rest[m.end():] if m else rest)
+            if not start:
+                return "When should it be? Say it with a day and time, like tomorrow at 4 pm."
+            topic = re.sub(r"^(?:about|to discuss|regarding|for|on)\s+", "", left).strip(" ,.")
+            gname = guest[:1].upper() + guest[1:]
+            what = {"meet": "meeting", "video call": "call"}.get(c["what"].lower(), c["what"].lower())
+            title = f"{what.capitalize()}{' with ' + gname if gname else ''}{': ' + topic if topic else ''}"
+            mail = self._contact(guest, "email") if guest else None
+            go_url(calendar_link(title, start, minutes or 30, guests=[mail] if mail else ()))
+            when = time.strftime("%A %d %B at %I:%M %p", start.timetuple()).replace(" 0", " ")
+
+            def save():
+                if not self._front(r"calendar", browser=True):
+                    return "I couldn't find the event in Google Calendar, so it's not saved. It's still open there."
+                pyautogui.hotkey("ctrl", "s")
+                if mail:  # Google asks whether to email the invitation
+                    time.sleep(2.0)
+                    with contextlib.suppress(Exception):
+                        ui_click("Send")
+                return f"Booked: {title}, {when}." + (f" {gname} is invited." if mail else "")
+            self._ready(save, f"saving {title}", "Okay, not booked. It's still open if you want to change it.")
+            note = "" if mail or not guest else f" I don't have {gname}'s email, so add them there, or tell me it."
+            return f"{title}, {when}, for {minutes or 30} minutes, is ready in Google Calendar.{note} Say save it, or cancel."
+        return ""
+
+    def _wa_find(self, who):
+        """Open someone's chat by name, through WhatsApp's search box (the top match), like you would."""
+        with contextlib.suppress(OSError):
+            os.startfile("whatsapp:")
+        for _ in range(12):
+            if self._front(r"^whatsapp$"):
+                break
+            time.sleep(0.5)
+        else:
+            return False
+        if str(ui_click("Search or start a new chat") or "").startswith("no "):
+            return False
+        pyautogui.hotkey("ctrl", "a")
+        type_text(who)
+        time.sleep(1.5)  # results come in as you type
+        if not wa_top_result(who):  # never a different chat: no match, no Enter
+            pyautogui.press("escape")
+            return False
+        pyautogui.press("enter")
+        time.sleep(1.0)
+        return True
+
+    def _remind(self, rest):
+        start, _, left = parse_when(rest)
+        task = re.sub(r"^(?:to|that|about|of|for)\s+", "", left).strip(" ,.")
+        if not start:
+            return "When should I remind you? Say a time, like at 5 pm or in 10 minutes."
+        if not task:
+            return "What should I remind you about?"
+        self.cfg.setdefault("reminders", []).append({"at": start.timestamp(), "text": task})
+        save_config(self.cfg)
+        day = "" if start.date() == datetime.date.today() else " on " + start.strftime("%A")
+        return f"Okay, I'll remind you to {task} at {start.strftime('%I:%M %p').lstrip('0')}{day}."
+
+    def _reminder_clock(self):
+        """Reminders, checked every 10 s, and kept in the config so a restart doesn't lose them. One that came due
+        while ZEHEN was off is said when she starts, if it's from the last 12 hours."""
+        while True:
+            now = time.time()
+            due = [r for r in self.cfg.get("reminders", []) if r["at"] <= now]
+            if due:
+                self.cfg["reminders"] = [r for r in self.cfg["reminders"] if r["at"] > now]
+                save_config(self.cfg)
+            for r in due:
+                if now - r["at"] > 12 * 3600:
+                    continue
+                msg = ("Reminder: " if now - r["at"] < 120 else "Earlier reminder: ") + r["text"] + "."
+                print(f"[reminder] {msg}", file=sys.stderr or open(os.devnull, "w"), flush=True)
+                self._say(msg)
+                with contextlib.suppress(Exception):
+                    ctypes.windll.user32.MessageBeep(0x40)
+                if self.voice:
+                    self.voice.say(msg)
+            time.sleep(10)
+
+    def _clear_drawing(self):
+        h = getattr(self, "_paint_h", None) or self.cfg.get("paint_h")
+        if not (h and u32.IsWindow(int(h)) and process_exe(h) == "mspaint.exe"):
+            h = app_window("mspaint.exe")  # the Paint window you were looking at
+        if not h:
+            return "There's no painting open to clear."
+        focus_window(h)
+        time.sleep(0.4)
+        if u32.GetForegroundWindow() != h:
+            return "Paint didn't come to the front, so I left it as it is."
+        pyautogui.hotkey("ctrl", "a")
+        pyautogui.press("delete")
+        return "Cleared. Say undo if you want it back."
 
     def _draw_now(self, shapes, new=False):
         self._say("Getting the canvas ready", 0.0)  # the pill stays busy from the answer to the first stroke
@@ -7289,9 +8101,11 @@ class Tracker:
                 pyautogui.press("escape")
                 hotkey_code(0x10, 0x31)  # the whole board, grown by one
             return f"drew {len(shapes)} shapes in Excalidraw"
-        mine = getattr(self, "_paint_h", None)
+        mine = getattr(self, "_paint_h", None) or self.cfg.get("paint_h")  # remembered across restarts
+        if not (mine and u32.IsWindow(int(mine)) and process_exe(mine) == "mspaint.exe"):
+            mine = None
         if process_exe(h) != "mspaint.exe":  # her own Paint window first, so a change lands on the same picture
-            h = mine if (mine and u32.IsWindow(int(mine)) and process_exe(mine) == "mspaint.exe") else app_any_window("mspaint.exe")
+            h = mine or app_any_window("mspaint.exe")
             if not h:
                 m = search_apps(self.apps, "Paint", 1)
                 if not m:
@@ -7305,7 +8119,24 @@ class Tracker:
                     return "Paint didn't open"
             focus_window(h)
             time.sleep(1.0)
-        canvas = paint_canvas(front_window_rect())
+        if u32.GetForegroundWindow() != h:  # keys and strokes must land in Paint, never in what's in front
+            focus_window(h)
+            time.sleep(0.4)
+            if u32.GetForegroundWindow() != h and (r := front_window_rect(h)):  # a click on its title bar
+                pen((r[0] + r[2]) // 2, r[1] + 12)
+                pen((r[0] + r[2]) // 2, r[1] + 12, 0x0002)
+                pen((r[0] + r[2]) // 2, r[1] + 12, 0x0004)
+                time.sleep(0.4)
+        if u32.GetForegroundWindow() != h:
+            return "Paint didn't come to the front, so I didn't draw"
+        if not u32.IsZoomed(h):  # a new Paint window opens small, its page half out of sight and its colours folded
+            u32.ShowWindow(h, 3)  # SW_MAXIMIZE: the whole page and all 20 colours where she reads them
+            time.sleep(0.8)
+        if h == mine and not new:  # her own last drawing: wiped first, so the canvas is measured whole
+            pyautogui.hotkey("ctrl", "a")
+            pyautogui.press("delete")
+            time.sleep(0.3)
+        canvas = paint_canvas(front_window_rect(h))
         from PIL import ImageDraw, ImageGrab
         blank = False  # no white canvas at all: a picture fills it, so it's treated as yours
         if canvas:
@@ -7314,11 +8145,7 @@ class Tracker:
                 ImageDraw.Draw(look).rectangle([x0 - canvas[0], y0 - canvas[1], x1 - canvas[0], y1 - canvas[1]],
                                                fill=255)
             blank = np.asarray(look).min() > 245
-        if not blank and canvas and h == getattr(self, "_paint_h", None) and not new:  # her own last drawing: start it again, cleanly
-            pyautogui.hotkey("ctrl", "a")
-            pyautogui.press("delete")
-            time.sleep(0.3)
-        elif not blank:  # something of yours is in there: never draw over it, use a fresh Paint window
+        if not blank and not (h == mine and not new and canvas):  # something of yours is in there: never draw over it, use a fresh Paint window
             before = set(app_windows("mspaint.exe"))
             m = search_apps(self.apps, "Paint", 1)
             if not m:
@@ -7332,11 +8159,15 @@ class Tracker:
             else:
                 return "Paint already has a picture in it, and a new Paint window didn't open"
             focus_window(h)
-            time.sleep(1.0)
-            canvas = paint_canvas(front_window_rect())
+            u32.ShowWindow(h, 3)  # full size, as above
+            time.sleep(1.2)
+            canvas = paint_canvas(front_window_rect(h))
             if not canvas:
                 return "couldn't find the new Paint window's canvas"
-        self._paint_h = h
+        if h != mine:
+            self._paint_h = h
+            self.cfg["paint_h"] = int(h)
+            save_config(self.cfg)
         x0, y0, x1, y1 = canvas
         kp = min((x1 - x0) / DRAW_CW, (y1 - y0) / DRAW_CH)  # Paint's page is wide too: the picture fills it
         ox, oy = x0 + (x1 - x0 - DRAW_CW * kp) / 2, y0 + (y1 - y0 - DRAW_CH * kp) / 2
@@ -7360,20 +8191,20 @@ class Tracker:
                 tap(*tools[tool]) if tool in tools else ui_click(tool)
                 now["tool"] = tool
             if ink and swatches and now["ink"] != ink:
-                tap(*swatches[nearest_color(ImageColor.getrgb(ink)[:3], [c for c, _ in swatches])][1])
+                _, at_ = swatches[nearest_color(ImageColor.getrgb(ink)[:3], [c for c, _ in swatches])]
+                tap(*at_)
                 now["ink"] = ink  # ponytail: Paint's 20 colours, the nearest one; custom colours if that's not enough
         use("Pencil", "#000000")
-        agent_point(*to_px(*(strokes[0][0] if strokes else (500, 500))), "Drawing", icon="click", click=False)
         verb = "Painting" if any(draw_style(look)[1] for kind, _, look in shapes if kind != "text") else "Drawing"
         for done, (kind, n, look) in enumerate(shapes):
-            if self.paused or self.stop_now.is_set():
+            if self.paused or self.stop_now.is_set() or self._draw_gen != self._drawing_gen:
                 use("Pencil")
                 self._say("Stopped.")
                 return "stopped drawing"
             self._say(f"{verb} {done + 1}/{len(shapes)}", (done + 1) / len(shapes))  # the pill shows it, with a bar
             if kind == "text":
                 continue
-            if self.paused or self.stop_now.is_set():
+            if self.paused or self.stop_now.is_set() or self._draw_gen != self._drawing_gen:
                 use("Pencil")
                 return "stopped drawing"
             if u32.GetForegroundWindow() != h:  # you moved to another window: her pen never draws on it
@@ -7416,19 +8247,24 @@ class Tracker:
         return f"drew {len(shapes)} shapes in Paint"
 
     def _pen_stroke(self, pts):
-        """One pencil stroke through screen points, as real mouse input."""
-        pen(*pts[0])
-        time.sleep(0.02)
-        pen(*pts[0], 0x0002)  # press
-        time.sleep(0.03)  # Paint must see the press before the pen moves, or the stroke is a single dot
-        for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
-            n = max(1, int(math.hypot(xb - xa, yb - ya) / 5))  # a real move every ~5 px
-            for i in range(1, n + 1):
-                pen(round(xa + (xb - xa) * i / n), round(ya + (yb - ya) * i / n))
-                time.sleep(0.002)
-        time.sleep(0.02)
-        pen(*pts[-1], 0x0004)  # release
-        time.sleep(0.012)
+        """One pencil line through screen points, as real mouse input, drawn twice the same way a pixel apart: a line
+        two pixels wide, which Paint's fill can't slip through (it pours 8-way, through a thin line's diagonal steps;
+        backwards, the second pass would land on different pixels and leave gaps) and which shows up better."""
+        pts = [(int(x), int(y)) for x, y in pts]
+        for dx in (0, 1):
+            pen(pts[0][0] + dx, pts[0][1])
+            time.sleep(0.02)
+            pen(pts[0][0] + dx, pts[0][1], 0x0002)  # press
+            time.sleep(0.03)  # Paint must see the press before the pen moves, or the stroke is a single dot
+            for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+                n = max(1, int(math.hypot(xb - xa, yb - ya) / 5))  # a real move every ~5 px
+                for i in range(1, n + 1):
+                    q = round(xa + (xb - xa) * i / n), round(ya + (yb - ya) * i / n)
+                    pen(q[0] + dx, q[1])
+                    time.sleep(0.002)
+            time.sleep(0.02)
+            pen(pts[-1][0] + dx, pts[-1][1], 0x0004)  # release
+            time.sleep(0.012)
 
     def _hand_off(self, key, request):
         """Send a big job to Claude or Antigravity, 100% silently in the background on the plan you already have—with
@@ -7540,7 +8376,14 @@ class Tracker:
         """Wait silently for Claude or Antigravity to finish answering (never unhiding or popping up its window),
         streaming each live step into the pill. Returns (finished?, answer, its window)."""
         if key in WEB_AI:  # her browser: the page says exactly when it's done, and the answer is its own text
-            done, answer = web_wait(job["web"], job["cancel"], lambda st: self._push_job_step(job, st))
+            step = lambda st: self._push_job_step(job, st)
+            done, answer = web_wait(job["web"], job["cancel"], step)
+            if done and len(answer) < 200 and WEB_FAIL.search(answer) and not job["cancel"].is_set():
+                trace(f"{WEB_AI[key]['name']} failed ({answer[:50]!r}): once more, in a new chat")
+                if self._web_send(job, job["web_args"][0], True, job["web_args"][1]) == "":
+                    done, answer = web_wait(job["web"], job["cancel"], step)
+                if done and len(answer) < 200 and WEB_FAIL.search(answer):
+                    answer = WEB_EMPTY  # failed twice: "didn't answer, ask me again", never its error read out
             return done, answer, None
         app = AI_APPS[key]
         last, still, moved, answer, done, h = None, time.monotonic(), False, "", False, job.get("hwnd")
@@ -7665,6 +8508,19 @@ class Tracker:
                 if self.voice and self.cfg.get("speak_back", "smart") == "always":
                     self.voice.say("Done. " + out.capitalize() + ".")
                 return
+            if job.get("draw"):  # it made a picture or wrote prose instead of a script: she draws it herself
+                trace("draw fallback", app["name"], (answer or "")[:60])
+                try:
+                    mine = chat(self.cfg, [{"role": "system", "content": DRAW_SYSTEM},
+                                           {"role": "user", "content": "Draw: " + request}], self._say)
+                except Exception:
+                    mine = ""
+                if len(parse_draw(mine)) >= 3:
+                    if self.ai_job is job:
+                        self.ai_job = None
+                    out = self._draw(mine, new=bool(NEW_PICTURE.search(fold(request))))
+                    self._say("Stopped." if out.startswith("stopped") else "✓ " + out)
+                    return
             summary = spoken_summary(answer, job.get("sent", "")) or (
                 f"{app['name']} answered, but I couldn't read it. It's there in the app.")
             self._remember(request, summary)
@@ -7673,8 +8529,11 @@ class Tracker:
                 self.voice.say(summary) if self.cfg.get("speak_back", "smart") != "off" else None
             if key in AI_APPS:
                 threading.Thread(target=lambda: probe_ai_app(key, self.cfg.get("ai_models", {}).get(key), True), daemon=True).start()
-        except Exception:
-            pass  # the answer is still there in the app; ZEHEN just doesn't read it out
+        except Exception as e:  # the answer is still there in the app; ZEHEN says so instead of going quiet
+            import traceback
+            print(f"[hand-off] {key}: {e!r}\n{traceback.format_exc()}", file=sys.stderr or open(os.devnull, "w"), flush=True)
+            if not job["cancel"].is_set() and self.voice and self.cfg.get("speak_back", "smart") != "off":
+                self.voice.say(f"Something went wrong reading that answer. It's there in {BRAIN_NAMES.get(key, key)}.")
         finally:
             nxt = self.ai_job
             if h and not (nxt and nxt is not job and nxt["app"] == key):  # unless a new job is using it right now
@@ -7688,7 +8547,7 @@ class Tracker:
         host = urllib.parse.urlparse(v).netloc.removeprefix("www.") if kind == "open_url" else v
         now, then = {"open_app": ("Opening {}", "Opened {}"), "focus_window": ("Switching to {}", "Switched to {}"),
                      "open_url": ("Opening {}", "Opened {}"), "search_web": ("Searching for {}", "Searched for {}"),
-                     "type": ("Typing", "Typed it"), "press": ("Pressing {}", "Pressed {}"),
+                     "type": ("Typing", "Typed it"), "send": ("Sending", "Sent"), "press": ("Pressing {}", "Pressed {}"),
                      "powershell": ("Running a command", "Ran the command"), "click": ("Clicking {}", "Clicked {}"),
                      "play": ("Playing the {} video", "Played the {} video"), "tab": ("Switching tabs", "Switched tabs"),
                      "switch": ("Switching to {}", "Switched to {}"), "scroll": ("Scrolling", "Scrolled"),
@@ -7736,7 +8595,11 @@ class Tracker:
                         v = better
                 except Exception:
                     pass  # the plan's own sketch is still drawn
-            return self._draw(v, new=bool(NEW_PICTURE.search(fold(getattr(self, "_request", "")))))
+            self.painting = True  # the buddy paints at its easel meanwhile
+            try:
+                return self._draw(v, new=bool(NEW_PICTURE.search(fold(getattr(self, "_request", "")))))
+            finally:
+                self.painting = False
         if kind == "look":  # brain mode: the app wants to see the screen; it gets a picture with the next round
             self._brain_look = True
             return "screenshot attached next round"
@@ -7765,6 +8628,9 @@ class Tracker:
             go_url("https://www.google.com/search?q=" + urllib.parse.quote(v))
         elif kind == "type":
             self._type(v)
+        elif kind == "send":
+            time.sleep(0.3)  # the app shows its Send button once there is text
+            return send_now()
         elif kind == "press":
             keys = [k.strip().lower() for k in v.split("+")]
             if all(k in pyautogui.KEYBOARD_KEYS for k in keys):
@@ -8173,41 +9039,46 @@ class EdgeAura:
         gdi32 = ctypes.WinDLL("gdi32")
         self._gdi32 = gdi32
 
-        class _POINT(ctypes.Structure):
-            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+        if "_types" not in EdgeAura.__dict__:  # declared once: every layered window shares the same types
+            class _POINT(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
-        class _SIZE(ctypes.Structure):
-            _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
+            class _SIZE(ctypes.Structure):
+                _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
 
-        class _BLENDFUNCTION(ctypes.Structure):
-            _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
-                        ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
+            class _BLENDFUNCTION(ctypes.Structure):
+                _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                            ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
 
-        class _BITMAPINFOHEADER(ctypes.Structure):
-            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
-                        ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
-                        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long),
-                        ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+            class _BITMAPINFOHEADER(ctypes.Structure):
+                _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                            ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                            ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long),
+                            ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
 
-        u32.CreateWindowExW.argtypes = [
-            wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
-            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-            wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
-        u32.CreateWindowExW.restype = wintypes.HWND
-        u32.DestroyWindow.argtypes, u32.DestroyWindow.restype = [wintypes.HWND], wintypes.BOOL
-        u32.GetDC.argtypes, u32.GetDC.restype = [wintypes.HWND], wintypes.HDC
-        u32.ReleaseDC.argtypes, u32.ReleaseDC.restype = [wintypes.HWND, wintypes.HDC], ctypes.c_int
-        u32.UpdateLayeredWindow.argtypes = [
-            wintypes.HWND, wintypes.HDC, ctypes.POINTER(_POINT), ctypes.POINTER(_SIZE),
-            wintypes.HDC, ctypes.POINTER(_POINT), wintypes.COLORREF, ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD]
-        u32.UpdateLayeredWindow.restype = wintypes.BOOL
-        gdi32.CreateCompatibleDC.argtypes, gdi32.CreateCompatibleDC.restype = [wintypes.HDC], wintypes.HDC
-        gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
-                                          ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
-        gdi32.CreateDIBSection.restype = wintypes.HBITMAP
-        gdi32.SelectObject.argtypes, gdi32.SelectObject.restype = [wintypes.HDC, wintypes.HGDIOBJ], wintypes.HGDIOBJ
-        gdi32.DeleteObject.argtypes, gdi32.DeleteObject.restype = [wintypes.HGDIOBJ], wintypes.BOOL
-        gdi32.DeleteDC.argtypes, gdi32.DeleteDC.restype = [wintypes.HDC], wintypes.BOOL
+            u32.CreateWindowExW.argtypes = [
+                wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+            u32.CreateWindowExW.restype = wintypes.HWND
+            u32.DestroyWindow.argtypes, u32.DestroyWindow.restype = [wintypes.HWND], wintypes.BOOL
+            u32.GetDC.argtypes, u32.GetDC.restype = [wintypes.HWND], wintypes.HDC
+            u32.ReleaseDC.argtypes, u32.ReleaseDC.restype = [wintypes.HWND, wintypes.HDC], ctypes.c_int
+            u32.UpdateLayeredWindow.argtypes = [
+                wintypes.HWND, wintypes.HDC, ctypes.POINTER(_POINT), ctypes.POINTER(_SIZE),
+                wintypes.HDC, ctypes.POINTER(_POINT), wintypes.COLORREF, ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD]
+            u32.UpdateLayeredWindow.restype = wintypes.BOOL
+            gdi32.CreateCompatibleDC.argtypes, gdi32.CreateCompatibleDC.restype = [wintypes.HDC], wintypes.HDC
+            gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
+                                              ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
+            gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+            gdi32.SelectObject.argtypes, gdi32.SelectObject.restype = [wintypes.HDC, wintypes.HGDIOBJ], wintypes.HGDIOBJ
+            gdi32.DeleteObject.argtypes, gdi32.DeleteObject.restype = [wintypes.HGDIOBJ], wintypes.BOOL
+            gdi32.DeleteDC.argtypes, gdi32.DeleteDC.restype = [wintypes.HDC], wintypes.BOOL
+            EdgeAura._types = (_POINT, _SIZE, _BLENDFUNCTION, _BITMAPINFOHEADER)
+            EdgeAura._gdi = gdi32  # the one handle whose functions were declared above
+        _POINT, _SIZE, _BLENDFUNCTION, _BITMAPINFOHEADER = EdgeAura._types
+        gdi32 = self._gdi32 = EdgeAura._gdi
 
         self._pt_dst = _POINT(0, 0)
         self._pt_src = _POINT(0, 0)
@@ -8229,9 +9100,12 @@ class EdgeAura:
         self._old_obj = gdi32.SelectObject(self._hdc_mem, self._hbmp)
         buf = (ctypes.c_uint8 * (self.W * self.H * 4)).from_address(bits.value)
         self._dib = np.ctypeslib.as_array(buf).reshape((self.H, self.W, 4))
+        self._init_frame()
+        self.enabled = True
+
+    def _init_frame(self):
         self._sw, self._sh, self._mask, self._de, self._dc, self._ang = make_aura_grid(self.W, self.H)
         self._small = np.zeros((self._sh, self._sw, 4), dtype=np.uint8)
-        self.enabled = True
 
     def update(self, now, mode, active, energy=0.0):
         if not self.enabled:
@@ -8277,6 +9151,2386 @@ class EdgeAura:
         self.hwnd = self._hdc_scr = self._hdc_mem = self._hbmp = self._old_obj = self._dib = None
 
 
+
+
+class Sprite(EdgeAura):
+    """A small click-through window with true per-pixel alpha (soft glow, smooth edges, real shadows), moved
+    anywhere on screen each frame: the buddy's body. Same Win32 plumbing as the edge aura."""
+
+    def _init_frame(self):
+        self._raised = 0.0
+
+    def show(self, img, x, y, now):
+        if not self.enabled:
+            return
+        self._dib[...] = img
+        self._pt_dst.x, self._pt_dst.y = int(round(x)), int(round(y))
+        if not self.visible:
+            u32.ShowWindow(self.hwnd, 8)  # SW_SHOWNA: shown without taking focus
+            self.visible = True
+        if now - self._raised > 1.5:  # stays above the HUD and other topmost windows
+            u32.SetWindowPos(self.hwnd, -1, 0, 0, 0, 0, 0x13)
+            self._raised = now
+        self.last_ok = bool(u32.UpdateLayeredWindow(
+            self.hwnd, self._hdc_scr, ctypes.byref(self._pt_dst), ctypes.byref(self._sz),
+            self._hdc_mem, ctypes.byref(self._pt_src), 0, ctypes.byref(self._blend), 2))
+
+    def hide(self):
+        if self.enabled and self.visible:
+            u32.ShowWindow(self.hwnd, 0)
+            self.visible = False
+
+
+# --- the buddy's life: what it does by itself, alone or as two. Poses are in units of its radius R, from where it
+# rests (x right, y down); props too. Each act is a few lines of motion: anticipation, action, follow-through.
+BUDDY_PAUSE_S = 5  # this long after you last used ZEHEN: its acts start, one after another
+BUDDY_AWAY_S = (20, 40)  # and this long (a new pick each time): it splits in two and they play
+BUDDY_TIRED_S = 600  # ten minutes unused: the games wind down and the two read quietly (less work for the PC)
+_QUIET = ("read", "reading together", "nap", "bubble pass", "hide and seek")  # slow enough to paint 20 times a second
+BUDDY_COL = {"pink": (244, 114, 182), "violet": (167, 139, 250), "gold": (251, 191, 36), "mint": (94, 234, 212),
+             "coral": (251, 113, 133), "sky": (125, 211, 252)}
+_COLS = tuple(BUDDY_COL)
+DUO_A, DUO_B, DUO_K = 0.55, -2.95, 0.8  # where the two stand when split (room to play between), and their size
+GROUND = 1.0  # the floor, in units of R below where it rests: what they stand on and balls bounce on
+
+
+def _c(x):
+    return 0.0 if x < 0 else 1.0 if x > 1 else x
+
+
+def _eo(x):  # ease-out: quick start, soft landing (things arriving)
+    return 1 - (1 - _c(x)) ** 3
+
+
+def _eio(x):  # ease-in-out: moving from one place to another on screen
+    x = _c(x)
+    return 4 * x ** 3 if x < 0.5 else 1 - (-2 * x + 2) ** 3 / 2
+
+
+def _arc(u):  # 0 -> 1 -> 0, a thrown thing's height
+    return 4 * u * (1 - u)
+
+
+def _B(**kw):
+    b = {"x": 0.0, "y": 0.0, "sx": 1.0, "sy": 1.0, "k": 1.0, "look": None, "eyes": "open", "mouth": "smile",
+         "talk": 0.0, "mirror": False, "fluff": 0.0, "back": False, "spin": 0.0}
+    b.update(kw)
+    return b
+
+
+def _ctr(b):  # the body's centre, from where it rests
+    return b["x"], b["y"] + 1 - b["k"] * b["sy"]
+
+
+def _hop(t, D, n=1, h=0.8, pre=0.14):
+    """n hops in D seconds after a crouch: (y, sx, sy). Squash on take-off and landing, stretch in the air."""
+    if t < pre:
+        k = math.sin(math.pi / 2 * t / pre)
+        return 0.0, 1 + 0.08 * k, 1 - 0.12 * k
+    u = (t - pre) / max(1e-3, D - pre) * n
+    if u >= n:
+        return 0.0, 1.0, 1.0
+    q = u % 1
+    up, land = _arc(q), max(0.0, 1 - min(q, 1 - q) / 0.14)
+    return -h * up, 1 - 0.05 * up + 0.07 * land, 1 + 0.09 * up - 0.1 * land
+
+
+def _duo(**kw):  # the two, resting where they stand, looking at each other
+    a = _B(x=DUO_A, k=DUO_K, look=(-1, 0))
+    b = _B(x=DUO_B, k=DUO_K, look=(1, 0), mirror=True)
+    for key, v in kw.items():
+        (a if key.startswith("a_") else b)[key[2:]] = v
+    return a, b
+
+
+# --- alone, one buddy ---
+def mv_look(t, D, v):
+    d = 1 if v["dir"] == "right" else -1
+    seq = [(d, -0.1), (-d, -0.1), (0, -1), None]
+    return [_B(look=seq[min(3, int(t / D * 4))], sy=1 + 0.02 * math.sin(t * 3))], []
+
+
+def mv_hops(t, D, v):
+    y, sx, sy = _hop(t, D, v["n"], v["h"])
+    return [_B(y=y, sx=sx, sy=sy, eyes="happy" if y < -0.2 else "open", mouth="grin")], []
+
+
+def mv_yawn(t, D, v):
+    if t < D * 0.45:
+        k = _eo(t / (D * 0.45))
+        return [_B(sy=1 + 0.14 * k, sx=1 - 0.08 * k, eyes="closed", mouth="yawn", talk=k)], []
+    if t < D * 0.6:
+        w = math.sin((t - D * 0.45) * 40) * (1 - (t - D * 0.45) / (D * 0.15))
+        return [_B(sx=1 + 0.06 * w, sy=1 - 0.04 * w, eyes="closed", fluff=0.6)], []
+    return [_B(eyes="happy", mouth="smile")], []
+
+
+def mv_dance(t, D, v):
+    f = v["tempo"]
+    sway, bounce = math.sin(2 * math.pi * f * t), abs(math.sin(2 * math.pi * f * t))
+    props = []
+    for i in range(int(t * f * 2) + 1):  # a note every half beat, rising and fading
+        age = t - i / (f * 2)
+        if 0 <= age < 1.4:
+            props.append(("note", 0.9 * (1 if i % 2 else -1) + 0.3 * age, -1.4 - 1.1 * age, 0.32, BUDDY_COL[v["col"]],
+                          1 - age / 1.4))
+    return [_B(x=0.3 * sway, y=-0.18 * bounce, sy=1 + 0.06 * bounce, sx=1 - 0.04 * bounce, eyes="happy",
+               mouth="sing", talk=0.5 * bounce)], props
+
+
+def mv_juggle(t, D, v):
+    n, props, per = v["n"], [], 0.75
+    for i in range(n):
+        q = ((t / per) + i / n) % 1
+        side = int((t / per) + i / n) % 2
+        u = q if side == 0 else 1 - q
+        props.append(("ball", -0.75 + 1.5 * u, 0.25 - (1.7 + 0.3 * i) * _arc(q), 0.22,
+                      BUDDY_COL[_COLS[(_COLS.index(v["col"]) + i) % len(_COLS)]]))
+    b = props[0]
+    dip = max(0.0, 1 - min((t / per) % 1, 1 - (t / per) % 1) / 0.12)
+    return [_B(look=(b[1], b[2]), y=0.04 * dip, sy=1 - 0.04 * dip, mouth="o" if n > 2 else "smile")], props
+
+
+def mv_headball(t, D, v):
+    per = D / v["n"]
+    q = (t % per) / per
+    contact = max(0.0, 1 - min(q, 1 - q) / 0.15)
+    return [_B(y=0.05 * contact, sy=1 - 0.07 * contact, sx=1 + 0.05 * contact, look=(0, -1), eyes="wide")], \
+        [("ball", 0.0, -1.25 - 1.5 * _arc(q), 0.24, BUDDY_COL[v["col"]])]
+
+
+def mv_bubble(t, D, v):
+    d, size = (1 if v["dir"] == "right" else -1), v["size"]
+    if t < 1.5:
+        r = size * _eo(t / 1.5)
+        return [_B(mouth="o", look=(d * 0.3, 0.3))], [("bubble", d * (0.1 + r), 0.35, r, 0.9)]
+    if t < 3.1:
+        u = (t - 1.5) / 1.6
+        bx, by = d * (0.1 + size + 1.2 * u), 0.35 - 2.0 * _eo(u)
+        return [_B(look=(bx, by), eyes="wide")], [("bubble", bx, by, size, 0.9)]
+    u = (t - 3.1) / max(0.1, D - 3.1)
+    bx, by = d * (1.3 + size), -1.65
+    return [_B(eyes="happy", mouth="grin")], [("star", bx + 0.5 * u * math.cos(i * 1.26), by + 0.5 * u * math.sin(i * 1.26),
+                                                0.22 * (1 - u), BUDDY_COL[_COLS[i % 6]], 1 - u) for i in range(5)]
+
+
+def mv_sing(t, D, v):
+    f = v["tempo"]
+    beat = abs(math.sin(math.pi * f * t))
+    props = [("note", 0.8 + 0.4 * ((t - i * 0.5) % 2), -1.2 - 0.8 * ((t - i * 0.5) % 2), 0.3, BUDDY_COL[v["col"]],
+              1 - ((t - i * 0.5) % 2) / 2) for i in range(3) if t >= i * 0.5]
+    return [_B(x=0.08 * math.sin(t * 2.5), mouth="sing", talk=0.4 + 0.6 * beat, eyes="closed" if beat > 0.8 else "open",
+               look=(0.4, -0.5))], props
+
+
+def mv_starcatch(t, D, v):
+    d = 1 if v["dir"] == "right" else -1
+    u = _c(t / 1.8)
+    sx_, sy_ = d * (1.4 - 1.4 * u), -3.0 + 3.0 * u ** 2 - 0.9 * u
+    if t < 1.8:
+        return [_B(x=d * 0.5 * _eio(u), look=(sx_ - d * 0.5 * u, sy_), eyes="wide", mouth="o")], \
+            [("star", sx_, sy_, 0.3, BUDDY_COL[v["col"]], 1.0)]
+    y, sx, sy = _hop(t - 1.8, D - 1.8, 1, 0.5)
+    return [_B(x=d * 0.5 * (1 - _eio((t - 1.8) / (D - 1.8))), y=y, sx=sx, sy=sy, eyes="happy", mouth="grin")], \
+        [("star", d * 0.5 * (1 - _eio((t - 1.8) / (D - 1.8))), -1.3 + y, 0.3, BUDDY_COL[v["col"]], 1.0)]
+
+
+def mv_sneeze(t, D, v):
+    d = 1 if v["dir"] == "right" else -1
+    if t < 1.0:
+        k = _eo(t)
+        return [_B(sy=1 + 0.08 * k, sx=1 - 0.04 * k, eyes="squint", mouth="o", y=-0.05 * k)], []
+    u = (t - 1.0) / (D - 1.0)
+    rec = math.exp(-u * 6) * math.cos(u * 25)
+    return [_B(x=-d * 0.25 * rec, sx=1 + 0.12 * rec, sy=1 - 0.1 * rec, eyes="closed" if u < 0.3 else "open",
+               mouth="o" if u < 0.2 else "smile", fluff=0.8 * (1 - u))], \
+        [("puff", d * (0.9 + 1.2 * _eo(u * 2)), 0.2, 0.25 + 0.3 * _eo(u * 2), 1 - u)]
+
+
+def mv_fluff(t, D, v):
+    u = t / D
+    w = math.sin(t * 38) * (1 - u)
+    return [_B(sx=1 + 0.07 * w, sy=1 - 0.05 * w, fluff=1 - u, eyes="closed", mouth="grin")], \
+        [("star", 1.2 * math.cos(i * 2.1 + t), -0.4 + 1.2 * math.sin(i * 2.1 + t) - u, 0.15, BUDDY_COL["mint"], 1 - u)
+         for i in range(3)]
+
+
+def mv_firefly(t, D, v):
+    fx, fy = 1.6 * math.sin(t * 1.7), -1.4 + 0.7 * math.sin(t * 2.9)
+    if t > D - 1.2:  # it lands on its head: delight
+        u = _eo((t - (D - 1.2)) / 0.6)
+        fx, fy = fx * (1 - u), fy * (1 - u) + (-1.2) * u
+    near = max(0.0, 1 - math.hypot(fx, fy + 0.5) / 1.4)
+    return [_B(look=(fx, fy), y=-0.25 * near * abs(math.sin(t * 6)), eyes="happy" if t > D - 0.6 else "wide")], \
+        [("glow", fx, fy, 0.14, BUDDY_COL[v["col"]])]
+
+
+def mv_balloon(t, D, v):
+    d = 1 if v["dir"] == "right" else -1
+    rise = _eio((t - 2.4) / (D - 2.4)) if t > 2.4 else 0.0
+    bx, by = d * 0.9 + 0.15 * math.sin(t * 2), -2.1 + 0.12 * math.sin(t * 3) - 1.6 * rise
+    y, sx, sy = _hop(t - 2.0, 0.8, 1, 0.45) if 2.0 < t < 2.8 else (0.0, 1.0, 1.0)
+    return [_B(look=(bx, by), y=y, sx=sx, sy=sy, eyes="wide" if rise > 0 else "happy", mouth="o" if rise > 0.3 else "grin")], \
+        [("balloon", bx, by, 0.42, BUDDY_COL[v["col"]], d * 0.45 * (1 - rise), -0.6 - 1.4 * rise)]
+
+
+def mv_read(t, D, v):
+    """Reading: a little book held up in front of it, its covers to you (ZEHEN on the front, a blurb and a barcode on
+    the back), its eyes peeking over the top and running along the lines. It turns the pages (each one rising over the
+    top edge and sweeping across), chuckles at a good bit, and closes the book with a happy little sigh."""
+    col, n = BUDDY_COL[v["col"]], v["pages"]
+    o = _eo(t / 0.5) * (1 - _eo(_seg(t, D - 0.6, D - 0.25)))
+    al = min(1.0, t / 0.25, max(0.0, (D - t) / 0.2))
+    per = (D - 1.2) / n
+    j = int((t - 0.5) / per) if t > 0.5 else 0
+    q = ((t - 0.5) % per) / per if 0.5 < t < D - 0.7 else 0.0
+    flip = _seg(q, 0.8, 1.0) if j < n - 1 else 0.0
+    line = (q * 5) % 1
+    look = (-0.6 + 1.2 * _eio(min(1.0, line / 0.85)), 0.6) if flip == 0 else (-0.7 + 1.4 * flip, -0.3)
+    laugh = v["laugh"] and j == min(1, n - 1) and 0.35 < q < 0.6
+    b = _B(look=look, sy=1 - 0.03 * o + 0.015 * math.sin(t * 2.2),
+           eyes="happy" if laugh else "squint" if flip == 0 and o > 0.9 else "open",
+           mouth="grin" if laugh else "closed", y=-0.07 * abs(math.sin(t * 20)) if laugh else 0.0)
+    if t > D - 0.6:
+        b.update(eyes="happy", mouth="smile", look=(0.0, 0.0))
+    return [b], [("book", 0.0, 0.97 + b["y"], o, flip, col, al, 1.35)]
+
+
+_SKY, _SUN, _HILL = (125, 211, 252), (251, 191, 36), (74, 222, 128)
+_RAINBOW = ((248, 113, 113), (251, 146, 60), (250, 204, 21), (74, 222, 128), (96, 165, 250), (167, 139, 250))
+_SPLATS = ((0.38, -0.22, 0.17), (-0.42, 0.28, 0.15), (0.1, 0.55, 0.19), (-0.28, -0.5, 0.13), (0.58, 0.3, 0.14),
+           (-0.05, 0.08, 0.12))  # where the flecks land on its fur, and how big
+
+
+def _paint_col(prog):
+    """The colour on the brush as the picture comes along: the sky, the sun, the hill, then the rainbow band by band."""
+    if prog < 0.18:
+        return _SKY
+    if prog < 0.32:
+        return _SUN
+    if prog < 0.46:
+        return _HILL
+    return _RAINBOW[min(5, int((prog - 0.46) / 0.54 * 6))]
+
+
+def _rnd(i):
+    """A fixed pseudo-random number in [0, 1) for each i, so an act plays the same every time."""
+    return math.sin(i * 12.9898 + 78.233) * 43758.5453 % 1
+
+
+def _paint_t(n):  # how long the painting part takes, n flecks landing on it meanwhile
+    return 1.1 + 0.85 * n
+
+
+def mv_paint(t, D, v):
+    """Painting at a little easel: dab, dab, and the picture comes stroke by stroke (a sky wash, the sun, a green
+    hill, a rainbow band by band), while flecks of each colour fly off the brush onto its fur. It looks down at
+    itself... and shakes like a wet dog: fur on end, twisting this way and that, the paint whooshing off into the air.
+    Clean again, it steps back and admires its picture, sparkling. v["end"]: keep painting until then (ZEHEN drawing)."""
+    d = 1 if v["dir"] == "right" else -1
+    n = v["n"]
+    T_P = _paint_t(n)  # the picture is done by now
+    T_E = max(T_P, v.get("end", T_P))  # it stops painting here
+    T_S = T_E + 0.3  # the shake
+    al = min(1.0, t / 0.3, max(0.0, (D - t) / 0.3))
+    prog = _seg(t, 0.4, T_P)
+    dab = max(0.0, math.sin(t * 9)) if 0.4 < t < T_E else 0.0
+    b = _B(x=d * (0.3 + 0.08 * dab), look=(d, -0.35), mouth="closed", eyes="open")
+    x0 = d * 0.3  # where it stands while it shakes
+    spots, props, drops = [], [], []
+    tip = (x0 + d * 1.2, -0.1)  # the brush's tip, at the canvas
+    for i in range(n):
+        ts = 0.9 + i * (T_P - 1.5) / max(1, n - 1)
+        sx_, sy_, r = _SPLATS[i]
+        sx_ *= d
+        rgb = _paint_col(_seg(ts, 0.4, T_P))
+        to = (x0 + sx_ * 0.95, sy_ * 0.95)
+        if ts - 0.16 < t < ts:  # a fleck flies off the brush...
+            q = (t - ts + 0.16) / 0.16
+            drops.append((tip[0] + (to[0] - tip[0]) * q, tip[1] + (to[1] - tip[1]) * q - 0.3 * _arc(q),
+                          (to[0] - tip[0]) * 6, 0.0, 0.05, rgb, 1.0, False))
+        if t < ts:
+            continue
+        if t < ts + 0.25:  # ...and lands on its fur: it flinches
+            b.update(eyes="squint", x=b["x"] - d * 0.06)
+        tf = T_S + 0.12 + 0.09 * i  # flung off in the shake, one after another
+        gone = _seg(t, tf, tf + 0.14)
+        spots.append((sx_, sy_, r * _eo((t - ts) / 0.12) * (1 - 0.6 * gone), rgb, 1 - gone))
+        mist = _seg(t, tf, tf + 0.5)
+        if 0 < mist < 1:  # a puff of colour where it leaves
+            props.append(("puff", x0 + sx_ * 1.1, sy_ * 1.1, 0.12 + 0.4 * _eo(mist), 0.5 * (1 - mist), rgb))
+        for k in range(10):  # the spray: streaks of paint whooshing off into the air, slowing, thinning away to nothing
+            tau = t - tf - 0.01 * k
+            if not 0 < tau < 0.8:
+                continue
+            sd = i * 17 + k
+            ang = math.atan2(sy_ - 0.5, sx_) + (_rnd(sd) - 0.5) * 2.4
+            sp = 2.6 + 2.2 * _rnd(sd + 5)
+            vx, vy = math.cos(ang) * sp, math.sin(ang) * sp
+            go, now_ = (1 - math.exp(-2.2 * tau)) / 2.2, math.exp(-2.2 * tau)  # the air slows it
+            thin = _seg(tau, 0.3, 0.8)
+            drops.append((x0 + sx_ * 0.9 + vx * go, sy_ * 0.9 + vy * go + 0.9 * tau * tau, vx * now_, vy * now_ + 1.8 * tau,
+                          (0.03 + 0.055 * _rnd(sd + 9) ** 2) * (1 - 0.5 * thin), rgb, 1 - thin, False))
+    if T_E <= t < T_S:  # it looks down at itself: oh no
+        u = _eo(_seg(t, T_E, T_S))
+        b.update(x=x0, look=(0.0, 1.0), eyes="wide", mouth="o", sy=1 - 0.08 * u, sx=1 + 0.05 * u)
+    elif T_S <= t < T_S + 1.05:  # the shake, like a wet dog
+        u = _seg(t, T_S, T_S + 1.05)
+        w = math.sin((t - T_S) * 40) * _c(u / 0.08) * (1 - u) ** 0.8
+        b.update(x=x0 + 0.05 * w, y=-0.05 * abs(w), spin=0.34 * w, sx=1 + 0.09 * w, sy=1 - 0.07 * abs(w),
+                 fluff=1.0 - 0.5 * u, eyes="closed", mouth="grin")
+    elif t >= T_S + 1.05:  # clean: a shiver, a look at itself, then it steps back and admires its picture
+        u = t - T_S - 1.05
+        if u < 0.35:
+            b.update(x=x0, look=(0.0, 0.9), eyes="happy", mouth="smile",
+                     sx=1 + 0.03 * math.sin(u * 60) * (1 - u / 0.35), fluff=0.5 * (1 - u / 0.35))
+        else:
+            y, sx, sy = _hop(_c(u - 0.45), 0.6, 1, 0.3, 0.06)
+            b.update(x=x0 * (1 - _eio(_seg(u, 0.35, 0.8))), y=y, sx=sx, sy=sy, eyes="happy", mouth="grin", look=(d, -0.3))
+            props += _spark(d * 2.05, -0.45, _seg(u, 0.5, 1.3), 6, 0.75, 0.16)
+    b["spots"] = spots
+    brush_al = al * (1 - _seg(t, T_E, T_E + 0.15))
+    props += [("easel", d * 2.05, prog, al),
+              ("brush", b["x"] + d * 0.8, 0.15, d * (115 + 25 * dab), 0.75, brush_al, _paint_col(prog))]
+    if drops:
+        props.append(("drops", 0.0, 0.0, drops, 1.0))
+    return [b], props
+
+
+def mv_readtogether(t, D, v):
+    """Quiet time: each with its own little book, side by side, pages turning at their own pace. One chuckles at
+    something; the other leans over to see what's so funny, and chuckles too."""
+    a, b = _duo()
+    bods = [a, b]
+    o = _eo(t / 0.5) * (1 - _eo(_seg(t, D - 0.6, D - 0.25)))
+    al = min(1.0, t / 0.25, max(0.0, (D - t) / 0.2))
+    fun, peek = (a, b) if v["who"] == "a" else (b, a)
+    props = []
+    for i, bd in enumerate(bods):
+        per = 2.1 + 0.5 * i
+        q = ((t - 0.5 - 0.4 * i) % per) / per if 0.5 < t < D - 0.7 else 0.0
+        flip = _seg(q, 0.8, 1.0)
+        line = (q * 5) % 1
+        bd.update(look=(-0.6 + 1.2 * _eio(min(1.0, line / 0.85)), 0.6) if flip == 0 else (-0.7 + 1.4 * flip, -0.3),
+                  mouth="closed", sy=1 + 0.015 * math.sin(t * 2.2 + i), eyes="squint" if flip == 0 and o > 0.9 else "open")
+        props.append(("book", bd["x"], GROUND - 0.03, o, flip, BUDDY_COL[(v["col"], "sky")[i]], al, DUO_K * 1.35))
+    lol = _seg(t, D * 0.35, D * 0.42) * (1 - _seg(t, D * 0.62, D * 0.7))
+    if lol > 0:  # the funny bit
+        fun.update(eyes="happy", mouth="grin", y=-0.07 * abs(math.sin(t * 20)) * lol)
+        lean = _seg(t, D * 0.42, D * 0.5) * (1 - _seg(t, D * 0.62, D * 0.7))
+        k = 1 if peek is a else -1
+        peek.update(x=peek["x"] - k * 0.45 * lean, look=(fun["x"] - peek["x"], 0.7), eyes="wide" if lean < 0.9 else "happy",
+                    mouth="o" if lean < 0.9 else "grin")
+        i = bods.index(peek)
+        props[i] = props[i][:1] + (peek["x"],) + props[i][2:]
+        f = bods.index(fun)
+        props[f] = props[f][:2] + (GROUND - 0.03 + fun["y"],) + props[f][3:]
+    if t > D - 0.6:
+        for bd in bods:
+            bd.update(eyes="happy", mouth="smile", look=(0.0, 0.0))
+    return bods, props
+
+
+
+
+def mv_peek(t, D, v):
+    d = 1 if v["dir"] == "right" else -1
+    k = math.sin(math.pi * _c(t / D))
+    return [_B(x=d * 0.45 * k, sx=1 - 0.08 * k, sy=1 + 0.04 * k, look=(d, 0), eyes="wide" if k > 0.6 else "open")], []
+
+
+def mv_stars(t, D, v):
+    props = [("star", -1.2 + 2.4 * i / max(1, v["n"] - 1), -2.2 - 0.4 * math.sin(i * 1.7), 0.18 + 0.06 * math.sin(t * 6 + i),
+              BUDDY_COL[_COLS[i % 6]], _c((t - 0.4 * i) / 0.25)) for i in range(v["n"]) if t >= 0.4 * i]
+    return [_B(look=(-1.2 + 2.4 * min(t / (0.4 * v["n"]), 1), -1), eyes="happy" if t > D - 0.8 else "wide", mouth="o")], props
+
+
+def mv_turn(t, D, v):  # it turns about: a little hop each way, its tail swinging round to trail behind it
+    half = D / (2 * v["n"])
+    k = min(int(t / half), 2 * v["n"] - 1)
+    y, sx, sy = _hop(t - k * half, 0.55, 1, 0.2)
+    return [_B(y=y, sx=sx, sy=sy, look=(-1 if k % 2 == 0 else 1, 0), eyes="happy" if t > D - 0.3 else "open",
+               mouth="grin", turn=True)], []
+
+
+def mv_bigjump(t, D, v):
+    y, sx, sy = _hop(t, D, 1, v["h"])
+    return [_B(y=y, sx=sx, sy=sy, eyes="happy" if y < -0.5 else "wide", mouth="grin" if y < -0.3 else "o")], \
+        ([("star", 0.9 * math.cos(i * 1.57 + t * 3), y - 0.3 + 0.9 * math.sin(i * 1.57 + t * 3), 0.12, BUDDY_COL["gold"], 1.0)
+          for i in range(4)] if y < -0.6 else [])
+
+
+def mv_nap(t, D, v):
+    if t < D - 1.0:
+        props = [("z", 0.8 + 0.6 * ((t * 0.5 + k * 0.5) % 1), -0.7 - 1.1 * ((t * 0.5 + k * 0.5) % 1),
+                  0.16 + 0.14 * ((t * 0.5 + k * 0.5) % 1), 1 - abs(((t * 0.5 + k * 0.5) % 1) - 0.5) * 1.4) for k in range(2)]
+        return [_B(sy=0.94 + 0.03 * math.sin(t * 1.4), sx=1.03, eyes="closed", mouth="closed")], props
+    y, sx, sy = _hop(t - (D - 1.0), 1.0, 1, 0.5)
+    return [_B(y=y, sx=sx, sy=sy, eyes="wide", mouth="o")], []
+
+
+def mv_kick(t, D, v):
+    d = 1 if v["dir"] == "right" else -1
+    if t < 0.6:
+        k = _eo(t / 0.6)
+        return [_B(x=-d * 0.15 * k, sx=1 + 0.05 * k, look=(d, 0.5))], [("ball", d * 0.75, 0.75, 0.16, BUDDY_COL[v["col"]])]
+    u = _c((t - 0.6) / (D - 0.6))
+    return [_B(x=d * 0.1 * (1 - u), look=(d * (0.75 + 2 * u), 0.5), eyes="happy" if u > 0.6 else "wide", mouth="grin")], \
+        [("ball", d * (0.75 + 2.2 * _eo(u)), 0.75 - 0.5 * _arc(_c(u * 2)) - 0.2 * _arc(_c(u * 2 - 1)), 0.16,
+          BUDDY_COL[v["col"]])]
+
+
+def mv_jelly(t, D, v):
+    w = math.exp(-t * 3.2) * math.sin(t * 22)
+    return [_B(sx=1 + 0.12 * w, sy=1 - 0.12 * w, eyes="squint" if t < 0.4 else "happy", mouth="grin")], []
+
+
+def mv_slide(t, D, v):
+    d = 1 if v["dir"] == "right" else -1
+    x = d * 0.9 * math.sin(math.pi * _c(t / D))
+    trail = [("star", x - d * 0.3 * i, 0.6 + 0.1 * math.sin(t * 9 + i), 0.12 * (1 - i / 5), BUDDY_COL[v["col"]],
+              (1 - i / 5) * math.sin(math.pi * _c(t / D))) for i in range(5)]
+    return [_B(x=x, sx=1 + 0.06 * abs(math.cos(math.pi * t / D)), sy=0.95, look=(d * math.cos(math.pi * t / D), 0),
+               eyes="happy", mouth="grin")], trail
+
+
+# --- alone for a while: two of it ---
+def mv_split(t, D, v):
+    """One becomes two: it shivers, stretches, and its twin pops out to the side."""
+    if t < 0.35:
+        w = math.sin(t * 60) * t / 0.35
+        return [_B(sx=1 + 0.05 * w + 0.06 * t / 0.35, sy=1 - 0.06 * t / 0.35, eyes="squint", fluff=t / 0.35)], []
+    u = _c((t - 0.35) / (D - 0.35))
+    e = 1 + 0.1 * math.sin(math.pi * u) if v["style"] == "spring" else 1.0  # a little overshoot, then settles
+    xb = DUO_B * _eo(u) * e
+    stretch = 0.3 * math.sin(math.pi * u) if v["style"] != "pop" else 0.0
+    a = _B(x=DUO_A * _eo(u), k=1 - (1 - DUO_K) * _eo(u), sx=1 + 0.1 * (1 - u), eyes="happy", mouth="grin")
+    b = _B(x=xb, k=0.45 + (DUO_K - 0.45) * _eo(u), sx=1 + stretch, sy=1 - 0.5 * stretch, mirror=True, look=(1, 0),
+           eyes="wide" if u < 0.6 else "happy", mouth="grin", back=u < 0.7)
+    puff = [("star", 0.0 + 0.9 * u * math.cos(i * 1.05), -0.2 + 0.9 * u * math.sin(i * 1.05), 0.16 * (1 - u),
+             BUDDY_COL[_COLS[i % 6]], 1 - u) for i in range(6)] if u < 1 else []
+    return [a, b], puff
+
+
+def mv_merge(t, D, v):
+    """You're back: the twin rushes home, they bump, and it pops back to one with a sparkle ring."""
+    if t < D * 0.55:
+        u = t / (D * 0.55)
+        xb = DUO_B + (DUO_A - DUO_B) * (u ** 2 if v["style"] != "hop" else u)
+        y = -0.8 * _arc(u) if v["style"] == "hop" else 0.0
+        return [_B(x=DUO_A, k=DUO_K, look=(-1, 0), eyes="wide"),
+                _B(x=xb, y=y, k=DUO_K, mirror=True, sx=1 + 0.25 * u, sy=1 - 0.12 * u, look=(1, 0), eyes="happy",
+                   back=True)], []
+    u = _c((t - D * 0.55) / (D * 0.45))
+    pop = 1 + 0.14 * math.sin(math.pi * u) * (1 - u)  # overshoot, then settles: a bounce of about 0.2
+    ring = [("star", 1.4 * _eo(u) * math.cos(i * 0.785), -0.2 + 1.4 * _eo(u) * math.sin(i * 0.785), 0.16 * (1 - u),
+             BUDDY_COL[_COLS[i % 6]], 1 - u) for i in range(8)]
+    return [_B(x=DUO_A * (1 - _eo(u)), k=DUO_K + (1 - DUO_K) * _eo(u), sx=pop, sy=pop, eyes="happy", mouth="grin")], ring
+
+
+def _seg(t, a, b):
+    """How far t is through [a, b], 0..1."""
+    return _c((t - a) / (b - a))
+
+
+def _fly(q, p0, p1, h):
+    """A thrown thing q of the way from p0 to p1, rising h above the straight line at the top of its arc."""
+    return p0[0] + (p1[0] - p0[0]) * q, p0[1] + (p1[1] - p0[1]) * q - h * _arc(q)
+
+
+def _bounce(u, h=0.6, k=0.45, n=4):
+    """Height above the floor of a ball u seconds after it lands, bouncing lower each time until it rolls."""
+    for _ in range(n):
+        d = 0.55 * math.sqrt(h)
+        if u < d:
+            return h * _arc(u / d)
+        u, h = u - d, h * k
+    return 0.0
+
+
+def _shade(x, y, w=0.24):
+    """Its shadow on the floor: smaller and fainter the higher it flies."""
+    h = _c((GROUND - y) / 4.5)
+    return ("shadow", x, GROUND, w * (1 - 0.5 * h), 1 - 0.8 * h)
+
+
+def _spark(x, y, u, n=5, d=0.8, z=0.2):
+    """A ring of little stars bursting out of (x, y), fading as they fly (u 0..1)."""
+    if not 0 < u < 1:
+        return []
+    return [("star", x + d * _eo(u) * math.cos(6.283 * i / n - 1.571), y + d * _eo(u) * math.sin(6.283 * i / n - 1.571),
+             z * (1 - u), BUDDY_COL[_COLS[i % 6]], 1 - u) for i in range(n)]
+
+
+def _top(bd, r=0.2):
+    """Where a ball sits on its head."""
+    return bd["x"], bd["y"] + GROUND - 2 * bd["k"] * bd["sy"] - r * 0.95
+
+
+def _home(bods, t, D, w=0.45):
+    """The act's last moments: the two walk back to where they stand, so the next act starts from rest."""
+    u = _eio(_seg(t, D - w, D))
+    for bd, x0 in zip(bods, (DUO_A, DUO_B)):
+        bd["x"] += (x0 - bd["x"]) * u
+        bd["y"] *= 1 - u
+    return bods
+
+
+def _cheer(bd, t, n=2, h=0.4, D=0.9):
+    """A happy hop: just the one, and small (they don't bounce about all the time)."""
+    y, sx, sy = _hop(t, D * 0.55, 1, h * 0.6, 0.08)
+    bd.update(y=bd["y"] + y, sx=sx, sy=sy, eyes="happy", mouth="grin")
+
+
+_THROW = {"lob": (0.95, 2.2), "fast": (0.5, 0.45), "bounce": (0.8, 0.0), "high": (1.3, 3.3), "disc": (1.1, 0.9)}
+_PLAN = {"lobs": ("lob", "lob", "high", "lob", "lob"), "mixed": ("lob", "fast", "bounce", "high", "fast"),
+         "fast": ("fast", "fast", "lob", "fast", "fast"), "bounces": ("bounce", "lob", "bounce", "bounce", "high"),
+         "disc": ("disc",) * 5}
+_WIND, _HOLD, _CHEER = 0.26, 0.2, 0.8
+
+
+def _catch_d(v):
+    return sum(_WIND + _THROW[k][0] + _HOLD for k in _PLAN[v["style"]][:v["n"]]) + _CHEER
+
+
+def mv_catch(t, D, v):
+    """Catch: a wind-up, the throw, and the other tracks it, gets under it and catches it with a squash. Lobs, fast
+    ones, bounce passes, sky-high ones that send the catcher back a step, or a frisbee it leaps for."""
+    a, b = _duo()
+    bods, col, plan = [a, b], BUDDY_COL[v["col"]], _PLAN[v["style"]][:v["n"]]
+    disc = v["style"] == "disc"
+    t0 = 0.0
+    for i, kind in enumerate(plan):
+        seg = _WIND + _THROW[kind][0] + _HOLD
+        if t < t0 + seg:
+            break
+        t0 += seg
+    else:  # all caught: the last catcher holds it up and they both hop for joy
+        last = bods[len(plan) % 2]
+        for bd in bods:
+            _cheer(bd, t - t0, 1, 0.42, _CHEER)
+        hx, hy = (last["x"] + (0.55 if last is b else -0.55), 0.15 + last["y"]) if disc else _top(last)
+        thing = ("disc", hx, hy, 0.0, col, 1.0) if disc else ("ball", hx, hy, 0.2, col)
+        return bods, [thing, _shade(hx, hy)] + _spark(hx, hy - 0.3, _seg(t, t0, t0 + 0.6), 5, 0.6, 0.18)
+    thr, cat = bods[i % 2], bods[(i + 1) % 2]
+    fw = -1 if thr is a else 1  # the way the throw goes
+    F, h = _THROW[kind]
+    tau = t - t0
+    back = 0.45 * fw if kind == "high" else 0.0  # a sky-high one: the catcher backs up under it
+    rel = (thr["x"] + 0.42 * fw, -0.6)
+    cp = (cat["x"] + back - 0.3 * fw, -0.62 - (0.7 if disc else 0.0))
+    props = []
+    if tau < _WIND:  # wind-up: it leans back, the ball on its head
+        w = _eo(tau / _WIND)
+        thr.update(x=thr["x"] - 0.12 * fw * w, sy=1 - 0.08 * w, sx=1 + 0.05 * w, look=(fw, -0.2))
+        cat.update(sy=0.97, look=(-fw, -0.3))
+        bx, by = (thr["x"] + 0.5 * fw, 0.12) if disc else _top(thr)
+    elif tau < _WIND + F:  # in the air
+        q = (tau - _WIND) / F
+        r = 1 - _c(q / 0.2)
+        thr.update(x=thr["x"] + 0.1 * fw * r, sy=1 + 0.1 * r, sx=1 - 0.05 * r, mouth="grin")
+
+        def at(q):
+            if kind == "bounce":
+                pb = (rel[0] + (cp[0] - rel[0]) * 0.55, GROUND - 0.19)
+                if q < 0.55:
+                    u = q / 0.55
+                    return rel[0] + (pb[0] - rel[0]) * u, rel[1] + (pb[1] - rel[1]) * u * u
+                u = (q - 0.55) / 0.45
+                return pb[0] + (cp[0] - pb[0]) * u, pb[1] + (cp[1] - pb[1]) * (1 - (1 - u) ** 2)
+            if kind == "disc":  # it floats, dips and lifts
+                return rel[0] + (cp[0] - rel[0]) * q, rel[1] + (cp[1] - rel[1]) * q - h * _arc(q) + 0.3 * math.sin(6.283 * q)
+            return _fly(q, rel, cp, h)
+        bx, by = at(q)
+        if kind == "fast":  # a fast one leaves a short streak
+            props += [("ball", *at(max(0.0, q - 0.07 * k)), 0.2, col, 0.4 / k) for k in (1, 2)]
+        if kind == "bounce" and 0.55 <= q < 0.85:
+            props.append(("puff", cp[0] - (cp[0] - rel[0]) * 0.45, GROUND - 0.08, 0.14 + 0.2 * _seg(q, 0.55, 0.85),
+                          1 - _seg(q, 0.55, 0.85)))
+        an = _seg(q, 0.7, 1.0)  # the catcher: gets under it, crouches, and (a frisbee) leaps for it
+        cat.update(x=cat["x"] + back * math.sin(math.pi / 2 * _c(q / 0.6)), sy=1 - 0.06 * an,
+                   eyes="wide" if q > 0.6 else "open", mouth="o" if q > 0.75 else "smile",
+                   y=-0.7 * math.sin(math.pi / 2 * an) if disc else 0.0)
+        for bd in bods:
+            bd["look"] = (bx - bd["x"], by - _ctr(bd)[1])
+    else:  # caught: a squash, the ball on its head, and it steps back to its place
+        hd = (tau - _WIND - F) / _HOLD
+        sq = 1 - hd
+        cat.update(x=cat["x"] + back * (1 - _eio(hd)), sy=1 - 0.14 * sq, sx=1 + 0.1 * sq, eyes="happy", mouth="grin",
+                   y=-0.7 * (1 - _eo(hd)) if disc else 0.0)
+        bx, by = (cat["x"] - 0.5 * fw, 0.12 + cat["y"]) if disc else _top(cat)
+    props += [("disc", bx, by, 14 * math.sin(t * 9), col, 1.0) if disc else ("ball", bx, by, 0.2, col), _shade(bx, by)]
+    return bods, props
+
+
+def mv_cricket(t, D, v):
+    """Cricket. The twin bats in front of its stumps; the other walks back to its mark, runs in and bowls. A six over
+    the top, a four along the floor (the bowler leaps and it shoots under), bowled (stumps flying), or caught."""
+    end, col = v["end"], BUDDY_COL[v["col"]]
+    a, b = _duo()
+    bx0, sx_ = DUO_B - 0.25, DUO_B - 1.35  # the batter's crease and its stumps
+    gear = min(_seg(t, 0.0, 0.35), 1 - _seg(t, D - 0.4, D))
+    T_REL, T_BNC, T_HIT = 1.55, 1.9, 2.15
+    run0, run1 = DUO_A + 1.5, DUO_A + 0.15
+    if t < 0.75:  # back to its mark
+        u = t / 0.75
+        a.update(x=DUO_A + (run0 - DUO_A) * _eio(u), y=-0.1 * abs(math.sin(math.pi * 3 * u)),
+                 look=(1, 0) if u < 0.8 else (-1, 0))
+    elif t < T_REL:  # the run-up: bounding steps, faster and faster
+        u = (t - 0.75) / (T_REL - 0.75)
+        a.update(x=run0 + (run1 - run0) * u ** 1.25, y=-0.28 * abs(math.sin(math.pi * 3 * u)), look=(-1, 0.1))
+    else:  # the delivery: up and over
+        r = 1 - _seg(t, T_REL, T_REL + 0.2)
+        a.update(x=run1 - 0.1 * r, sy=1 + 0.12 * r, sx=1 - 0.06 * r, look=(-1, 0))
+    b.update(x=bx0, look=(1, 0.1))
+    hand = (run1 - 0.55, 0.05)
+    bnc, hitp = (bx0 + 1.25, GROUND - 0.15), (bx0 + 0.62, 0.42)
+    props, ball, alpha = [], None, 1.0
+    if t < T_REL:
+        ball = (a["x"] - 0.55, a["y"] + 0.05)
+    elif t < T_BNC:
+        ball = _fly(_seg(t, T_REL, T_BNC), hand, bnc, 0.5)
+    elif t < T_HIT:
+        q = _seg(t, T_BNC, T_HIT)
+        ball = (bnc[0] + (hitp[0] - bnc[0]) * q, bnc[1] + (hitp[1] - bnc[1]) * (1 - (1 - q) ** 2))
+        if q < 0.6:
+            props.append(("puff", bnc[0], GROUND - 0.06, 0.12 + 0.2 * q, 1 - q / 0.6))
+    elif end == "six":  # over the top and away
+        q = _seg(t, T_HIT, T_HIT + 1.1)
+        if q < 1:
+            ball = (hitp[0] + (4.9 - hitp[0]) * q, hitp[1] + (-5.2 - hitp[1]) * (1 - (1 - q) ** 2))
+            alpha = 1 - _seg(q, 0.8, 1.0)
+            props += [("ball", hitp[0] + (4.9 - hitp[0]) * p, hitp[1] + (-5.2 - hitp[1]) * (1 - (1 - p) ** 2), 0.2, col,
+                       0.35 * alpha / k) for k, p in ((1, max(0.0, q - 0.05)), (2, max(0.0, q - 0.1)))]
+    elif end == "four":  # skimming along the floor, under the bowler's leap
+        q = _seg(t, T_HIT, T_HIT + 0.8)
+        if q < 1:
+            ball = (hitp[0] + (5.0 - hitp[0]) * q, GROUND - 0.15 - (hitp[1] - GROUND + 0.15) * -(1 - _c(q / 0.12))
+                    - 0.25 * abs(math.sin(math.pi * 2.5 * q)) * (1 - q))
+            alpha = 1 - _seg(q, 0.85, 1.0)
+    elif end == "bowled":  # past the bat into the stumps, then it drops and rolls
+        if t < T_HIT + 0.2:
+            q = _seg(t, T_HIT, T_HIT + 0.2)
+            ball = (hitp[0] + (sx_ + 0.12 - hitp[0]) * q, hitp[1] + (0.5 - hitp[1]) * q)
+        else:
+            u = t - T_HIT - 0.2
+            ball = (sx_ - 0.6 * _eo(u / 1.2), GROUND - 0.19 - _bounce(u, 0.5))
+    else:  # caught: up, up, and down into the bowler's... head
+        q = _seg(t, T_HIT, T_HIT + 1.15)
+        ball = _fly(q, hitp, (run1 - 0.05, -0.8), 3.2) if q < 1 else _top(a)
+    # the batter's bat: a tap at the crease, the backlift, the swing (or, bowled, too late)
+    if t < 1.75:
+        ang = -25 + (6 * math.sin(t * 7) if t > 0.4 else 0.0)
+    elif t < 2.05:
+        ang = -25 - 95 * _eo((t - 1.75) / 0.3)
+    else:
+        ts = 2.05 if end != "bowled" else 2.25
+        follow = {"six": 165, "four": 100, "caught": 70, "bowled": 60}[end]
+        ang = -120 + (follow + 120) * _eio(_seg(t, ts, ts + 0.2))
+        if end in ("caught", "bowled"):  # it droops
+            ang += (-10 - follow) * _eio(_seg(t, ts + 0.9, ts + 1.5))
+    hit_u = _seg(t, T_HIT, T_HIT + 0.5)
+    # how they take it
+    if end == "six":
+        props += _spark(hitp[0], hitp[1] - 0.2, hit_u, 6, 0.7)
+        if t > T_HIT:
+            _cheer(b, _c(t - T_HIT - 0.3), 2, 0.35, 1.0)
+            ang += 8 * math.sin(t * 10) * (t > T_HIT + 0.3)
+            a.update(look=(1, -1.5) if ball else (0.5, -1), eyes="wide", mouth="o")
+    elif end == "four" and t > T_HIT:
+        y, sx, sy = _hop(_c(t - T_HIT - 0.06), 0.55, 1, 0.65, 0.06)  # leaps, and it shoots under
+        a.update(y=y, sx=sx, sy=sy, eyes="wide", mouth="o", look=(1 if t > T_HIT + 0.35 else -1, 0.4))
+        b.update(eyes="happy", mouth="grin")
+    elif end == "bowled" and t > T_HIT + 0.2:
+        props += _spark(sx_, GROUND - 1.15, _seg(t, T_HIT + 0.2, T_HIT + 0.75), 5, 0.6, 0.17)
+        _cheer(a, _c(t - T_HIT - 0.3), 2, 0.5, 1.1)
+        b.update(look=(-1, 0.3), eyes="wide" if t < T_HIT + 0.7 else "closed", sy=1 - 0.07 * _seg(t, T_HIT + 0.6, T_HIT + 1.0))
+    elif end == "caught" and t > T_HIT:
+        a.update(look=(ball[0] - a["x"], ball[1] - _ctr(a)[1]) if t < T_HIT + 1.15 else (0, -1), eyes="wide")
+        if t > T_HIT + 1.15:
+            hd = _seg(t, T_HIT + 1.15, T_HIT + 1.35)
+            a.update(sy=1 - 0.12 * (1 - hd), sx=1 + 0.08 * (1 - hd))
+            _cheer(a, _c(t - T_HIT - 1.35), 2, 0.4, 0.9)
+            ball = _top(a)
+            props += _spark(ball[0], ball[1] - 0.3, _seg(t, T_HIT + 1.15, T_HIT + 1.7), 5, 0.6, 0.17)
+        b.update(look=(ball[0] - b["x"], ball[1]), eyes="closed" if t > T_HIT + 1.3 else "open",
+                 sy=1 - 0.06 * _seg(t, T_HIT + 1.3, T_HIT + 1.6))
+    _home([a, b], t, D, 0.4)
+    fall = _seg(t, T_HIT + 0.2, T_HIT + 0.65) if end == "bowled" else 0.0
+    props += [("stumps", sx_, fall, gear), ("bat", b["x"] + 0.55, 0.2 + b["y"], ang, 1.0, gear)]
+    if ball:
+        props += [("ball", ball[0], ball[1], 0.2, col, alpha), _shade(*ball)]
+    return [a, b], props
+
+
+def mv_balloonpop(t, D, v):
+    """Balloon: the twin blows one up, they bat it to each other through the air, it keeps growing with every hit,
+    then swells by itself, trembles... and POPS. They leap back, fur on end, and then they laugh."""
+    col, n = BUDDY_COL[v["col"]], v["hits"]
+    a, b = _duo()
+    bods, PER, T_BLOW = [a, b], 1.15, 1.7
+    T_VOL = T_BLOW + n * PER
+    T_POP = T_VOL + 1.1
+    props = []
+    if t < T_BLOW:  # three big puffs, the balloon growing at its mouth
+        k = t / T_BLOW * 3
+        i, f = int(k), k % 1
+        puff = math.sin(math.pi * min(1.0, f / 0.7))
+        r = 0.12 + 0.1 * (i + _eo(min(1.0, f / 0.7)))
+        b.update(sx=1 + 0.09 * puff, sy=1 - 0.03 * puff, mouth="o", eyes="squint" if puff > 0.5 else "open", look=(1, 0))
+        a.update(look=(-1, 0.1), eyes="wide", y=-0.08 * abs(math.sin(t * 9)))
+        props.append(("balloon", b["x"] + 0.75 + r, 0.2 - 0.3 * r, r, col, None, None, 0.0))
+    elif t < T_VOL:  # the volley: it floats from head to head, a little bigger every hit
+        j = int((t - T_BLOW) / PER)
+        q = (t - T_BLOW) / PER - j
+        hit, oth = bods[(j + 1) % 2], bods[j % 2]  # the twin (B) hits first
+        r = 0.42 + 0.07 * j
+        x0, x1 = hit["x"], oth["x"]
+        bx = x0 + (x1 - x0) * _eio(q)
+        by = -1.15 - r - 1.5 * math.sin(math.pi * q)
+        jump = math.sin(math.pi * _c(q / 0.25))  # the hitter springs up into it
+        hit.update(y=-0.45 * jump, sy=1 + 0.08 * jump, eyes="squint" if q < 0.1 else "happy", mouth="grin")
+        oth.update(sy=1 - 0.04 * _seg(q, 0.7, 1.0), eyes="wide" if q > 0.6 else "open")
+        for bd in bods:
+            bd["look"] = (bx - bd["x"], by - _ctr(bd)[1])
+        if q < 0.2:
+            props += _spark(x0, -1.2 - r, q / 0.2, 4, 0.45, 0.14)
+        props += [("balloon", bx, by, r, col, None, None, 0.07 * math.sin(t * 7)), _shade(bx, by, 0.3)]
+    elif t < T_POP:  # it drifts to the middle and swells on its own; they lean away
+        u = _seg(t, T_VOL, T_POP)
+        r0 = 0.42 + 0.07 * n
+        mx, my = (DUO_A + DUO_B) / 2, -1.5
+        last = bods[n % 2]
+        bx, by = last["x"] + (mx - last["x"]) * _eo(u / 0.4), -1.15 - r0 + (my + 1.15 + r0) * _eo(u / 0.4)
+        r = r0 + (0.95 - r0) * _eio(u)
+        a.update(x=a["x"] + 0.3 * u, sx=1 - 0.06 * u, eyes="wide", mouth="o")
+        b.update(x=b["x"] - 0.3 * u, sx=1 - 0.06 * u, eyes="wide", mouth="o")
+        for bd in bods:
+            bd["look"] = (bx - bd["x"], by - _ctr(bd)[1])
+        props += [("balloon", bx, by - 0.3 * u, r, col, None, None, 0.16 * u * math.sin(t * 45)), _shade(bx, by, 0.35)]
+    else:  # POP. A burst of confetti and a ring; they jump back with their fur on end, then fall about laughing
+        u = _seg(t, T_POP, T_POP + 0.8)
+        mx, my = (DUO_A + DUO_B) / 2, -1.8
+        if u < 1:
+            props.append(("burst", mx, my, 0.95, u, col))
+        jump = _arc(_seg(t, T_POP, T_POP + 0.45))
+        fl = max(0.0, 1 - (t - T_POP) / 1.2)
+        for bd, d in ((a, 1), (b, -1)):
+            bd.update(x=bd["x"] + d * (0.3 + 0.35 * _eo((t - T_POP) / 0.45)), y=-0.55 * jump, fluff=fl,
+                      eyes="wide" if t < T_POP + 0.5 else "happy", mouth="o" if t < T_POP + 0.5 else "grin")
+            if t > T_POP + 0.6:
+                _cheer(bd, t - T_POP - 0.6, 2, 0.3, 0.9)
+        _home(bods, t, D, 0.6)
+    return bods, props
+
+
+def mv_keepy(t, D, v):
+    """Keepy-uppy: headers back and forth, never letting it touch the floor. In the end one is a moment late and it
+    bounces away (and they laugh), or one catches it on its head and balances it there."""
+    col, n, end = BUDDY_COL[v["col"]], v["n"], v["end"]
+    a, b = _duo()
+    bods, PER, T0 = [a, b], 0.78, 0.4
+    T_END = T0 + n * PER
+    top = -1.2
+    props = []
+    for i, bd in enumerate(bods):  # each jumps to meet the ball, its head at the top of the jump as the ball arrives
+        late = 0.22 if (end == "miss" and i == n % 2) else 0.0
+        tcs = [T0 + j * PER + (late if j == n else 0.0) for j in range(n + 1) if j % 2 == i]
+        d = min((t - tc for tc in tcs), key=abs)
+        jump = max(0.0, 1 - (d / 0.2) ** 2)
+        bd.update(y=-0.42 * jump, sy=1 + 0.07 * jump, eyes="squint" if abs(d) < 0.05 else "open")
+    if t < T0:  # A flicks it up off the floor onto its head
+        q = t / T0
+        bx, by = _fly(q, (a["x"] - 0.6, GROUND - 0.19), (a["x"], top), 0.6)
+    elif t < T_END:
+        j = int((t - T0) / PER)
+        q = (t - T0) / PER - j
+        x0, x1 = bods[j % 2]["x"], bods[(j + 1) % 2]["x"]
+        bx, by = _fly(q, (x0, top), (x1, top), 1.9)
+    elif end == "catch":  # on its head, wobbling, and it holds it there
+        rcv, oth = bods[n % 2], bods[(n + 1) % 2]
+        bx, by = _top(rcv)
+        bx += 0.07 * math.sin(t * 7) * max(0.0, 1 - (t - T_END) / 1.2)
+        rcv.update(eyes="happy", mouth="grin", x=rcv["x"] + 0.05 * math.sin(t * 7))
+        _cheer(oth, t - T_END - 0.1, 2, 0.4, 0.9)
+        props += _spark(bx, by - 0.3, _seg(t, T_END, T_END + 0.6), 5, 0.6, 0.16)
+    else:  # missed: it hits the floor and bounces away
+        rcv, oth = bods[n % 2], bods[(n + 1) % 2]
+        away = -1 if rcv is b else 1
+        u = t - T_END
+        tg = 0.22  # falling to the floor
+        if u < tg:
+            bx, by = rcv["x"] + away * 0.35 * u / tg, top + (GROUND - 0.19 - top) * (u / tg) ** 2
+        else:
+            bx, by = rcv["x"] + away * (0.35 + 1.2 * _eo((u - tg) / 1.2)), GROUND - 0.19 - _bounce(u - tg, 0.7)
+        rcv.update(look=(away, 0.6), eyes="squint" if u < 0.6 else "happy", mouth="o" if u < 0.6 else "grin")
+        if u > 0.3:
+            _cheer(oth, u - 0.3, 2, 0.35, 0.9)
+    for bd in bods:
+        if bd["eyes"] == "open":
+            bd["look"] = (bx - bd["x"], by - _ctr(bd)[1])
+    return _home(bods, t, D, 0.4), props + [("ball", bx, by, 0.2, col), _shade(bx, by)]
+
+
+def mv_pingpong(t, D, v):
+    """Ping-pong over a little table between them: a rally that gets quicker and quicker, then a smash the other
+    swings at and misses. The winner leaps."""
+    n, win = v["n"], v["win"]
+    out = 0.45 * _eio(_seg(t, 0.0, 0.35))  # they step out to their ends of the table
+    a, b = _duo(a_x=DUO_A + out, b_x=DUO_B - out)
+    bods = [a, b]
+    first = 0 if (n % 2 == 0) == (win == "a") else 1  # so the winner plays the smash
+    net = (DUO_A + DUO_B) / 2
+    x0, x1, ty = net - 1.0, net + 1.0, 0.35
+    gear = min(_seg(t, 0.0, 0.3), 1 - _seg(t, D - 0.35, D))
+    face = {0: (DUO_A + 0.45 - 0.95, 0.05), 1: (DUO_B - 0.45 + 0.95, 0.05)}
+    durs = [max(0.3, 0.5 - 0.035 * j) for j in range(n)] + [0.42]
+    t0, j = 0.35, 0
+    while j < len(durs) and t >= t0 + durs[j]:
+        t0 += durs[j]
+        j += 1
+    swing = {0: 0.0, 1: 0.0}
+    props = []
+    if t < 0.35 or j >= len(durs):  # serve coming / all over
+        hit_i = (first + min(j, len(durs) - 1)) % 2
+        if j >= len(durs):  # the smash got past: the winner leaps, the other looks round after it
+            wi = first if (len(durs) - 1) % 2 == 0 else 1 - first
+            u = t - t0
+            _cheer(bods[wi], u, 2, 0.45, 1.0)
+            props += _spark(bods[wi]["x"], -1.3, _c(u / 0.6), 6, 0.7, 0.18)
+            bods[1 - wi].update(look=(-1 if wi == 0 else 1, -0.5), eyes="squint" if u < 0.5 else "happy",
+                                mouth="o" if u < 0.5 else "grin")
+            ball = None
+        else:
+            ball = face[hit_i][0], face[hit_i][1] - 0.35 * (1 - t / 0.35)
+    else:
+        hit_i = (first + j) % 2
+        rcv_i = 1 - hit_i
+        q = (t - t0) / durs[j]
+        h0, r0 = face[hit_i], face[rcv_i]
+        smash = j == len(durs) - 1
+        bpx = net + (0.3 if rcv_i == 0 else -0.3)  # it bounces on the receiver's half
+        if smash:  # steep onto the table, then up past the receiver and away
+            if q < 0.35:
+                u = q / 0.35
+                ball = h0[0] + (bpx - h0[0]) * u, h0[1] - 0.5 + (ty - 0.08 - h0[1] + 0.5) * u * u
+            else:
+                u = (q - 0.35) / 0.65
+                far = 4.9 if rcv_i == 0 else -4.9
+                ball = bpx + (far - bpx) * u, ty - 0.08 - 2.2 * u
+            props += [("ball", ball[0] - (0.25 if rcv_i == 0 else -0.25) * k, ball[1] + 0.12 * k, 0.11, (255, 255, 255),
+                       0.35 / k) for k in (1, 2)]
+            swing[rcv_i] = math.sin(math.pi * _seg(q, 0.45, 0.9))  # a swing at nothing
+        elif q < 0.55:
+            u = q / 0.55
+            ball = h0[0] + (bpx - h0[0]) * u, h0[1] + (ty - 0.08 - h0[1]) * u - 0.35 * _arc(u)
+        else:
+            u = (q - 0.55) / 0.45
+            ball = bpx + (r0[0] - bpx) * u, ty - 0.08 + (r0[1] - ty + 0.08) * u - 0.25 * _arc(u)
+        swing[hit_i] = max(swing[hit_i], 1 - _c(q / 0.25))  # the follow-through of the shot just played
+        if not smash:
+            swing[rcv_i] = max(swing[rcv_i], math.sin(math.pi / 2 * _seg(q, 0.7, 1.0)))  # and the next one coming
+        bods[hit_i]["mouth"] = "grin" if smash else "smile"
+        if ball and 0.5 < q < 0.65 and not smash:
+            props.append(("puff", bpx, ty - 0.02, 0.06, 0.6))
+    for i, bd in enumerate(bods):
+        if ball:
+            bd["look"] = (ball[0] - bd["x"], ball[1] - _ctr(bd)[1])
+        bd["sx"] *= 1 + 0.04 * swing[i]
+    angs = (-70 - 45 * swing[0], 70 + 45 * swing[1])
+    props += [("table", x0, x1, ty, gear), ("paddle", a["x"] - 0.6, 0.25 + a["y"], angs[0], 0.7, gear),
+              ("paddle", b["x"] + 0.6, 0.25 + b["y"], angs[1], 0.7, gear)]
+    if ball:
+        props.append(("ball", ball[0], ball[1], 0.11, (255, 255, 255)))
+    return _home(bods, t, D, 0.35), props
+
+
+def mv_hoop(t, D, v):
+    """Basketball: a hoop on the twin's side. They take turns: crouch, jump, shoot. Swish (the net dances) or off the
+    rim; the ball bounces back to whoever's next."""
+    a, b = _duo()
+    bods, col = [a, b], (251, 146, 60)
+    rim, side = (DUO_B - 1.45, -2.35), 1
+    seq = ("swish", "rim", "swish") if v["seq"] == "swish first" else ("rim", "swish", "swish")
+    first = 0 if v["first"] == "a" else 1
+    PER = 2.45
+    gear = min(_seg(t, 0.0, 0.35), 1 - _seg(t, D - 0.4, D))
+    j = min(int(t / PER), v["shots"] - 1)
+    tau = t - j * PER
+    sh = bods[(first + j) % 2]
+    nxt = bods[(first + j + 1) % 2]
+    res = seq[j]
+    props, wob = [], 0.0
+    rel = (sh["x"] - 0.2, -1.55)
+    tgt = (rim[0] + (0.0 if res == "swish" else 0.42), rim[1] - 0.12)
+    if tau < 0.4:  # it scoops the ball up onto its head and crouches
+        c = _eo(tau / 0.4)
+        sh.update(sy=1 - 0.1 * c, sx=1 + 0.06 * c, look=(rim[0] - sh["x"], rim[1]), eyes="open")
+        if j == 0:
+            ball = _top(sh)
+        else:
+            gx, gy = sh["x"] + (0.5 if sh is b else -0.5), GROUND - 0.19
+            ball = gx + (_top(sh)[0] - gx) * c, gy + (_top(sh)[1] - gy) * c
+    elif tau < 0.6:  # up it goes
+        u = (tau - 0.4) / 0.2
+        sh.update(y=-0.55 * math.sin(math.pi / 2 * u), sy=1 + 0.1 * u, look=(rim[0] - sh["x"], rim[1]))
+        ball = _top(sh)
+    elif tau < 1.45:  # the shot
+        q = (tau - 0.6) / 0.85
+        sh.update(y=-0.55 * (1 - _eio(_c(q / 0.4))), sy=1 - 0.08 * _arc(_c((q - 0.35) / 0.3)), mouth="o")
+        ball = _fly(q, rel, tgt, 2.0)
+    elif res == "swish":  # through the net, a bounce, and it rolls to whoever's next
+        u = tau - 1.45
+        wob = math.exp(-u * 3) * math.sin(u * 22)
+        if u < 0.35:
+            ball = rim[0] + 0.1 * u, tgt[1] + (GROUND - 0.19 - tgt[1]) * (u / 0.35) ** 2
+        else:
+            w = u - 0.35
+            gx = nxt["x"] + (0.5 if nxt is b else -0.5)
+            ball = rim[0] + 0.035 + (gx - rim[0] - 0.035) * _eo(w / 0.62), GROUND - 0.19 - _bounce(w, 0.55)
+        props += _spark(rim[0], rim[1] - 0.4, _c(u / 0.55), 6, 0.7, 0.17)
+        _cheer(sh, u, 2, 0.4, 0.9)
+        nxt.update(eyes="happy", mouth="grin")
+    else:  # off the rim: up, out, down, and back along the floor
+        u = tau - 1.45
+        if u < 0.5:
+            ball = _fly(u / 0.5, tgt, (rim[0] + 1.6, GROUND - 0.19), 0.9)
+        else:
+            w = u - 0.5
+            gx = nxt["x"] + (0.5 if nxt is b else -0.5)
+            ball = rim[0] + 1.6 + (gx - rim[0] - 1.6) * _eo(w / 0.45), GROUND - 0.19 - _bounce(w, 0.45)
+        wob = 0.4 * math.exp(-u * 4) * math.sin(u * 30)
+        sh.update(eyes="closed" if u < 0.5 else "open", sy=1 - 0.06 * _arc(_c(u / 0.6)))
+    for bd in bods:
+        if bd["look"] in ((-1, 0), (1, 0)):
+            bd["look"] = (ball[0] - bd["x"], ball[1] - _ctr(bd)[1])
+    props += [("hoop", rim[0], rim[1], side, wob, gear), ("ball", ball[0], ball[1], 0.22, col), _shade(*ball, 0.26)]
+    return _home(bods, t, D, 0.4), props
+
+
+_TUG = {1: (0.62, 1.7, 0.4), 2: (0.8, 1.3, 2.1), 3: (0.55, 2.1, 4.0)}  # each match sways its own way
+_T_PULL = 2.8
+
+
+def mv_tug(t, D, v):
+    """Tug of war: they dig in and heave, the rope swaying one way and the other, and the one who'll win nearly goes
+    over first. Then a last great yank: the other flies off its feet and tumbles head over heels across the floor
+    while the winner falls back in a roll. Or the rope snaps and both go rolling backwards. They sit up dizzy, stars
+    going round their heads, and then laugh about it."""
+    a, b = _duo()
+    bods = [a, b]
+    end = v["end"]
+    f1, f2, ph = _TUG[v["seed"]]
+    d = {"a": 1, "b": -1}.get(end, 0)  # the way it goes: towards the winner (A stands on the right)
+    T1 = _T_PULL
+    gear = min(_seg(t, 0.0, 0.3), 1 - _seg(t, T1 + 1.6, T1 + 2.2))
+    dig = _eo(t / 0.4)
+    tt = min(t, T1)
+    c = (0.24 * math.sin(2 * math.pi * f1 * max(0.0, tt - 0.4) + ph)
+         + 0.07 * math.sin(2 * math.pi * f2 * max(0.0, tt - 0.4))) * _seg(tt, 0.4, 0.9)
+    near = math.sin(math.pi * _seg(tt, 1.55, 2.45)) if d else 0.0  # the winner-to-be nearly goes over...
+    c -= d * 0.42 * near
+    lean = 0.17 * dig + 0.1 * near
+    props = []
+    for bd, k in ((a, 1), (b, -1)):  # dug in, leaning back, straining
+        shake = 0.025 * math.sin(t * 31 + k)
+        bd.update(x=bd["x"] + k * 0.2 * dig + c, sx=1 + 0.08 * dig + shake, sy=1 - 0.06 * dig, spin=k * lean,
+                  eyes="squint", mouth="grin", look=(-k, 0.2))
+    if near > 0.3:  # ...its feet skid (dust), its eyes go wide, and it digs back in
+        sk = bods[0 if d == 1 else 1]
+        sk.update(eyes="wide", mouth="o", spin=sk["spin"] + d * 0.1 * near)
+        props.append(("puff", sk["x"] + d * 0.5, GROUND - 0.06, 0.1 + 0.12 * near, 0.6 * near))
+    rope = ("rope", a["x"] - 0.75, 0.3 + a["y"], b["x"] + 0.75, 0.3 + b["y"], 0.06, gear)
+    if t < T1:
+        return bods, props + [rope]
+    u = t - T1
+    stars = []
+    if d:  # the yank
+        win, lose = (a, b) if d == 1 else (b, a)
+        T_FLY, T_LAND, T_ROLL = 0.22, 0.85, 1.45
+        if u < T_FLY:  # the winner heaves, the other is lifted onto its toes
+            h = _eo(u / T_FLY)
+            win.update(x=win["x"] + d * 0.25 * h, spin=win["spin"] + d * 0.25 * h, eyes="squint")
+            lose.update(x=lose["x"] + d * 0.3 * h, sy=1 + 0.1 * h, sx=1 - 0.06 * h, eyes="wide", mouth="o",
+                        spin=lose["spin"] * (1 - h))
+            rope = rope[:1] + (a["x"] - 0.75, 0.3 + a["y"], b["x"] + 0.75, 0.3 + b["y"], 0.03, gear)
+            return bods, props + [rope]
+        x_l = lose["x"] + d * 0.3
+        if u < T_LAND:  # off its feet: head over heels through the air
+            q = _seg(u, T_FLY, T_LAND)
+            lose.update(x=x_l + d * 1.5 * q, y=-1.05 * _arc(q), spin=d * 2 * math.pi * 1.3 * _eio(q), eyes="closed",
+                        mouth="o", sx=1, sy=1)
+        else:  # and rolling along the floor, slowing, upright at the end
+            q = _seg(u, T_LAND, T_ROLL)
+            lose.update(x=x_l + d * (1.5 + 0.4 * _eo(q)), y=-0.16 * _arc(_c(q * 2)),
+                        spin=d * 2 * math.pi * (1.3 + 0.7 * _eo(q)), eyes="closed", mouth="o",
+                        sy=1 - 0.08 * (1 - _c(q * 4)))
+        w = _seg(u, T_FLY, T_FLY + 0.8)  # the rope gives: the winner sits down hard and rolls over backwards
+        s0 = abs(win["spin"]) + 0.25
+        win.update(x=win["x"] + d * (0.25 + 0.75 * _eo(w)), y=-0.35 * _arc(w), spin=d * (s0 + (2 * math.pi - s0) * _eio(w)),
+                   eyes="wide" if w < 0.5 else "closed", mouth="o")
+        if u < T_ROLL:
+            props += [("puff", lose["x"], GROUND - 0.06, 0.12 + 0.15 * _c(u - T_LAND), 0.5 * (1 - _seg(u, T_LAND, T_ROLL)))] \
+                if u > T_LAND else []
+        r = _seg(u, T_FLY, T_FLY + 0.35)  # the rope drops to the floor
+        rope = ("rope", a["x"] - 0.75 + 0.4 * r * (d < 0), 0.3 + (GROUND - 0.35) * r, b["x"] + 0.75 - 0.4 * r * (d > 0),
+                0.3 + (GROUND - 0.35) * r, 0.06 * (1 - r), gear)
+    else:  # it snaps
+        T_SNAP = 0.4
+        if u < T_SNAP:  # heaving harder, stretched taut, trembling
+            h = _eo(u / T_SNAP)
+            tr = 0.03 * math.sin(t * 55)
+            for bd, k in ((a, 1), (b, -1)):
+                bd.update(x=bd["x"] + k * 0.12 * h, spin=bd["spin"] + k * 0.12 * h, sx=bd["sx"] + 0.04 * h)
+            rope = ("rope", a["x"] - 0.75, 0.3 + tr, b["x"] + 0.75, 0.3 - tr, 0.0, gear)
+            return bods, props + [rope]
+        q = _seg(u, T_SNAP, T_SNAP + 1.05)
+        mid = (DUO_A + DUO_B) / 2
+        props += _spark(mid, 0.25, _seg(u, T_SNAP, T_SNAP + 0.5), 6, 0.6, 0.16)
+        for bd, k in ((a, 1), (b, -1)):  # both fly backwards, rolling over and over
+            x0, s0 = bd["x"] + k * 0.12, abs(bd["spin"]) + 0.12
+            bd.update(x=x0 + k * 0.7 * _eo(q), y=-0.55 * _arc(_c(q / 0.6)) - 0.12 * _arc(_c((q - 0.6) / 0.4)),
+                      spin=k * (s0 + (4 * math.pi - s0) * _eo(q)), eyes="closed" if q > 0.15 else "wide", mouth="o")
+        whip = _eo(_seg(u, T_SNAP, T_SNAP + 0.35))  # the halves whip back and drop
+        fall = _seg(u, T_SNAP + 0.2, T_SNAP + 0.6)
+        rope = ("rope", a["x"] - 0.75, 0.3 + 0.5 * fall, mid + 0.04 + 0.7 * whip, 0.3 + (GROUND - 0.4) * fall,
+                0.1 * whip, gear, False)
+        props.append(("rope", b["x"] + 0.75, 0.3 + 0.5 * fall, mid - 0.04 - 0.7 * whip, 0.3 + (GROUND - 0.4) * fall,
+                      0.1 * whip, gear, False))
+    dz = _seg(u, 1.55, 2.35)  # dizzy: sitting up, swaying, stars round their heads
+    if 0 < dz < 1:
+        for j, bd in enumerate(bods):
+            bd.update(spin=0.12 * math.sin(t * 7 + j) * (1 - dz), sx=1 + 0.05 * math.sin(t * 9 + j),
+                      x=bd["x"] + 0.05 * math.sin(t * 4.5 + j), eyes="squint", mouth="o", look=(math.cos(t * 6), math.sin(t * 6)))
+            hx, hy = _top(bd, 0.0)
+            stars += [("star", hx + 0.42 * math.cos(t * 6 + 2.1 * k), hy - 0.15 + 0.1 * math.sin(t * 6 + 2.1 * k), 0.13,
+                       BUDDY_COL[("gold", "pink", "sky")[k]], math.sin(math.pi * dz)) for k in range(3)]
+    elif dz >= 1:  # and then they laugh about it
+        for bd in bods:
+            _cheer(bd, u - 2.35, 2, 0.3, 0.8)
+    return _home(bods, t, D, 0.5), props + stars + [rope]
+
+
+def mv_highfive(t, D, v):
+    per = D / v["n"]
+    q = (t % per) / per
+    mid = (DUO_A + DUO_B) / 2
+    go = _eio(q / 0.4) if q < 0.4 else 1.0 if q < 0.6 else 1 - _eio((q - 0.6) / 0.4)
+    hop = _arc(_c((q - 0.35) / 0.3))
+    a, b = _duo(a_x=DUO_A + (mid + 0.82 - DUO_A) * go, b_x=DUO_B + (mid - 0.82 - DUO_B) * go, a_y=-0.5 * hop,
+                b_y=-0.5 * hop, a_eyes="happy", b_eyes="happy", a_mouth="grin", b_mouth="grin")
+    props = [("star", mid + 0.8 * hop * math.cos(i * 1.26), -1.1 + 0.8 * hop * math.sin(i * 1.26), 0.2 * hop,
+              BUDDY_COL[_COLS[i % 6]], hop) for i in range(5)] if hop > 0.05 else []
+    return [a, b], props
+
+
+def mv_tag(t, D, v):
+    u = t / D
+    swap = (u > 0.5) ^ (v["first"] == "b")
+    k = math.sin(2 * math.pi * u)
+    a, b = _duo()
+    run, chase = (a, b) if not swap else (b, a)
+    base_r, base_c = run["x"], chase["x"]
+    run.update(x=base_r + 0.35 * abs(k) * (1 if run is a else -1), y=-0.2 * abs(math.sin(t * 12)), eyes="happy", mouth="grin")
+    chase.update(x=base_c + 1.0 * abs(k) * (1 if chase is b else -1), y=-0.2 * abs(math.sin(t * 12 + 1)), eyes="wide",
+                 sx=1.1, sy=0.94, mouth="o")
+    return [a, b], []
+
+
+def mv_seesaw(t, D, v):
+    per = D / (2 * v["n"])
+    i, q = int(t / per), (t % per) / per
+    a, b = _duo()
+    up = a if i % 2 == 0 else b
+    up.update(y=-0.7 * _arc(q), eyes="happy", mouth="grin", sy=1 + 0.08 * _arc(q))
+    (b if up is a else a).update(sy=1 - 0.06 * _arc(q), sx=1 + 0.04 * _arc(q))
+    return [a, b], []
+
+
+def mv_bubblepass(t, D, v):
+    blower, popper = (0, 1) if v["dir"] == "left" else (1, 0)
+    a, b = _duo()
+    bods = [a, b]
+    xs = [DUO_A, DUO_B]
+    if t < 1.2:
+        bods[blower].update(mouth="o")
+        r = 0.35 * _eo(t / 1.2)
+        return bods, [("bubble", xs[blower] + (r + 0.2) * (1 if xs[popper] > xs[blower] else -1), 0.3, r, 0.9)]
+    u = _c((t - 1.2) / 2.0)
+    bx = xs[blower] + (xs[popper] - xs[blower]) * _eio(u)
+    bods[popper].update(look=(bx - xs[popper], -0.5), eyes="wide")
+    if u < 1:
+        return bods, [("bubble", bx, 0.3 - 1.0 * math.sin(math.pi * u), 0.35, 0.9)]
+    w = _c((t - 3.2) / 0.6)
+    bods[popper].update(y=-0.4 * _arc(w), eyes="happy", mouth="grin")
+    return bods, [("star", xs[popper] + 0.6 * w * math.cos(i * 1.26), -0.9 + 0.6 * w * math.sin(i * 1.26), 0.16 * (1 - w),
+                   BUDDY_COL[_COLS[i % 6]], 1 - w) for i in range(5)]
+
+
+def mv_leapfrog(t, D, v):
+    u = _c(t / D)
+    a, b = _duo(b_back=True)  # the one leapt over stays behind
+    if u < 0.5:  # the right one leaps over to the far side
+        q = u / 0.5
+        a.update(x=DUO_A + (DUO_B - 1.2 - DUO_A) * _eio(q), y=-1.3 * _arc(q), eyes="happy", sy=1 + 0.08 * _arc(q))
+        b.update(sy=1 - 0.1 * _arc(q), look=(-1, -1), eyes="wide")
+    else:  # and back
+        q = (u - 0.5) / 0.5
+        a.update(x=DUO_B - 1.2 + (DUO_A - DUO_B + 1.2) * _eio(q), y=-1.3 * _arc(q), eyes="happy", mouth="grin")
+        b.update(sy=1 - 0.1 * _arc(q), look=(1, -1), eyes="happy")
+    return [a, b], []
+
+
+def mv_hide(t, D, v):
+    hider = 1 if v["who"] == "b" else 0
+    a, b = _duo()
+    bods = [a, b]
+    other = bods[1 - hider]
+    u = _c(t / D)
+    go = _eio(u / 0.25) if u < 0.25 else 1.0 if u < 0.75 else 1 - _eio((u - 0.75) / 0.25)
+    hx = other["x"] + (0.35 if hider == 0 else -0.35)
+    h = bods[hider]
+    h.update(x=h["x"] + (hx - h["x"]) * go, k=DUO_K * (1 - 0.35 * go), eyes="happy", back=True)
+    peek = 0.55 < u < 0.7
+    if peek:
+        h.update(y=-0.55 * math.sin(math.pi * (u - 0.55) / 0.15), eyes="wide")
+    other.update(look=(1 if hider == 0 else -1, 0) if u < 0.5 else (0, -1), eyes="wide" if peek else "open")
+    return bods, []
+
+
+# --- at work: while she thinks and works it busies itself, one little story at a time, in turn ---
+_GUM = {"pink": (249, 168, 212), "grape": (196, 181, 253), "peach": (253, 186, 116)}
+_CLAUDE = (217, 119, 87)  # Claude's spark
+
+
+def _mouth_at(b):
+    """Where its mouth is, from where it rests (its face turns a little toward what it looks at)."""
+    x, y = _ctr(b)
+    lk = b["look"] or (0.0, 0.0)
+    return x + (0.07 * lk[0] / (math.hypot(*lk) or 1) - 0.02) * b["k"], y + 0.33 * b["k"]
+
+
+def _gum(t, D):
+    """The bubble at t: (radius, tremble, opacity, gum on its face). It puckers, blows in three slow breaths, each
+    one bigger, holds it a moment as it thins and trembles, and it pops at D - 2."""
+    pop = D - 2.0
+    if t < 1.8:
+        return 0.0, 0.0, 0.9, 0.0
+    if t < 2.2:
+        return 0.09 * _eo((t - 1.8) / 0.4), 0.0, 0.9, 0.0
+    if t < pop - 0.8:
+        k = min(2, int((t - 2.2) / 1.2))
+        r0, r1 = (0.09, 0.22, 0.34, 0.45)[k:k + 2]
+        return r0 + (r1 - r0) * _eio((t - 2.2 - 1.2 * k) / 0.8), 0.0, 0.96 - 0.08 * _c((t - 4.2) / 1.6), 0.0
+    if t < pop:
+        u = (t - (pop - 0.8)) / 0.8
+        return 0.45 + 0.04 * _eo(u), 0.03 * math.sin(t * 40) * _c(u / 0.4), 0.88 - 0.08 * u, 0.0
+    u = t - pop
+    return 0.0, 0.0, 0.9, 1.0 if u < 0.9 else 1 - _eio((u - 0.9) / 0.5)
+
+
+def mv_gum(t, D, v):
+    """Bubble gum while she thinks: it chews, looking about; puckers; blows a bubble slowly, breath by breath, its
+    eyes on it as it grows; holds it, thin and trembling... pop, all over its face. A deadpan look at you, then it
+    sucks the gum back in and chews on, pleased with itself. Cut short (she's done), it slurps the bubble back in."""
+    col, cut, pop = _GUM[v["col"]], v.get("cut"), D - 2.0
+    r, wob, al, splat = _gum(t, D)
+    chew = 0.5 + 0.5 * math.sin(t * 6.5)
+    b = _B(mouth="chew", talk=chew, sy=1 + 0.012 * chew, sx=1 + 0.008 * chew)
+    props = []
+    if cut is not None and t > cut:  # it slurps it all back in, quick, and turns to you
+        r, wob, al, splat = _gum(cut, D)
+        u = _eo((t - cut) / 0.35)
+        r, splat = r * (1 - u), splat * (1 - u)
+        b.update(mouth="o", look=(0.0, 0.0), sy=1.0, sx=1.0)
+    elif t < 1.8:
+        b.update(x=0.04 * math.sin(t * 1.3), look=(math.sin(t * 0.9), -0.5))
+    elif t < pop:
+        q = (t - 2.2) % 1.2 if 2.2 <= t < pop - 0.8 else 9.0
+        puff = math.sin(math.pi * q / 0.8) if q < 0.8 else 0.0  # cheeks full as it blows, then a breath in
+        inhale = math.sin(math.pi * (q - 0.8) / 0.4) if 0.8 <= q < 1.2 else 0.0
+        b.update(mouth="closed", look=(0.0, 1.0), eyes="wide" if t > 4.6 else "open",
+                 sx=1 + 0.03 * puff, sy=1 - 0.012 * puff + 0.02 * inhale)
+    else:
+        u = t - pop
+        rec = math.exp(-u * 7) * math.cos(u * 24)  # the jolt of the pop, dying away
+        b.update(sy=1 - 0.06 * rec, sx=1 + 0.05 * rec, fluff=0.7 * _c(1 - u / 0.6), look=(0.0, 0.0),
+                 eyes="closed" if u < 0.35 else "happy" if u > 1.4 else "open",
+                 mouth="o" if 0.9 <= u < 1.4 else "chew" if u >= 1.4 else "closed")
+        if u < 0.5:  # a pink mist, and shreds flung off
+            mx, my = _mouth_at(b)
+            props.append(("puff", mx, my + 0.2, 0.3 + 0.5 * _eo(u / 0.4), 0.8 * (1 - u / 0.5),
+                          tuple(c + (255 - c) * 0.5 for c in col)))
+            for i in range(7):
+                an, d = i * 0.9 + 0.4, 0.5 + 0.6 * _eo(u / 0.45)
+                props.append(("ball", mx + 1.1 * d * math.cos(an), my + 0.25 + 0.8 * d * math.sin(an) + 0.6 * u * u,
+                              0.05, col, _c(1 - u / 0.45)))
+    mx, my = _mouth_at(b)
+    if r > 0.005 or splat > 0.005:
+        props.insert(0, ("gum", mx, my, r, wob, al, splat, col))
+    return [b], props
+
+
+_LAP = (("think", 4.0), ("stream", 4.0), ("think", 4.0), ("bug", 3.2), ("stream", 4.0))  # its stories (lines each)
+_LAP_C, _LAP_IN = 7.5, 1.45  # each story's length; the laptop out and open
+
+
+def _lap_at(t, d):
+    """Its laptop t after it starts pulling it out of itself: x, y, scale, alpha, lid. It pops out of its middle,
+    small, and flies out to its side in an arc, growing, lands with a little bounce, and the lid comes up."""
+    u = _eio((t - 0.3) / 0.55)
+    y = 0.72 + (GROUND - 0.72) * u - 0.2 * math.sin(math.pi * u)  # out of its belly, a low hop clear of its face
+    if 0.85 <= t < 1.1:
+        y -= 0.07 * math.sin(math.pi * (t - 0.85) / 0.25)
+    return d * 1.45 * u, y, 0.22 + 0.78 * _eo((t - 0.3) / 0.5), _c((t - 0.22) / 0.1), _eio((t - 0.95) / 0.5)
+
+
+def mv_laptop(t, D, v):
+    """While she thinks it works at its laptop, as Claude does. It pulls the laptop out of itself (a crouch, a pop, an
+    o), tosses it out to its side and flips the lid up, then works, one story after another for as long as she thinks:
+    it types, stops to think (eyes up, the screen's light gone warm as it waits), gets it (an o) and the rest streams
+    in, its eyes running down the lines; or it sends a prompt, leans back and watches the answer stream in, and adds a
+    line of its own; or it runs it and the light flashes red: it jolts back, leans in and squints, types the fix. Each
+    ends in green light and a proud look at you. The laptop sits side on, its lid turned to it: you never see the
+    screen, only its light on its face. Called away (she's done, or off to act on the screen) the lid
+    snaps shut and the laptop flies back into it, in under half a second, with a gulp."""
+    d, cut = (1 if v["dir"] == "right" else -1), v.get("cut")
+    cut = D - 0.5 if cut is None else min(cut, D - 0.5)
+    tc = min(t, cut)
+    lx, ly, sc, al, op = _lap_at(tc, d)
+    w = max(0.0, tc - _LAP_IN)
+    k, u = int(w // _LAP_C), w % _LAP_C
+    story = _LAP[k % len(_LAP)][0]
+    prog = (k // len(_LAP)) * sum(n for _, n in _LAP) + sum(n for _, n in _LAP[:k % len(_LAP)])
+    b = _B(x=d * 0.08 * _eio((tc - 0.9) / 0.5), look=(d, 0.3), mouth="closed")
+    ok = bad = spin = 0.0
+    typing, enter, go = (), (), 9.0
+    if tc < _LAP_IN:  # it pulls it out of itself
+        if tc < 0.22:  # a crouch, eyes on its middle
+            kk = math.sin(math.pi / 2 * tc / 0.22)
+            b.update(sy=1 - 0.09 * kk, sx=1 + 0.06 * kk, look=(0.0, 0.8))
+        elif tc < 0.5:  # pop! a stretch and an o, as out it comes
+            kk = math.sin(math.pi * (tc - 0.22) / 0.28)
+            b.update(sy=1 + 0.1 * kk, sx=1 - 0.06 * kk, mouth="o", eyes="wide", look=(d * 0.6, -0.3))
+        else:  # its eyes follow it out and down
+            b.update(look=(d, 0.3 * _c((tc - 0.5) / 0.4)), mouth="smile")
+    elif story == "think":
+        prog += 1.6 * _c(u / 2.2) + 2.4 * _c((u - 3.8) / 1.8)
+        typing, enter, go = ((0.0, 2.2),), (5.6,), 6.0
+        spin = _eo((u - 2.2) / 0.2) * (1 - _c((u - 5.6) / 0.2))
+        if 2.2 <= u < 3.8:  # stuck: eyes up, thinking... then it has it
+            b.update(look=(d * 0.4, -1.0), mouth="o" if u > 3.3 else "closed", eyes="wide" if u > 3.3 else "open")
+        elif 3.8 <= u < 5.6:  # the rest streams in: its eyes run down the lines, a little nod
+            b.update(look=(d, 0.05 + 0.35 * (prog % 1)), sy=1 + 0.015 * math.sin(u * 8))
+    elif story == "stream":
+        prog += 3.0 * _c((u - 1.0) / 3.3) + 1.0 * _c((u - 4.7) / 1.2)
+        typing, enter, go = ((4.7, 5.9),), (0.0, 5.9), 6.3
+        spin = _eo((u - 0.4) / 0.2) * (1 - _c((u - 4.3) / 0.2))
+        if 0.4 <= u < 4.7:  # it leans back and watches the answer come, eyes running down the lines
+            lean = _eio((u - 0.4) / 0.5) * (1 - _eio((u - 4.2) / 0.5))
+            b.update(x=d * (0.08 - 0.07 * lean), look=(d, 0.05 + 0.35 * (prog % 1)), sy=1 + 0.012 * lean,
+                     mouth="smile" if u > 3.0 else "closed")
+    else:  # a bug
+        prog += 1.6 * _c(u / 2.3) + 1.6 * _c((u - 4.0) / 1.8)
+        typing, enter, go = ((0.0, 2.3), (4.0, 5.8)), (2.3, 5.8), 6.2
+        bad = _eo((u - 2.6) / 0.15) * (1 - _c((u - 3.75) / 0.2))
+        if 2.7 <= u < 4.0:  # red: it jolts back, eyes wide... then leans in close and squints at it
+            kk = math.exp(-(u - 2.7) * 9) * math.cos((u - 2.7) * 30)
+            near = _eio((u - 3.3) / 0.4)
+            b.update(x=d * (0.08 * near + 0.1 * near), sy=1 - 0.05 * kk, sx=1 + 0.04 * kk, look=(d, 0.3),
+                     eyes="wide" if u < 3.3 else "squint", mouth="o" if u < 3.3 else "closed")
+    tap = abs(math.sin(t * 15)) ** 6 if any(a <= u < b_ for a, b_ in typing) and tc >= _LAP_IN else 0.0
+    hit = next((e for e in enter if e <= u < e + 0.4), None) if tc >= _LAP_IN else None
+    if hit is not None:  # enter!
+        kk = math.sin(math.pi * (u - hit) / 0.4)
+        b.update(sy=1 - 0.05 * kk, sx=1 + 0.04 * kk, eyes="closed" if u < hit + 0.15 else "open")
+    if tc >= _LAP_IN and go <= u < 7.1:  # it works: a green tick, a proud look at you (after a bug, a sigh first)
+        ok = _eo((u - go) / 0.25) * (1 - _c((u - 6.8) / 0.3))
+        kk = math.sin(math.pi * _c((u - go) / 0.6))
+        b.update(look=(0.0, 0.0), eyes="happy", mouth="grin", sy=1 + 0.04 * kk, sx=1 - 0.025 * kk)
+    if t > cut:  # the lid snaps shut and back into it the laptop goes, with a gulp
+        e = t - cut
+        f = _eio((e - 0.1) / 0.3)
+        op, ok, bad, spin, tap = op * (1 - _eo(e / 0.14)), ok * (1 - _c(e / 0.1)), 0.0, 0.0, 0.0
+        lx, ly, sc = lx * (1 - f), ly + (0.72 - ly) * f, sc + (0.2 - sc) * f
+        al *= 1 - _c((e - 0.34) / 0.08)
+        kk = math.sin(math.pi * _c((e - 0.3) / 0.15))
+        b = _B(x=d * 0.08 * (1 - f), look=(d * (1 - f), 0.3 + 0.4 * f), sy=1 - 0.06 * kk, sx=1 + 0.05 * kk,
+               mouth="closed", eyes="happy" if kk > 0.3 else "open")
+    return [b], ([("laptop", lx, ly, op, al, prog, ok, d, tap, bad, sc, spin)] if al > 0.01 else [])
+
+
+def mv_notes(t, D, v):
+    """Working down a checklist: a clipboard stands up beside it, side on and turned to it (you see its back, never
+    what it writes). A pencil writes the first line, its eyes on it, and flicks a tick (a little green tick pops up
+    over the board); it stops to think, the pencil tapping the board's top, eyes up, then an o: it has it; two more
+    lines, quicker, each ticked; a proud look at you; the board fades away. Cut short, it fades straight away."""
+    d, cut = (1 if v["dir"] == "right" else -1), v.get("cut")
+    tc = t if cut is None else min(t, cut)
+    al = _eo(tc / 0.5) * (1 - _c((tc - (D - 0.8)) / 0.6))
+    rows = ((0.6, 2.0), (3.7, 5.1), (5.5, 6.9))  # when each line is written
+    pop = max(math.sin(math.pi * _c((tc - b_) / 0.7)) for _, b_ in rows)
+    row_h = lambda j: 0.82 - 0.24 * j  # how high up the board each line is
+    b = _B(x=d * 0.06, look=(d, 0.2), mouth="closed")
+    w = next((j for j, (a, b_) in enumerate(rows) if a <= tc < b_), None)
+    f = next((j for j, (_, b_) in enumerate(rows) if b_ <= tc < b_ + 0.3), None)
+    if w is not None:  # writing: the pencil scribbles down the line, its eyes on it
+        u = (tc - rows[w][0]) / (rows[w][1] - rows[w][0])
+        pen_ = (row_h(w) - 0.1 * u + 0.02 * math.sin(t * 40), 0.0)
+        b.update(look=(d, 0.15 + 0.15 * w), sy=1 + 0.01 * math.sin(t * 9))
+    elif f is not None:  # a tick: the pencil flicks up
+        pen_ = (row_h(f) - 0.1 + 0.12 * math.sin(math.pi * (tc - rows[f][1]) / 0.3), 0.05)
+        b.update(look=(d, 0.1), mouth="smile")
+    elif 2.3 <= tc < 3.7:  # thinking: the pencil taps the board's top, eyes up... then it has it
+        pen_ = (0.98 + 0.07 * abs(math.sin((tc - 2.3) * 9)), 0.02)
+        b.update(look=(d * 0.35, -1.0), mouth="o" if tc > 3.35 else "closed", eyes="wide" if tc > 3.35 else "open")
+    elif tc < 0.6:  # the pencil comes to the board
+        e = _eo(tc / 0.6)
+        pen_ = (0.6 + 0.22 * e, 0.35 * (1 - e))
+    elif tc < 7.2:  # on to the next line
+        pen_ = (row_h(next((j for j, (a, _) in enumerate(rows) if a > tc), 2)), 0.05)
+    else:  # done: the pencil rests, a proud look at you
+        pen_ = (0.5, 0.3 * _eo((tc - 7.2) / 0.4))
+        if tc < D - 0.8:
+            k = math.sin(math.pi * _c((tc - 7.2) / 0.6))
+            b.update(look=(0.0, 0.0), eyes="happy", mouth="grin", sy=1 + 0.04 * k, sx=1 - 0.025 * k)
+    if cut is not None and t > cut:
+        al *= 1 - _eo((t - cut) / 0.4)
+        b = _B(look=(0.0, 0.0))
+    return [b], ([("notes", d * 1.42, GROUND, al, pop, pen_, d)] if al > 0.01 else [])
+
+
+def mv_plant(t, D, v):
+    """A seedling while she works on something big: a little clay pot by it; a shoot pokes up and grows, leaf by leaf,
+    its eyes on the tip; a bud swells (it holds its breath) and opens into a flower, sparkling; it leans in to smell
+    it, eyes shut, and sighs happily. Then the pot fades away. Cut short, it fades straight away."""
+    d, col, cut = (1 if v["dir"] == "right" else -1), BUDDY_COL[v["col"]], v.get("cut")
+    tc = t if cut is None else min(t, cut)
+    al = _eo(tc / 0.5) * (1 - _c((tc - (D - 0.9)) / 0.7))
+    grow = 0.12 * _eo((tc - 0.6) / 1.0) + 0.88 * _eio((tc - 1.6) / 4.6)
+    bloom = 0.4 * _eio((tc - 6.2) / 0.8) + 0.6 * _eo((tc - 7.0) / 0.8)
+    sway = 0.08 * math.sin(t * 1.6)
+    px, tip_y = d * 1.3, GROUND - 0.4 - 1.15 * grow
+    tip_x = px + sway * grow
+    lean = d * (0.06 * _eo((tc - 0.6) / 1.0) + 0.2 * _eio((tc - 7.8) / 0.4) - 0.26 * _eio((tc - 8.7) / 0.5))
+    b = _B(x=lean, look=(tip_x - lean, tip_y - 0.04), mouth="o" if 0.6 < tc < 1.6 else "smile",
+           eyes="wide" if 0.6 < tc < 1.6 else "open")
+    props = []
+    if 6.2 <= tc < 7.0:  # the bud: it holds its breath
+        b.update(sy=1 + 0.02 * _eo((tc - 6.2) / 0.4), eyes="wide", mouth="closed")
+    elif 7.0 <= tc < 7.8:  # it opens: delight
+        k = math.sin(math.pi * (tc - 7.0) / 0.8)
+        b.update(eyes="happy", mouth="grin", sy=1 + 0.04 * k, sx=1 - 0.03 * k)
+        u = (tc - 7.0) / 0.8
+        props += [("star", tip_x + 0.32 * math.cos(i * 2.1 - 1.2), tip_y + 0.32 * math.sin(i * 2.1 - 1.2) - 0.15 * u,
+                   0.14 * (1 - u), BUDDY_COL["gold"], 1 - u) for i in range(3)]
+    elif 7.8 <= tc < 8.9:  # a long sniff, eyes shut, and a happy sigh
+        u = (tc - 7.8) / 1.1
+        b.update(eyes="closed", mouth="o" if u < 0.6 else "smile", sy=1 + 0.03 * math.sin(math.pi * min(1.0, u / 0.6)))
+        props += [("ball", tip_x + 0.12 * math.sin(i * 2.3 + tc * 2), tip_y - 0.1 - 0.7 * ((u + i * 0.25) % 1), 0.035,
+                   BUDDY_COL["gold"], math.sin(math.pi * ((u + i * 0.25) % 1))) for i in range(4)]
+    elif tc >= 8.9:
+        b.update(eyes="happy" if tc < 9.4 else "open", look=(0.0, 0.0))
+    if cut is not None and t > cut:
+        u = _eo((t - cut) / 0.4)
+        al, b, props = al * (1 - u), _B(look=(0.0, 0.0)), []
+    return [b], ([("plant", px, GROUND, grow, bloom, al, col, sway)] if al > 0.01 else []) + props
+
+
+def buddy_catalog():
+    """Every act the buddy knows, with all its variations: [(name, kind, seconds, fn, variant)]. 200+ in all."""
+    import itertools
+    cat = []
+
+    def add(name, kind, dur, fn, **opts):
+        keys = list(opts)
+        for combo in itertools.product(*(opts[k] for k in keys)) if keys else [()]:
+            v = dict(zip(keys, combo))
+            cat.append((name, kind, dur(v) if callable(dur) else dur, fn, v))
+    lr, cols = ("left", "right"), _COLS
+    add("look around", "solo", 3.2, mv_look, dir=lr, speed=(1, 2))
+    add("hops", "solo", lambda v: 0.3 + 0.55 * v["n"], mv_hops, n=(1, 2, 3), h=(0.5, 0.9))
+    add("yawn", "solo", 3.0, mv_yawn, speed=(1, 2))
+    add("dance", "solo", 4.0, mv_dance, tempo=(1.0, 1.5, 2.0), col=cols)
+    add("juggle", "solo", 4.0, mv_juggle, n=(1, 2, 3), col=cols)
+    add("head ball", "solo", lambda v: 0.9 * v["n"], mv_headball, n=(3, 4), col=cols)
+    add("bubble", "solo", 4.0, mv_bubble, dir=lr, size=(0.3, 0.45))
+    add("sing", "solo", 4.0, mv_sing, col=cols, tempo=(1.5, 2.5))
+    add("gum", "work", 8.6, mv_gum, col=tuple(_GUM))  # while she thinks and works
+    add("laptop", "work", 600.0, mv_laptop, dir=lr)  # as long as she thinks (ten minutes on, it starts afresh)
+    add("notes", "work", 9.0, mv_notes, dir=lr)
+    add("plant", "work", 10.0, mv_plant, dir=lr, col=("pink", "gold", "violet", "coral"))
+    add("star catch", "solo", 3.0, mv_starcatch, dir=lr, col=("gold", "sky", "mint"))
+    add("sneeze", "solo", 2.6, mv_sneeze, dir=lr)
+    add("fluff shake", "solo", 1.8, mv_fluff)
+    add("firefly", "solo", 5.0, mv_firefly, col=cols)
+    add("balloon", "solo", 5.0, mv_balloon, col=cols, dir=lr)
+    add("peek", "solo", 2.4, mv_peek, dir=lr)
+    add("read", "solo", lambda v: 1.2 + 2.6 * v["pages"], mv_read, col=cols, pages=(2, 3), laugh=(True, False))
+    add("paint", "solo", lambda v: _paint_t(v["n"]) + 3.2, mv_paint, dir=lr, n=(4, 6))
+    add("count stars", "solo", lambda v: 1.4 + 0.4 * v["n"], mv_stars, n=(3, 4, 5))
+    add("turn around", "solo", lambda v: 1.4 * v["n"], mv_turn, n=(1, 2))
+    add("big jump", "solo", 1.6, mv_bigjump, h=(1.2, 1.6))
+    add("nap", "solo", 5.0, mv_nap)
+    add("kick", "solo", 2.4, mv_kick, dir=lr, col=("gold", "pink", "mint"))
+    add("jelly", "solo", 1.5, mv_jelly)
+    add("slide", "solo", 3.0, mv_slide, dir=lr, col=("mint", "violet", "gold"))
+    add("split", "split", 1.3, mv_split, style=("ease", "spring", "pop"))
+    add("merge", "merge", 1.1, mv_merge, style=("rush", "hop", "glide"))
+    add("catch", "duo", _catch_d, mv_catch, style=tuple(_PLAN), n=(3, 4, 5), col=cols)
+    add("cricket", "duo", 4.8, mv_cricket, end=("six", "four", "bowled", "caught"), col=("coral", "gold"))
+    add("balloon pop", "duo", lambda v: 1.7 + 1.15 * v["hits"] + 1.1 + 1.9, mv_balloonpop, col=cols, hits=(3, 4))
+    add("keepy-uppy", "duo", lambda v: 0.4 + 0.78 * v["n"] + 1.5, mv_keepy, n=(4, 6), end=("miss", "catch"),
+        col=("gold", "mint", "sky"))
+    add("ping-pong", "duo", lambda v: 0.35 + sum(max(0.3, 0.5 - 0.035 * j) for j in range(v["n"])) + 0.42 + 1.4,
+        mv_pingpong, n=(5, 7), win=("a", "b"))
+    add("basketball", "duo", lambda v: 2.45 * v["shots"] + 0.4, mv_hoop, shots=(2, 3), first=("a", "b"),
+        seq=("swish first", "rim first"))
+    add("tug of war", "duo", _T_PULL + 3.6, mv_tug, end=("a", "b", "snap"), seed=(1, 2, 3))
+    add("reading together", "duo", 7.0, mv_readtogether, who=("a", "b"), col=("violet", "coral", "gold"))
+    add("high five", "duo", lambda v: 2.4 * v["n"], mv_highfive, n=(1, 2))
+    add("tag", "duo", 4.0, mv_tag, first=("a", "b"))
+    add("seesaw", "duo", lambda v: 0.8 * v["n"], mv_seesaw, n=(3, 4))
+    add("bubble pass", "duo", 4.0, mv_bubblepass, dir=lr)
+    add("leapfrog", "duo", 3.2, mv_leapfrog)
+    add("hide and seek", "duo", 4.0, mv_hide, who=("a", "b"))
+    return cat
+
+
+BUDDY_MOVES = buddy_catalog()
+
+
+def system_idle_s():
+    """Seconds since the last keyboard or mouse input on this PC (0 when it can't tell)."""
+    if sys.platform != "win32":
+        return 0.0
+
+    class _LII(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+    li = _LII(ctypes.sizeof(_LII), 0)
+    if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(li)):
+        return 0.0
+    return ((ctypes.windll.kernel32.GetTickCount() - li.dwTime) & 0xFFFFFFFF) / 1000.0
+
+
+_FLIP_X = {"balloon": (1, 5), "table": (1, 2), "rope": (1, 3)}  # which numbers of a toy are x (the rest: 1 only)
+_FLIP_A = {"bat": 3, "paddle": 3, "disc": 3, "hoop": 3, "brush": 3}  # and which is an angle or a facing
+
+
+def _flip(bodies, props):
+    """The same act, mirrored: the twin plays on the right (the buddy rests near the screen's left edge)."""
+    bodies = [dict(b, x=-b["x"], mirror=not b["mirror"], look=None if b["look"] is None else (-b["look"][0], b["look"][1]),
+                   spin=-b.get("spin", 0.0), **({"spots": [(-sp[0],) + tuple(sp[1:]) for sp in b["spots"]]} if "spots" in b else {}))
+              for b in bodies]
+    out = []
+    for q in props:
+        q = list(q)
+        for i in _FLIP_X.get(q[0], (1,)):
+            q[i] = None if q[i] is None else -q[i]
+        if q[0] in _FLIP_A:
+            q[_FLIP_A[q[0]]] = -q[_FLIP_A[q[0]]]
+        if q[0] == "drops":
+            q[3] = [(-dr[0], dr[1], -dr[2]) + tuple(dr[3:]) for dr in q[3]]
+        out.append(tuple(q))
+    return bodies, out
+
+
+def desktop_locked():
+    """The PC is locked, its screen saver is up, or another user has it: nobody can see the buddy."""
+    if sys.platform != "win32":
+        return False
+    st = ctypes.c_int(0)
+    try:
+        return ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(st)) == 0 and st.value == 1
+    except (OSError, AttributeError):
+        return False
+
+
+def screen_free():
+    """Is the desktop simply there: nothing full screen (a film, a game, a slideshow), the PC not locked?"""
+    if sys.platform != "win32":
+        return True
+    st = ctypes.c_int(0)
+    try:
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(st)) != 0:
+            return True
+    except (OSError, AttributeError):
+        return True
+    return st.value in (5, 6)  # QUNS_ACCEPTS_NOTIFICATIONS, QUNS_QUIET_TIME
+
+
+class BuddyArt:
+    """ZEHEN's mascot, painted each frame with numpy and cv2 in a few milliseconds: the cyan drop with its point, soft
+    and furry (a fringe of fine strands that sway as it breathes and trail behind when it moves, a furry texture, a
+    soft sheen), white eyes that follow you, pink cheeks, a real soft shadow. It can be two (its twin, mirrored), it
+    has toys and signs (balls, notes, hearts, bubbles, balloons, speech bubbles), and a mouth that shapes every sound
+    of her voice. Every pose blends with easing (never a snap), hops have a crouch before and a wobble after, and only
+    the pixels a layer covers are painted, so it stays light on the PC."""
+    DARK, MID, LIGHT_C, TIP = (np.array(c, np.float32) for c in ((7, 104, 134), (23, 188, 214), (120, 236, 252),
+                                                                  (190, 250, 255)))
+    B_DARK, B_MID, B_LIGHT, B_TIP = (np.array(c, np.float32) for c in ((18, 48, 140), (56, 118, 236), (148, 192, 255),
+                                                                       (206, 226, 255)))  # the twin's coat: a boy, in blue
+    INK = np.array((6, 34, 43), np.float32)
+    MOUTH, TONGUE = np.array((62, 16, 40), np.float32), np.array((244, 114, 152), np.float32)
+    LIGHT = np.array((-0.45, -0.55, 0.70), np.float32)
+
+    def __init__(self, s, R=None):
+        self.s = s
+        R = R or 15 * s
+        self.N = N = int(round(160 * s))
+        self.cx, self.cy = N / 2, N * 0.6  # where it rests: room all round for its point, its twin and its hops
+        self.B = B = int(R * 4.4) | 1  # one body's own box, painted locally
+        self.sm, self.t_last = {}, None
+        ly, lx = np.mgrid[0:B, 0:B].astype(np.float32)
+        self.lx, self.ly = lx, ly
+        rng = np.random.default_rng(7)  # the same fur every run
+        k = 150
+        self.f_ang = np.sort(rng.uniform(0, 2 * np.pi, k)).astype(np.float32)
+        self.f_len = rng.uniform(0.1, 0.24, k).astype(np.float32)
+        self.f_curl = rng.uniform(-0.45, 0.45, k).astype(np.float32)
+        self.f_ph = rng.uniform(0, 6.3, k).astype(np.float32)
+        self.f_wide = rng.random(k) < 0.45
+        tex = np.zeros((B, B), np.float32)  # fur inside: short strands flowing out from the middle
+        c = B / 2
+        for _ in range(int(B * B / 9)):
+            px_, py_ = rng.uniform(0, B, 2)
+            ang = math.atan2(py_ - c, px_ - c) + rng.uniform(-0.5, 0.5)
+            ln = rng.uniform(1.5, 3.5) * s
+            cv2.line(tex, (int(px_ * 16), int(py_ * 16)), (int((px_ + ln * math.cos(ang)) * 16),
+                     int((py_ + ln * math.sin(ang)) * 16)), float(rng.uniform(0.4, 1.0)), 1, cv2.LINE_AA, 4)
+        tex = cv2.GaussianBlur(tex, (0, 0), 0.45)
+        self.tex = (tex - tex.mean()) / (tex.std() + 1e-6)
+        t = np.linspace(0, 2 * np.pi, 40, endpoint=False)  # a heart of radius about 1
+        self._heart = np.stack([16 * np.sin(t) ** 3, -(13 * np.cos(t) - 5 * np.cos(2 * t) - 2 * np.cos(3 * t)
+                                                       - np.cos(4 * t))], 1) / 17
+
+    def _ease(self, key, target, rate):
+        v = self.sm.get(key, target)
+        v += (target - v) * rate
+        self.sm[key] = v
+        return v
+
+    @staticmethod
+    def _p(x, y):  # sub-pixel point for cv2 (shift=4)
+        return int(round(x * 16)), int(round(y * 16))
+
+    _LABELS = {}
+
+    @classmethod
+    def _label(cls, txt, hpx):
+        """Tiny text as an alpha mask: drawn four times bigger and scaled down, so it stays crisp. Cached."""
+        key = (txt, round(hpx * 4) / 4)
+        m = cls._LABELS.get(key)
+        if m is None:
+            f = cv2.FONT_HERSHEY_DUPLEX
+            sc = key[1] * 4 / cv2.getTextSize(txt, f, 1.0, 1)[0][1]
+            th = max(2, int(round(sc * 4)))
+            (tw, th_), base = cv2.getTextSize(txt, f, sc, th)
+            big = np.zeros((th_ + base + 8, tw + 8), np.uint8)
+            cv2.putText(big, txt, (4, th_ + 4), f, sc, 255, th, cv2.LINE_AA)
+            m = cls._LABELS[key] = cv2.resize(big, (max(1, (tw + 8) // 4), max(1, (th_ + base + 8) // 4)),
+                                              interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+        return m
+
+    def _local(self, draw):
+        m = np.zeros((self.B, self.B), np.uint8)
+        draw(m)
+        return m
+
+    def frame(self, now, a, R):
+        """a: bodies (see _B), props, kind, t, ball, mode, level, voice, tip, calm, home -> BGRA, premultiplied."""
+        N = self.N
+        dt = 1 / 60 if self.t_last is None else max(1 / 240, min(0.1, now - self.t_last))
+        self.t_last = now
+        bodies = a["bodies"]
+        for k in [k for k in self.sm if int(k.split(":")[0]) >= len(bodies)]:
+            del self.sm[k]  # a twin that merged back: it starts fresh next time
+        out_rgb = np.zeros((N, N, 3), np.float32)
+        out_a = np.zeros((N, N), np.float32)
+
+        def over(rgb, alpha, k=1.0, at=(0, 0)):
+            """Paint a layer over what's there, only where it covers. alpha: uint8 0..255 or float 0..1."""
+            if alpha.dtype == np.uint8:
+                x, y, w, h = cv2.boundingRect(alpha)
+                if not w:
+                    return
+                al = alpha[y:y + h, x:x + w].astype(np.float32) * (k / 255)
+            else:
+                x, y, w, h = cv2.boundingRect((alpha > 0.004).astype(np.uint8))
+                if not w:
+                    return
+                al = alpha[y:y + h, x:x + w] * k
+            if isinstance(rgb, np.ndarray) and rgb.ndim == 3:
+                rgb = rgb[y:y + h, x:x + w]
+            X, Y = at[0] + x, at[1] + y
+            o, oa = out_rgb[Y:Y + h, X:X + w], out_a[Y:Y + h, X:X + w]
+            o *= (1 - al)[..., None]
+            o += rgb * al[..., None]
+            oa *= 1 - al
+            oa += al
+        where = {i: self._body(i, bodies[i], a, R, now, dt, over)  # the ones behind first
+                 for i in sorted(range(len(bodies)), key=lambda i: (not bodies[i]["back"], i))}
+        self._props(a, over, *where[0], now)
+        self._things(a["props"], over, R, now)
+        bgra = np.empty((N, N, 4), np.uint8)
+        bgra[..., :3] = np.clip(out_rgb[..., ::-1], 0, 255)  # already premultiplied, as UpdateLayeredWindow wants
+        bgra[..., 3] = np.clip(out_a * 255, 0, 255)
+        return bgra
+
+    def _body(self, i, b, a, R, now, dt, over):
+        """One of it: shadow, glow, the furry drop, its coat and its face. Returns its centre and radius."""
+        N, B, s, K, local = self.N, self.B, self.s, f"{i}:", self._local
+        mode, calm, main = a["mode"], a["calm"], i == 0
+        boy = 0.0 if main else self.sm.get(K + "boy", 0.0)  # the twin turns blue as it splits off: a boy
+        if not main:
+            self.sm[K + "boy"] = boy = boy + (1 - boy) * 0.07
+        DARK, MID, LIGHT_C, TIP = (c0 + (c1 - c0) * boy for c0, c1 in (
+            (self.DARK, self.B_DARK), (self.MID, self.B_MID), (self.LIGHT_C, self.B_LIGHT), (self.TIP, self.B_TIP)))
+        k = self._ease(K + "k", b["k"], 0.3)
+        Rk = R * k
+        x, y = self._ease(K + "x", b["x"] * R, 0.45), self._ease(K + "y", b["y"] * R, 0.45)
+        sx, sy = self._ease(K + "sx", b["sx"], 0.5), self._ease(K + "sy", b["sy"], 0.5)
+        lvl = self._ease(K + "lvl", a["level"] if main else 0.0, 0.3)
+        fl = self._ease(K + "fl", b["fluff"], 0.2)
+        grow = 1 + 0.05 * lvl  # it listens with its whole body; speaking, only the mouth moves
+        Rx, Ry = Rk * sx * grow, Rk * sy * grow
+        bx, by = self.cx + x, self.cy + R - Ry + y  # squash and stretch about its feet
+        vx = self._ease(K + "vx", (bx - self.sm.get(K + "_bx", bx)) / dt, 0.25)  # its speed: the fur trails behind
+        vy = self._ease(K + "vy", (by - self.sm.get(K + "_by", by)) / dt, 0.25)
+        self.sm[K + "_bx"], self.sm[K + "_by"] = bx, by
+        kick = abs(b["sy"] - self.sm.get(K + "_sy", b["sy"])) * 6  # follow-through: landings set the body wobbling
+        self.sm[K + "_sy"] = b["sy"]
+        wob, wv = self.sm.get(K + "wob", 0.0), self.sm.get(K + "wv", 0.0)
+        wv += (-wob * 140 - wv * 9) * dt + kick
+        wob += wv * dt
+        self.sm[K + "wob"], self.sm[K + "wv"] = wob, wv
+        wob = (0.0 if calm else max(-0.06, min(0.06, wob))) + 0.04 * lvl
+        ox = min(max(0, int(bx) - B // 2), N - B)
+        oy = min(max(0, int(by) - B // 2), N - B)
+        cx, cy = bx - ox, by - oy  # the body's centre in its box
+        side0, lk = (1.0 if b["mirror"] and not main else -1.0), b["look"]  # its point stays on its own side
+        if len(a["bodies"]) == 1 and lk and b.get("turn"):  # (only when it turns right about, now and then, its
+            if abs(lk[0]) > 0.5:  # whole body turns the way it looks: its point swings round behind it)
+                self.sm[K + "aim"] = -1.0 if lk[0] > 0 else 1.0
+            side0 = self.sm.get(K + "aim", side0)
+        else:
+            self.sm.pop(K + "aim", None)
+        side = self._ease(K + "tsx", side0, 0.14)  # its point, a flowing tail, swings over when it turns
+        swish = self._ease(K + "swish", (side - self.sm.get(K + "_side", side)) / dt, 0.3)  # and its fur swishes
+        self.sm[K + "_side"] = side  # after it, the way its point went
+        tx, ty = a["tip"] if main and a["tip"] is not None else (1.25 * Rk * side, -1.25 * Rk - 0.35 * Rk * (1 - abs(side)))
+        tx, ty = tx * sx, ty * sy
+        spin = b.get("spin", 0.0)  # turned (clockwise, radians): tumbling, rolling, leaning back
+        if spin:
+            cs_, sn_ = math.cos(spin), math.sin(spin)
+            tx, ty = tx * cs_ - ty * sn_, tx * sn_ + ty * cs_
+        # the silhouette: the drop (a round body, its point where it acts), with a fringe of fur round the round part
+        dist = math.hypot(tx, ty)
+        theta, span = math.atan2(ty, tx), math.acos(min(0.97, Rk / max(dist, 1e-3)))
+        th = np.linspace(theta + span, theta + 2 * np.pi - span, 48, dtype=np.float32)
+        r = 1 + wob * (0.6 * np.sin(3 * th + now * 2.3 + i) + 0.4 * np.sin(5 * th - now * 3.1))
+        drop = np.concatenate([[[cx + tx, cy + ty]], np.stack([cx + Rx * 0.97 * r * np.cos(th),
+                                                               cy + Ry * 0.97 * r * np.sin(th)], 1)])
+        ang = self.f_ang
+        gap = np.abs((ang - theta + np.pi) % (2 * np.pi) - np.pi)
+        keep = gap > span + 0.12  # no fur on the point: it stays crisp
+        sway = (0.0 if calm else 0.18 + 0.3 * fl) * np.sin(now * (1.8 + 6 * fl) + self.f_ph + i) + self.f_curl
+        drag = np.clip(np.array([-vx * 0.012 + swish * 0.03, -vy * 0.012], np.float32), -0.35, 0.35)  # trailing behind
+        a2 = ang + sway
+        ln = self.f_len * Rk * (1 + 0.15 * lvl + 0.6 * fl)
+        bx0, by0 = cx + Rx * 0.86 * np.cos(ang), cy + Ry * 0.86 * np.sin(ang)
+        ex = bx0 + ln * np.cos(a2) + drag[0] * Rk
+        ey = by0 + ln * np.sin(a2) + drag[1] * Rk
+        mx, my = (bx0 + ex) / 2 + (ey - by0) * 0.18, (by0 + ey) / 2 - (ex - bx0) * 0.18  # each strand curves a little
+        strands = np.round(np.stack([np.stack([bx0, by0], 1), np.stack([mx, my], 1), np.stack([ex, ey], 1)], 1)
+                           * 16).astype(np.int32)[keep]
+        wide = self.f_wide[keep]
+        # the point's two edges get short tufts too, shorter toward the tip, so the point stays sharp where it acts
+        T = np.array([cx + tx, cy + ty], np.float32)
+        tuft = []
+        for e in (drop[1], drop[-1]):
+            d = T - e
+            n = np.array([d[1], -d[0]], np.float32) / (np.hypot(*d) or 1)
+            if n @ (e - (cx, cy)) < 0:
+                n = -n  # outward
+            for j in range(1, 8):
+                u = j / 8
+                q0 = e + d * u
+                ln = Rk * 0.16 * (1 - u) + 0.6 * s
+                sw_ = (0.0 if calm else 0.15) * math.sin(now * 1.8 + j)
+                dirv = n * math.cos(0.55 + sw_) + d / (np.hypot(*d) or 1) * math.sin(0.55 + sw_)
+                q2 = q0 + dirv * ln + drag * Rk * (1 - u)
+                tuft.append(np.round(np.array([q0, (q0 + q2) / 2 + n * 0.3 * s, q2]) * 16).astype(np.int32))
+        tip_tri = np.round(np.array([T, drop[1], drop[-1]]) * 16).astype(np.int32)
+
+        def silhouette(m):
+            cv2.fillPoly(m, [np.round(drop * 16).astype(np.int32)], 255, cv2.LINE_AA, 4)
+            cv2.polylines(m, list(strands[wide]), False, 255, max(2, int(round(1.6 * s * k))), cv2.LINE_AA, 4)
+            cv2.polylines(m, list(strands[~wide]), False, 255, 1, cv2.LINE_AA, 4)
+            cv2.polylines(m, tuft, False, 255, 1, cv2.LINE_AA, 4)
+        body = local(silhouette)
+        tipm = cv2.GaussianBlur(local(lambda m: cv2.fillPoly(m, [tip_tri], 255, cv2.LINE_AA, 4)).astype(np.float32),
+                                (0, 0), 0.8 * s) * (1 / 255)
+        # shadows: on the ground at home (smaller as it hops), a soft drop shadow while it flies about
+        if not a.get("shadow", True):  # a picture of it for a page or a film: the page brings its own
+            pass
+        elif a["home"]:
+            gw = Rk * 0.85 * (1 - min(0.5, -y / (R * 1.6)))
+            sh = np.zeros((N, N), np.float32)
+            cv2.ellipse(sh, self._p(bx, self.cy + R + 2.5 * s), self._p(gw, 2.6 * s * k), 0, 0, 360, 1.0, -1,
+                        cv2.LINE_AA, 4)
+            over(0.0, cv2.GaussianBlur(sh, (0, 0), 1.8 * s), 0.3)
+        else:
+            sh = cv2.GaussianBlur(body.astype(np.float32) * (1 / 255), (0, 0), 2.2 * s)
+            over(0.0, sh, 0.35, (ox + int(3 * s), oy + int(3 * s)))
+        q = max(4, B // 4)  # a faint glow of its own colour
+        g = cv2.resize(cv2.GaussianBlur(cv2.resize(body, (q, q), interpolation=cv2.INTER_AREA).astype(np.float32)
+                                        * (1 / 255), (0, 0), 1.6), (B, B), interpolation=cv2.INTER_LINEAR)
+        over(MID, g, 0.22 + 0.35 * lvl + (0.1 if main and mode == "working" else 0), (ox, oy))
+        # its coat: lit from the top left, furry inside, the strand tips catching the light (worked out only where
+        # the body is, not over its whole box)
+        X0, Y0, BW, BH = cv2.boundingRect(body)
+        cut_ = (slice(Y0, Y0 + BH), slice(X0, X0 + BW))
+        tipm_ = tipm[cut_]
+        nx, ny = (self.lx[cut_] - cx) / Rx, (self.ly[cut_] - cy) / Ry
+        d2 = nx * nx + ny * ny
+        nz = np.sqrt(np.clip(1 - d2, 0, 1))
+        L = self.LIGHT
+        lam = np.clip(L[0] * nx + L[1] * ny + L[2] * nz + 0.15, 0, 1)
+        lam = np.clip(lam + 0.09 * self.tex[cut_], 0, 1)  # the fur's own texture
+        col = DARK + (MID - DARK) * np.clip(lam * 1.6, 0, 1)[..., None] \
+            + (LIGHT_C - MID) * np.clip(lam * 1.6 - 0.6, 0, 1)[..., None]
+        tips = np.clip((d2 - 0.78) / 0.5, 0, 1) * (0.35 + 0.65 * lam) * (1 - tipm_)  # fluffy, lit edge
+        col += (TIP - col) * (tips * 0.7)[..., None]
+        tipc = DARK + (MID - DARK) * np.clip(0.55 + 0.45 * lam, 0, 1)[..., None]  # the point: same coat
+        col += (tipc - col) * (tipm_ * 0.85)[..., None]
+        sheen = np.exp(-((nx + 0.35) ** 2 + 1.5 * (ny + 0.42) ** 2) / 0.07) * 0.38  # fur shines softly, not glossy
+        col += (255 - col) * sheen[..., None]
+        if main and mode == "paused":  # resting: its colour settles
+            col = col * 0.75 + col.mean(2, keepdims=True) * 0.25
+        over(col, body[cut_], 1.0, (ox + X0, oy + Y0))
+        p = self._p
+        for sdx, sdy, sr, rgb, sal in b.get("spots", ()):  # paint on its fur: a blob and two flecks, never past its edge
+            if sal > 0.01 and sr > 0.01:
+                ox_, oy_ = sdx * Rx, sdy * Ry
+                if spin:
+                    ox_, oy_ = ox_ * cs_ - oy_ * sn_, ox_ * sn_ + oy_ * cs_
+                sp = local(lambda m: [cv2.circle(m, p(cx + ox_ + fx * sr * Rk, cy + oy_ + fy * sr * Rk),
+                                                 int(sr * Rk * f * 16), 255, -1, cv2.LINE_AA, 4)
+                                      for fx, fy, f in ((0, 0, 1), (1.0, -0.55, 0.42), (-0.75, 0.85, 0.32))])
+                over(np.array(rgb, np.float32), np.minimum(sp, body), sal, (ox, oy))
+        if spin:  # the face turns with it
+            M = cv2.getRotationMatrix2D((cx, cy), -math.degrees(spin), 1.0)
+            over0 = over
+
+            def over(rgb, alpha, k=1.0, at=(0, 0)):
+                over0(rgb, cv2.warpAffine(alpha, M, (alpha.shape[1], alpha.shape[0]), flags=cv2.INTER_LINEAR), k, at)
+        self._face(i, b, a, over, ox, oy, cx, cy, Rx, Ry, Rk, now)
+        return bx, by, Rk
+
+    def _face(self, i, b, a, over, ox, oy, cx, cy, Rx, Ry, R, now):
+        """White eyes with dark pupils that follow what it looks at (wide when listening or surprised, ^ ^ when
+        happy, half shut when it squints, closed when paused), a blink every few seconds, pink cheeks, and the
+        mouth. The whole face turns a little toward what it looks at."""
+        p, at, local, K = self._p, (ox, oy), self._local, f"{i}:"
+        mode = a["mode"] if i == 0 else "idle"
+        look = b["look"] or (0.0, 0.0)
+        lx, ly = self._ease(K + "lx", look[0], 0.25), self._ease(K + "ly", look[1], 0.25)
+        turn = lx * 0.07 * R
+        bl, bl2 = (now + 1.7 * i) % 4.3, (now * 1.13 + 0.6 + 2.3 * i) % 6.7  # two rhythms: blinks come irregularly,
+        blink = max(math.sin(math.pi * bl / 0.15) if bl < 0.15 else 0.0,  # now and then a double; the twin on its own
+                    math.sin(math.pi * bl2 / 0.15) if bl2 < 0.15 else 0.0)
+        eyes = "closed" if mode == "paused" else b["eyes"]
+        open_ = self._ease(K + "open", {"closed": 0.0, "squint": 0.45}.get(eyes, 1.0) * (1 - blink), 0.6)
+        happy = self._ease(K + "happy", 1.0 if eyes == "happy" else 0.0, 0.3)
+        wide = self._ease(K + "wide", 1.18 if eyes == "wide" or mode == "listening" else 1.0, 0.3)
+        th_ = max(2, int(round(0.11 * R)))
+        boy = self.sm.get(K + "boy", 0.0) if i else 0.0
+        for side in ((-0.30, 0.34) if b["mirror"] else (-0.34, 0.30)):
+            ex, ey = cx + side * Rx + turn, cy + 0.04 * Ry
+            if happy > 0.5:  # ^ ^
+                pts = np.array([[ex - 0.17 * R, ey + 0.07 * R], [ex, ey - 0.1 * R], [ex + 0.17 * R, ey + 0.07 * R]])
+                over(self.INK, local(lambda m: cv2.polylines(m, [np.round(pts * 16).astype(np.int32)], False, 255, th_,
+                                                             cv2.LINE_AA, 4)), 1.0, at)
+            elif open_ < 0.2:  # closed
+                over(self.INK, local(lambda m: cv2.ellipse(m, p(ex, ey - 0.03 * R), p(0.15 * R, 0.07 * R), 0, 20, 160,
+                                                           255, th_, cv2.LINE_AA, 4)), 1.0, at)
+            else:
+                ew, eh = 0.17 * R * wide, 0.23 * R * wide * open_
+                over(255.0, local(lambda m: cv2.ellipse(m, p(ex, ey), p(ew, eh), 0, 0, 360, 255, -1, cv2.LINE_AA, 4)),
+                     1.0, at)
+                px_, py_ = ex + lx * 0.11 * R, ey + ly * 0.11 * R * open_
+                pr = 0.1 * R
+                over(self.INK, local(lambda m: cv2.ellipse(m, p(px_, py_), p(pr, pr * min(1.0, open_ * 1.3)), 0, 0, 360,
+                                                           255, -1, cv2.LINE_AA, 4)), 1.0, at)
+                if open_ > 0.6:  # a catch-light: the eyes come alive
+                    over(255.0, local(lambda m: cv2.circle(m, p(px_ - 0.035 * R, py_ - 0.04 * R), int(0.035 * R * 16), 255,
+                                                           -1, cv2.LINE_AA, 4)), 0.9, at)
+            ck = local(lambda m: cv2.ellipse(m, p(ex - 0.02 * R, ey + 0.35 * R), p(0.11 * R, 0.06 * R), 0, 0, 360, 255, -1,
+                                             cv2.LINE_AA, 4))
+            over(np.array((255, 158, 192), np.float32), cv2.GaussianBlur(ck.astype(np.float32) * (1 / 255), (0, 0),
+                                                                         0.6 * self.s), 0.9 * (1 - 0.55 * boy), at)
+            if boy > 0.05:  # his brows: a little bolder, lifted when he's happy or surprised
+                lift = (0.05 if happy > 0.5 else 0.0) + 0.08 * (wide - 1) / 0.18
+                o_ = -1 if side < 0 else 1  # toward the outside of the face
+                yb = ey - (0.43 + lift) * R
+                br = np.array([[ex + o_ * 0.16 * R, yb + 0.05 * R], [ex, yb - 0.03 * R], [ex - o_ * 0.14 * R, yb + 0.02 * R]])
+                over(self.INK, local(lambda m: cv2.polylines(m, [np.round(br * 16).astype(np.int32)], False, 255,
+                                                             max(1, int(round(0.075 * R))), cv2.LINE_AA, 4)), boy, at)
+        self._mouth(i, b, a, over, at, cx + turn - 0.02 * R, cy + 0.33 * R, R, now)
+        if boy > 0.05:  # and his bow tie
+            tx_, ty_ = cx + turn * 0.6, cy + 0.68 * Ry
+            bow = [np.array([[tx_, ty_], [tx_ + d * 0.24 * R, ty_ - 0.13 * R], [tx_ + d * 0.24 * R, ty_ + 0.13 * R]])
+                   for d in (-1, 1)]
+            over(np.array((244, 63, 94), np.float32), local(lambda m: cv2.fillPoly(
+                m, [np.round(q * 16).astype(np.int32) for q in bow], 255, cv2.LINE_AA, 4)), boy, at)
+            over(np.array((176, 28, 64), np.float32), local(lambda m: cv2.circle(
+                m, p(tx_, ty_), int(0.065 * R * 16), 255, -1, cv2.LINE_AA, 4)), boy, at)
+
+    def _mouth(self, i, b, a, over, at, mx, my, R, now):
+        """One mouth shape that opens, rounds, widens and shows teeth and tongue, so each sound blends into the next.
+        Her own voice drives it while she speaks (loud opens it, a dark sound rounds it into an o, a bright one
+        widens it into an e, a hiss shows the teeth, a pause closes the lips); its own chatter and songs drive it
+        too. Nothing else moves while she speaks."""
+        K, m, talk = f"{i}:", b["mouth"], b["talk"]
+        voice = a.get("voice") if i == 0 else None
+        op, rnd, wd, teeth, smile = 0.0, 0.3, 1.0, 0.0, 0.0
+        if voice is not None:
+            loud, bright, hiss = voice
+            op = _c((loud - 0.22) / 0.6)
+            rnd, wide = _c((1300 - bright) / 700), _c((bright - 1500) / 1200)
+            sib = _c((hiss - 0.18) / 0.2) * (1 - 0.6 * op)
+            op = max(op, 0.22 * sib)
+            teeth, wd, smile = max(sib, 0.6 * wide * op), 1 + 0.35 * wide - 0.3 * rnd, 0.3
+        elif m == "smile":
+            smile = 1.0
+        elif m == "closed":
+            smile = 0.25
+        elif m == "grin":
+            op, rnd, wd, teeth, smile = 0.5, 0.0, 1.3, 0.5, 1.0
+        elif m == "o":
+            op, rnd, wd = 0.42, 1.0, 0.8
+        elif m == "yawn":
+            op, rnd = 0.25 + 0.75 * talk, 0.85
+        elif m == "chew":  # its jaw working: open a little, shut, open...
+            op, rnd, wd, smile = 0.03 + 0.13 * talk, 0.5, 0.9, 0.15
+        elif m in ("sing", "talk"):
+            syl = abs(math.sin(now * 9.0 + 2.1 * i)) * (0.65 + 0.35 * math.sin(now * 3.7 + i))
+            op = talk * (0.3 + 0.7 * syl) if m == "talk" else 0.2 + 0.6 * talk
+            rnd, smile = 0.5 + 0.5 * math.sin(now * 5.3 + i), 0.2
+        rate = 0.6 if voice is not None else 0.35
+        op, rnd, wd, teeth, smile = (self._ease(K + n, v, rate) for n, v in (("op", op), ("rnd", rnd), ("wd", wd),
+                                                                              ("teeth", teeth), ("smile", smile)))
+        p = self._p
+        if op < 0.07:  # lips together: a smile, or a soft line
+            hh = R * (0.025 + 0.055 * smile)
+            over(self.INK, self._local(lambda mm: cv2.ellipse(mm, p(mx, my - 0.03 * R), p(R * (0.09 + 0.04 * smile), hh),
+                                                              0, 15, 165, 255, max(1, int(round(0.055 * R))),
+                                                              cv2.LINE_AA, 4)), 1.0, at)
+            return
+        w, h = R * 0.12 * wd * (1 - 0.3 * rnd), R * 0.28 * op
+        ht, hb = h * (0.2 + 0.45 * rnd) * (1 - 0.5 * smile), h * (0.8 + 0.1 * rnd)
+        th = np.linspace(0, 2 * np.pi, 32, endpoint=False)
+        sn, cs = np.sin(th), np.cos(th)
+        poly = np.round(np.stack([mx + w * cs, my + np.where(sn > 0, hb, ht) * sn - R * 0.04 * smile * cs * cs], 1)
+                        * 16).astype(np.int32)
+        mouth = self._local(lambda mm: cv2.fillPoly(mm, [poly], 255, cv2.LINE_AA, 4))
+        over(self.MOUTH, mouth, 1.0, at)
+        tg = _c((op - 0.22) / 0.2) * (1 - 0.45 * rnd)
+        if tg > 0:  # the tongue, low in the mouth once it's open enough to see
+            over(self.TONGUE, np.minimum(mouth, self._local(lambda mm: cv2.ellipse(
+                mm, p(mx, my + hb * 0.88), p(w * 0.6, hb * 0.42), 0, 0, 360, 255, -1, cv2.LINE_AA, 4))), tg, at)
+        if teeth > 0.05:  # the top teeth: a bright e, an s
+            over(255.0, np.minimum(mouth, self._local(lambda mm: cv2.rectangle(
+                mm, p(mx - w, my - ht - R), p(mx + w, my - ht + max(h * 0.25, 0.05 * R)), 255, -1, cv2.LINE_AA, 4))),
+                0.95 * teeth, at)
+
+    def _things(self, props, over, R, now):
+        """Its toys and signs, placed in units of its size from where it rests: balls (and their shadows), notes,
+        stars, bubbles, puffs, fireflies, balloons, z's, and the games' gear: bat and stumps, paddles and table, hoop,
+        rope, frisbee, and a balloon's burst."""
+        if not props:
+            return
+        N, p = self.N, self._p
+
+        def full(draw):
+            m = np.zeros((N, N), np.uint8)
+            draw(m)
+            return m
+        lw = max(1, int(round(0.09 * R)))
+
+        def label(txt, cxp, cyp, hpx, rgb, al_):  # tiny text, centred on (cxp, cyp)
+            m = self._label(txt, hpx)
+            hh, ww = m.shape
+            x0_, y0_ = int(round(cxp - ww / 2)), int(round(cyp - hh / 2))
+            if hpx >= 1.2 and 0 <= x0_ and 0 <= y0_ and x0_ + ww <= N and y0_ + hh <= N:
+                big = np.zeros((N, N), np.float32)
+                big[y0_:y0_ + hh, x0_:x0_ + ww] = m
+                over(np.array(rgb, np.float32), big, al_)
+        for q in props:
+            kind, x, y = q[0], self.cx + q[1] * R, self.cy + q[2] * R
+            if kind == "ball":
+                r, col, al = q[3] * R, np.array(q[4], np.float32), q[5] if len(q) > 5 else 1.0
+                if al <= 0.01:
+                    continue
+                over(col, full(lambda m: cv2.circle(m, p(x, y), int(r * 16), 255, -1, cv2.LINE_AA, 4)), al)
+                over(255.0, full(lambda m: cv2.circle(m, p(x - 0.33 * r, y - 0.33 * r), int(0.33 * r * 16), 255, -1,
+                                                      cv2.LINE_AA, 4)), 0.8 * al)
+            elif kind == "shadow":  # on the floor under something in the air
+                w, al = q[3] * R, q[4]
+                over(np.array((8, 12, 24), np.float32), full(lambda m: cv2.ellipse(
+                    m, p(x, y), p(w, max(1.0, w * 0.3)), 0, 0, 360, 255, -1, cv2.LINE_AA, 4)), 0.3 * al)
+            elif kind == "book":  # held up in front of it, its covers to you; a page turning rises over the top
+                op, flip, col, al = q[3], q[4], np.array(q[5], np.float32), q[6]
+                z = (q[7] if len(q) > 7 else 1.0) * R
+                if al <= 0.01:
+                    continue
+                W, h = 0.52 * z * (0.3 + 0.7 * op), 0.55 * z
+                top = y - h
+
+                def poly(pts, rgb, a_=1.0, closed=None):
+                    pts = np.round(np.array(pts) * 16).astype(np.int32)
+                    over(np.array(rgb, np.float32), full(lambda m: cv2.fillPoly(m, [pts], 255, cv2.LINE_AA, 4) if closed is None
+                                                         else cv2.polylines(m, [pts], closed, 255, 1, cv2.LINE_AA, 4)), a_ * al)
+                if 0 < flip < 1:  # the page turning, behind the covers: only its top shows, rising and sweeping over
+                    ex_ = x - W * 0.92 * math.cos(math.pi * flip)
+                    lift = 0.85 * h * math.sin(math.pi * flip)
+                    page = [[x, top + 0.05 * h], [x, y - 0.1 * h], [ex_, y - 0.1 * h - lift], [ex_, top - lift]]
+                    poly(page, (250, 246, 234))
+                    poly(page, (190, 180, 160), 0.6, True)
+                for dd in (-1, 1):  # the page block's top edge, then the covers, a little smaller toward their far edges
+                    poly([[x, top - 0.07 * h], [x + dd * W * 0.95, top - 0.02 * h], [x + dd * W * 0.95, top + 0.1 * h],
+                          [x, top + 0.06 * h]], (246, 240, 226))
+                    poly([[x, top], [x + dd * W, top + 0.05 * h], [x + dd * W, y - 0.03 * h], [x, y]],
+                         (34, 40, 64) if dd > 0 else (28, 33, 54))
+                poly([[x - 0.025 * z, top], [x + 0.025 * z, top], [x + 0.025 * z, y], [x - 0.025 * z, y]], (18, 21, 36))
+                if op > 0.5:  # the front (your right): ZEHEN and WORKFLOWS over a band of colour
+                    k_ = _c((op - 0.5) / 0.4)
+                    poly([[x + 0.1 * W, y - 0.3 * h], [x + 0.9 * W, y - 0.28 * h], [x + 0.9 * W, y - 0.2 * h],
+                          [x + 0.1 * W, y - 0.22 * h]], q[5], k_)
+                    label("ZEHEN", x + 0.5 * W, top + 0.36 * h, min(0.2 * h, 0.8 * W / 4.4), (94, 234, 212), k_ * al)
+                    label("WORKFLOWS", x + 0.5 * W, top + 0.58 * h, min(0.1 * h, 0.8 * W / 7.6), (226, 232, 240), 0.9 * k_ * al)
+                    for f_ in (0.28, 0.4, 0.52):  # the back (your left): a blurb and a barcode
+                        poly([[x - 0.85 * W, top + f_ * h], [x - 0.18 * W, top + f_ * h]], (226, 232, 240), 0.35 * k_, False)
+                    bx0, bx1, by0, by1 = x - 0.72 * W, x - 0.36 * W, y - 0.34 * h, y - 0.12 * h
+                    poly([[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]], (240, 244, 250), k_)
+                    for f_ in (0.15, 0.32, 0.45, 0.62, 0.8):
+                        xb = bx0 + (bx1 - bx0) * f_
+                        poly([[xb, by0 + 0.15 * (by1 - by0)], [xb, by1 - 0.12 * (by1 - by0)]], (20, 24, 36), 0.9 * k_, False)
+            elif kind == "easel":  # a little easel; the picture comes stroke by stroke: a sky, the sun, a hill, a rainbow
+                prog, al = q[2], q[3]
+                x = self.cx + q[1] * R
+                if al <= 0.01:
+                    continue
+                gy, top, bot = self.cy + GROUND * R, self.cy - 0.95 * R, self.cy + 0.15 * R
+                xl, xr = x - 0.55 * R, x + 0.55 * R
+                wood = np.array((150, 108, 76), np.float32)
+                over(wood, full(lambda m: [cv2.line(m, p(x + dx * R, bot - 0.2 * R), p(x + ex2 * R, gy), 255,
+                                                    max(1, int(0.07 * R)), cv2.LINE_AA, 4)
+                                           for dx, ex2 in ((-0.3, -0.5), (0.3, 0.5), (0.0, 0.05))]), al)
+                over(wood, full(lambda m: cv2.rectangle(m, p(xl - 0.05 * R, top - 0.05 * R), p(xr + 0.05 * R, bot + 0.05 * R),
+                                                        255, -1, cv2.LINE_AA, 4)), al)
+                clip = full(lambda m: cv2.rectangle(m, p(xl, top), p(xr, bot), 255, -1, cv2.LINE_AA, 4))
+                over(np.array((250, 248, 242), np.float32), clip, al)
+
+                def paint(rgb, draw, a_=1.0):
+                    over(np.array(rgb, np.float32), np.minimum(clip, full(draw)), a_ * al)
+                k = _c(prog / 0.18)  # the sky, washed in from the top
+                if k > 0:
+                    paint(_SKY, lambda m: cv2.rectangle(m, p(xl, top), p(xr, top + (bot - top) * k), 255, -1, cv2.LINE_AA, 4), 0.42)
+                k = _c((prog - 0.18) / 0.14)  # the sun, glowing
+                if k > 0:
+                    sx_, sy_ = xr - 0.2 * R, top + 0.22 * R
+                    paint((254, 240, 138), lambda m: cv2.circle(m, p(sx_, sy_), int(0.2 * R * k * 16), 255, -1, cv2.LINE_AA, 4), 0.55)
+                    paint(_SUN, lambda m: cv2.circle(m, p(sx_, sy_), int(0.13 * R * k * 16), 255, -1, cv2.LINE_AA, 4))
+                for j_, rgb in enumerate(_RAINBOW):  # the rainbow, band by band (its feet behind the hill)
+                    k = _c((prog - 0.46 - 0.09 * j_) / 0.09)
+                    if k > 0:
+                        rr = (0.47 - 0.055 * j_) * R
+                        paint(rgb, lambda m: cv2.ellipse(m, p(x - 0.08 * R, bot - 0.02 * R), p(rr, rr), 0, 180, 180 + 180 * k, 255,
+                                                         max(1, int(round(0.065 * R))), cv2.LINE_AA, 4))
+                k = _c((prog - 0.32) / 0.14)  # the hill
+                if k > 0:
+                    paint(_HILL, lambda m: cv2.ellipse(m, p(x - 0.1 * R, bot + 0.08 * R), p(0.62 * R, 0.3 * R), 0, 180,
+                                                       180 + 180 * k, 255, -1, cv2.LINE_AA, 4))
+            elif kind == "drops":  # paint: streaks stretched along their way, and splats on the floor; one layer a colour
+                layers = {}
+                for dx_, dy_, vx_, vy_, r_, rgb, a_, flat in q[3]:
+                    m = layers.get(rgb)
+                    if m is None:
+                        m = layers[rgb] = np.zeros((N, N), np.uint8)
+                    X, Y, rr = self.cx + dx_ * R, self.cy + dy_ * R, max(0.7, r_ * R)
+                    if flat:
+                        cv2.ellipse(m, p(X, Y), p(rr * 1.5, rr * 0.5), 0, 0, 360, int(255 * a_), -1, cv2.LINE_AA, 4)
+                    else:
+                        cv2.ellipse(m, p(X, Y), p(rr * (1 + 0.16 * math.hypot(vx_, vy_)), rr),
+                                    math.degrees(math.atan2(vy_, vx_)), 0, 360, int(255 * a_), -1, cv2.LINE_AA, 4)
+                for rgb, m in layers.items():
+                    over(np.array(rgb, np.float32), m, q[4])
+            elif kind in ("bat", "paddle", "brush"):  # at (x, y), turned q[3] degrees from hanging straight down toward +x
+                an, ln, al = math.radians(q[3]), q[4] * R, q[5] if len(q) > 5 else 1.0
+                if al <= 0.01:
+                    continue
+                dx, dy = math.sin(an), math.cos(an)
+
+                def bar(u0, u1, w0, w1):
+                    return np.round(np.array([[x + dx * ln * u0 + dy * w0, y + dy * ln * u0 - dx * w0],
+                                              [x + dx * ln * u1 + dy * w1, y + dy * ln * u1 - dx * w1],
+                                              [x + dx * ln * u1 - dy * w1, y + dy * ln * u1 + dx * w1],
+                                              [x + dx * ln * u0 - dy * w0, y + dy * ln * u0 + dx * w0]]) * 16).astype(np.int32)
+                if kind == "brush":  # a thin handle, a ferrule, a tip loaded with paint
+                    over(np.array((120, 84, 60), np.float32),
+                         full(lambda m: cv2.fillPoly(m, [bar(0.0, 0.62, 0.04 * R, 0.035 * R)], 255, cv2.LINE_AA, 4)), al)
+                    over(np.array((200, 205, 215), np.float32),
+                         full(lambda m: cv2.fillPoly(m, [bar(0.6, 0.72, 0.045 * R, 0.045 * R)], 255, cv2.LINE_AA, 4)), al)
+                    over(np.array(q[6], np.float32),
+                         full(lambda m: cv2.fillPoly(m, [bar(0.7, 1.0, 0.05 * R, 0.01 * R)], 255, cv2.LINE_AA, 4)), al)
+                elif kind == "bat":
+                    over(np.array((120, 84, 60), np.float32),
+                         full(lambda m: cv2.fillPoly(m, [bar(0.0, 0.38, 0.05 * R, 0.05 * R)], 255, cv2.LINE_AA, 4)), al)
+                    over(np.array((242, 208, 152), np.float32),
+                         full(lambda m: cv2.fillPoly(m, [bar(0.34, 1.0, 0.1 * R, 0.12 * R)], 255, cv2.LINE_AA, 4)), al)
+                else:
+                    over(np.array((120, 84, 60), np.float32),
+                         full(lambda m: cv2.fillPoly(m, [bar(0.0, 0.5, 0.05 * R, 0.05 * R)], 255, cv2.LINE_AA, 4)), al)
+                    over(np.array((248, 92, 112), np.float32), full(lambda m: cv2.circle(
+                        m, p(x + dx * ln * 0.74, y + dy * ln * 0.74), int(ln * 0.3 * 16), 255, -1, cv2.LINE_AA, 4)), al)
+            elif kind == "stumps":  # three stumps and two bails; fall 0..1 sends the bails flying, the stumps back
+                fall, al = q[2], q[3]
+                if al <= 0.01:
+                    continue
+                gy, h, w = self.cy + GROUND * R, 0.95 * R, max(1, int(round(0.075 * R)))
+                x = self.cx + q[1] * R
+                for i, dx0 in enumerate((-0.17, 0.0, 0.17)):
+                    tilt = math.radians(-(18 + 14 * i) * fall)
+                    bx0 = x + dx0 * R
+                    over(np.array((245, 228, 196), np.float32), full(lambda m: cv2.line(
+                        m, p(bx0, gy), p(bx0 + h * math.sin(tilt), gy - h * math.cos(tilt)), 255, w, cv2.LINE_AA, 4)), al)
+                for i, (u0, u1) in enumerate(((-0.2, -0.01), (0.01, 0.2))):
+                    fx, fy = -(0.9 + 0.5 * i) * fall * R, -1.1 * R * _arc(min(1.0, fall * 1.4))
+                    over(np.array((245, 228, 196), np.float32), full(lambda m: cv2.line(
+                        m, p(x + u0 * R + fx, gy - h - 0.06 * R + fy), p(x + u1 * R + fx, gy - h - 0.06 * R + fy - fall * 4),
+                        255, w, cv2.LINE_AA, 4)), al)
+            elif kind == "table":  # a little ping-pong table, its net in the middle
+                xa, xb = sorted((self.cx + q[1] * R, self.cx + q[2] * R))
+                ty, al = self.cy + q[3] * R, q[4]
+                if al <= 0.01:
+                    continue
+                gy = self.cy + GROUND * R
+                over(np.array((70, 76, 140), np.float32), full(lambda m: (
+                    cv2.line(m, p(xa + 0.15 * (xb - xa), ty), p(xa + 0.15 * (xb - xa), gy), 255, max(1, int(0.07 * R)), cv2.LINE_AA, 4),
+                    cv2.line(m, p(xb - 0.15 * (xb - xa), ty), p(xb - 0.15 * (xb - xa), gy), 255, max(1, int(0.07 * R)), cv2.LINE_AA, 4))), al)
+                over(np.array((88, 98, 210), np.float32), full(lambda m: cv2.rectangle(
+                    m, p(xa, ty), p(xb, ty + 0.12 * R), 255, -1, cv2.LINE_AA, 4)), al)
+                over(255.0, full(lambda m: (cv2.line(m, p(xa, ty), p(xb, ty), 255, 1, cv2.LINE_AA, 4),
+                                            cv2.line(m, p((xa + xb) / 2, ty), p((xa + xb) / 2, ty - 0.22 * R), 255,
+                                                     max(1, int(0.06 * R)), cv2.LINE_AA, 4))), 0.9 * al)
+            elif kind == "hoop":  # a backboard on its pole, an orange rim, and a net that dances after a swish
+                side, wob, al = q[3], q[4], q[5]
+                if al <= 0.01:
+                    continue
+                gy, bx_ = self.cy + GROUND * R, x - side * 0.5 * R
+                over(np.array((150, 160, 185), np.float32), full(lambda m: cv2.line(
+                    m, p(bx_ - side * 0.1 * R, y - 0.2 * R), p(bx_ - side * 0.1 * R, gy), 255, max(1, int(0.08 * R)),
+                    cv2.LINE_AA, 4)), al)
+                over(np.array((240, 244, 252), np.float32), full(lambda m: cv2.rectangle(
+                    m, p(bx_ - 0.06 * R, y - 0.95 * R), p(bx_ + 0.06 * R, y + 0.25 * R), 255, -1, cv2.LINE_AA, 4)), al)
+                net = [(x + (i - 2) * 0.17 * R, y + 0.05 * R, x + (i - 2) * 0.09 * R + wob * 0.12 * R * (1 - abs(i - 2) / 3),
+                        y + 0.55 * R) for i in range(5)]
+                over(np.array((235, 240, 250), np.float32), full(lambda m: [cv2.line(
+                    m, p(x0_, y0_), p(x1_, y1_), 255, 1, cv2.LINE_AA, 4) for x0_, y0_, x1_, y1_ in net]), 0.8 * al)
+                over(np.array((251, 120, 48), np.float32), full(lambda m: cv2.ellipse(
+                    m, p(x, y), p(0.42 * R, 0.1 * R), 0, 0, 360, 255, max(1, int(0.08 * R)), cv2.LINE_AA, 4)), al)
+            elif kind == "rope":  # sagging between two grips, a red flag tied in the middle
+                x1_, y1_, sag, al = self.cx + q[3] * R, self.cy + q[4] * R, q[5] * R, q[6]
+                if al <= 0.01:
+                    continue
+                pts = np.array([[x + (x1_ - x) * u, y + (y1_ - y) * u + 4 * sag * u * (1 - u)] for u in np.linspace(0, 1, 14)])
+                over(np.array((214, 182, 132), np.float32), full(lambda m: cv2.polylines(
+                    m, [np.round(pts * 16).astype(np.int32)], False, 255, max(1, int(0.1 * R)), cv2.LINE_AA, 4)), al)
+                if len(q) > 7 and not q[7]:
+                    continue
+                fx, fy = pts[7]
+                flag = np.array([[fx - 0.12 * R, fy], [fx + 0.12 * R, fy], [fx, fy + 0.32 * R]])
+                over(np.array((248, 92, 112), np.float32), full(lambda m: cv2.fillPoly(
+                    m, [np.round(flag * 16).astype(np.int32)], 255, cv2.LINE_AA, 4)), al)
+            elif kind == "disc":  # a frisbee, tilting as it flies
+                tilt, col, al = q[3], np.array(q[4], np.float32), q[5]
+                over(col, full(lambda m: cv2.ellipse(m, p(x, y), p(0.42 * R, 0.13 * R), tilt, 0, 360, 255, -1,
+                                                     cv2.LINE_AA, 4)), al)
+                over(255.0, full(lambda m: cv2.ellipse(m, p(x, y - 0.03 * R), p(0.3 * R, 0.06 * R), tilt, 180, 360, 255,
+                                                       1, cv2.LINE_AA, 4)), 0.7 * al)
+            elif kind == "burst":  # a balloon popping: a flash, a ring, and confetti flung out and falling
+                sz, u, col = q[3] * R, q[4], q[5]
+                if u < 0.22:
+                    over(255.0, full(lambda m: cv2.circle(m, p(x, y), int(sz * (0.7 + 0.5 * u) * 16), 255, -1,
+                                                          cv2.LINE_AA, 4)), 0.85 * (1 - u / 0.22))
+                if u < 0.6:
+                    over(np.array((255, 248, 230), np.float32), full(lambda m: cv2.circle(
+                        m, p(x, y), int(sz * (0.6 + 1.3 * _eo(u / 0.6)) * 16), 255, max(1, int(0.08 * R)), cv2.LINE_AA, 4)),
+                        0.9 * (1 - u / 0.6))
+                for i in range(14):
+                    an = 6.283 * i / 14 + 0.4 * math.sin(i * 7.3)
+                    d = sz * (0.35 + (1.4 + 0.5 * math.sin(i * 3.1)) * _eo(u))
+                    cx_, cy_ = x + d * math.cos(an), y + d * math.sin(an) + 1.6 * R * u * u
+                    rot, pw = an + u * (9 + i % 4), 0.13 * R
+                    piece = np.array([[cx_ + pw * math.cos(rot) - 0.5 * pw * math.sin(rot), cy_ + pw * math.sin(rot) + 0.5 * pw * math.cos(rot)],
+                                      [cx_ - pw * math.cos(rot) - 0.5 * pw * math.sin(rot), cy_ - pw * math.sin(rot) + 0.5 * pw * math.cos(rot)],
+                                      [cx_ - pw * math.cos(rot) + 0.5 * pw * math.sin(rot), cy_ - pw * math.sin(rot) - 0.5 * pw * math.cos(rot)],
+                                      [cx_ + pw * math.cos(rot) + 0.5 * pw * math.sin(rot), cy_ + pw * math.sin(rot) - 0.5 * pw * math.cos(rot)]])
+                    pc = col if i % 3 == 0 else BUDDY_COL[_COLS[i % 6]]
+                    over(np.array(pc, np.float32), full(lambda m: cv2.fillPoly(
+                        m, [np.round(piece * 16).astype(np.int32)], 255, cv2.LINE_AA, 4)), 1 - u ** 1.5)
+            elif kind == "gum":  # a bubble blown from its mouth (glossy, trembling when thin), or gum stuck over its face
+                r, wob, al, splat, col = q[3] * R, q[4], q[5], q[6], np.array(q[7], np.float32)
+                if r > 0.5:
+                    cy_, rx, ry = y + 0.55 * r, r * (1 + wob), r * (1 - wob)
+                    over(col, full(lambda m: cv2.ellipse(m, p(x, cy_), p(rx, ry), 0, 0, 360, 255, -1, cv2.LINE_AA, 4)), al)
+                    over(col * 0.8, full(lambda m: cv2.ellipse(m, p(x, cy_), p(rx, ry), 0, 0, 360, 255,
+                                                               max(1, int(0.12 * r)), cv2.LINE_AA, 4)), 0.5 * al)
+                    over(col * 0.75, full(lambda m: cv2.ellipse(m, p(x, y), p(0.06 * R, 0.035 * R), 0, 0, 360, 255, -1,
+                                                                cv2.LINE_AA, 4)), al)  # its neck, at the lips
+                    over(255.0, full(lambda m: cv2.ellipse(m, p(x - 0.4 * rx, cy_ - 0.42 * ry), p(0.22 * r, 0.12 * r), -40,
+                                                           0, 360, 255, -1, cv2.LINE_AA, 4)), 0.75)
+                    over(255.0, full(lambda m: cv2.circle(m, p(x - 0.1 * rx, cy_ - 0.66 * ry), int(0.06 * r * 16) + 1, 255,
+                                                          -1, cv2.LINE_AA, 4)), 0.55)
+                if splat > 0.01:
+                    z = R * splat
+
+                    def gunk(m):
+                        cv2.ellipse(m, p(x, y + 0.02 * R), p(0.34 * z, 0.17 * z), 0, 0, 360, 255, -1, cv2.LINE_AA, 4)
+                        for j in range(7):  # lumpy edges, flatter above (it's stuck to its cheeks, under its eyes)
+                            an, dd = j * 0.9 + 0.3, (0.24 + 0.1 * _rnd(j)) * z
+                            cv2.circle(m, p(x + 1.15 * dd * math.cos(an), y + 0.02 * R + dd * math.sin(an) *
+                                            (0.45 if math.sin(an) < 0 else 0.8)),
+                                       int((0.06 + 0.05 * _rnd(j + 9)) * z * 16) + 1, 255, -1, cv2.LINE_AA, 4)
+                        for j, sx_ in enumerate((x - 0.14 * z, x + 0.12 * z)):  # and two thin strings of it, sagging
+                            ln_ = (0.2 + 0.1 * _rnd(j + 4)) * z
+                            cv2.line(m, p(sx_, y + 0.1 * z), p(sx_ + 0.02 * z, y + ln_), 255, max(1, int(0.035 * R)),
+                                     cv2.LINE_AA, 4)
+                            cv2.circle(m, p(sx_ + 0.02 * z, y + ln_), int(0.03 * z * 16) + 1, 255, -1, cv2.LINE_AA, 4)
+                    over(col, full(gunk), 0.95)
+                    over(255.0, full(lambda m: cv2.ellipse(m, p(x - 0.15 * z, y - 0.04 * z), p(0.1 * z, 0.04 * z), -10,
+                                                           0, 360, 255, -1, cv2.LINE_AA, 4)), 0.45 * splat)
+            elif kind == "laptop":  # side on beside it, its lid turned to it: you see the lid's back, never the screen,
+                # and the screen's light on its face (cyan as it works, warm as it waits, red for a bug, green when done)
+                op, al, prog, ok, d, tap = q[3], q[4], q[5], q[6], q[7], q[8]
+                bad, sc, spin = (list(q[9:]) + [0.0, 1.0, 0.0][len(q[9:]):])[:3]
+                if al <= 0.01:
+                    continue
+                Rl = R * sc
+
+                def poly(pts, rgb, a_=1.0):
+                    pts = np.round(np.array(pts) * 16).astype(np.int32)
+                    over(np.array(rgb, np.float32), full(lambda m: cv2.fillPoly(m, [pts], 255, cv2.LINE_AA, 4)), a_ * al)
+                w, hb, th = 1.05 * Rl, 0.13 * Rl, 0.09 * Rl  # its depth, the base's height, the lid's
+                hx, hy = x + 0.5 * w * d, y - hb  # the hinge, at the far end
+                ang = math.radians(108) * op  # shut, the lid lies back over the base; open, it leans a little away
+                ux, uy = -d * math.cos(ang), -math.sin(ang)  # up the lid
+                nx, ny = -uy * d, ux * d  # across it, towards its back
+                ln = 0.9 * w
+                if op > 0.15:  # the screen's light, falling from the lid onto its face
+                    rgb = np.array((94, 234, 212), np.float32)
+                    for c_, f in ((_CLAUDE, spin), ((239, 68, 68), bad), ((74, 222, 128), ok)):
+                        rgb = rgb + (np.array(c_, np.float32) - rgb) * f
+                    lx_, ly_ = hx + ux * ln * 0.55, hy + uy * ln * 0.55
+                    fan = [[lx_ - nx * 0.02 * Rl, ly_ - ny * 0.02 * Rl], [lx_ - d * 1.5 * Rl, ly_ - 0.55 * Rl],
+                           [lx_ - d * 1.5 * Rl, ly_ + 0.45 * Rl]]
+                    lit = full(lambda m: cv2.fillPoly(m, [np.round(np.array(fan) * 16).astype(np.int32)], 255,
+                                                      cv2.LINE_AA, 4))
+                    flick = 0.85 + 0.15 * math.sin(now * 23) * math.sin(now * 7.3)
+                    over(rgb, cv2.GaussianBlur(lit.astype(np.float32) * (1 / 255), (0, 0), 0.3 * R),
+                         (0.3 + 0.25 * max(bad, ok)) * op * al * flick)
+                base = [[x - 0.5 * w, y], [x + 0.5 * w, y], [x + 0.5 * w, y - hb], [x - 0.5 * w, y - hb]]
+                poly(base, (71, 85, 105))
+                poly([[x - 0.5 * w, y - hb], [x + 0.5 * w, y - hb], [x + 0.5 * w, y - hb + 0.03 * Rl],
+                      [x - 0.5 * w, y - hb + 0.03 * Rl]], (148, 163, 184), 0.8)  # the keys' edge, catching the light
+                if tap > 0.05:  # the key it just hit, a glint along the top
+                    kx = x - d * w * (0.4 - 0.5 * _rnd(int(now * 15)))
+                    poly([[kx - 0.06 * Rl, y - hb - 0.025 * Rl], [kx + 0.06 * Rl, y - hb - 0.025 * Rl],
+                          [kx + 0.06 * Rl, y - hb + 0.02 * Rl], [kx - 0.06 * Rl, y - hb + 0.02 * Rl]], (94, 234, 212), tap)
+                lid = [[hx, hy], [hx + ux * ln, hy + uy * ln], [hx + ux * ln + nx * th, hy + uy * ln + ny * th],
+                       [hx + nx * th, hy + ny * th]]
+                poly(lid, (51, 65, 85))  # the lid: its back to you
+                poly([[hx, hy], [hx + ux * ln, hy + uy * ln], [hx + ux * ln + nx * th * 0.3, hy + uy * ln + ny * th * 0.3],
+                      [hx + nx * th * 0.3, hy + ny * th * 0.3]], (148, 163, 184), 0.75)  # the screen's rim, towards it
+                if op > 0.5:  # a little light on its back
+                    lc = (hx + ux * ln * 0.55 + nx * th, hy + uy * ln * 0.55 + ny * th)
+                    over(np.array((94, 234, 212), np.float32), full(lambda m: cv2.circle(
+                        m, p(*lc), max(1, int(0.04 * Rl * 16)), 255, -1, cv2.LINE_AA, 4)), 0.8 * al * op)
+            elif kind == "notes":  # a clipboard side on beside it, turned to it: its back to you, a pencil at its face
+                al, pop, (ph, gap), d = q[3], q[4], q[5], q[6]
+                if al <= 0.01:
+                    continue
+
+                def poly(pts, rgb, a_=1.0):
+                    pts = np.round(np.array(pts) * 16).astype(np.int32)
+                    over(np.array(rgb, np.float32), full(lambda m: cv2.fillPoly(m, [pts], 255, cv2.LINE_AA, 4)), a_ * al)
+                lean = math.radians(12)  # leaning back a little, away from it
+                ux, uy, fx, fy = d * math.sin(lean), -math.cos(lean), -d * math.cos(lean), -math.sin(lean)
+                bh, th = 1.05 * R, 0.14 * R
+                on = lambda h, o: [x + ux * h + fx * o, y + uy * h + fy * o]  # h up the board, o off its face
+                poly([on(0, -th), on(bh, -th), on(bh, 0), on(0, 0)], (146, 98, 60))  # the board's back
+                poly([on(0.05 * R, 0), on(bh - 0.1 * R, 0), on(bh - 0.1 * R, 0.025 * R), on(0.05 * R, 0.025 * R)],
+                     (248, 246, 238))  # the paper's edge, towards it
+                poly([on(bh - 0.16 * R, -0.01 * R), on(bh + 0.04 * R, -0.01 * R), on(bh + 0.04 * R, 0.07 * R),
+                      on(bh - 0.16 * R, 0.07 * R)], (148, 163, 184))  # the clip
+                if pop > 0.01:  # ticked: a little green tick pops up over the board
+                    cx_, cy_ = on(bh + (0.25 + 0.2 * pop) * R, 0.0)
+                    tk = np.round(np.array([[cx_ - 0.1 * R, cy_], [cx_ - 0.03 * R, cy_ + 0.08 * R],
+                                            [cx_ + 0.11 * R, cy_ - 0.1 * R]]) * 16).astype(np.int32)
+                    over(np.array((74, 222, 128), np.float32), full(lambda m: cv2.polylines(
+                        m, [tk], False, 255, max(1, int(0.055 * R)), cv2.LINE_AA, 4)), pop * al)
+                tx_, ty_ = on(ph * R, (gap + 0.03) * R)  # the pencil: its tip on the paper, leaning back towards it
+                vx, vy = -d * 0.36, -0.933
+                nx_, ny_ = -vy, vx
+                ln_, hw = 0.55 * R, 0.045 * R
+                pt = lambda a_, o_: [tx_ + vx * a_ + nx_ * o_, ty_ + vy * a_ + ny_ * o_]
+                poly([pt(0.0, 0.0), pt(0.12 * R, hw), pt(0.12 * R, -hw)], (51, 41, 30))  # its point
+                poly([pt(0.12 * R, hw), pt(ln_ - 0.1 * R, hw), pt(ln_ - 0.1 * R, -hw), pt(0.12 * R, -hw)], (250, 204, 21))
+                poly([pt(ln_ - 0.1 * R, hw), pt(ln_, hw), pt(ln_, -hw), pt(ln_ - 0.1 * R, -hw)], (244, 114, 182))
+            elif kind == "plant":  # a seedling in a clay pot: the stem grows and sways, leaves unfold, a bud, a flower
+                grow, bloom, al, col, sway = q[3], q[4], q[5], np.array(q[6], np.float32), q[7]
+                if al <= 0.01:
+                    continue
+                pw, ph = 0.3 * R, 0.4 * R
+                soil, h = y - ph, 1.15 * R * grow
+                over(np.array((194, 104, 72), np.float32), full(lambda m: cv2.fillPoly(m, [np.round(np.array(
+                    [[x - pw, soil], [x + pw, soil], [x + 0.75 * pw, y], [x - 0.75 * pw, y]]) * 16).astype(np.int32)],
+                    255, cv2.LINE_AA, 4)), al)
+                over(np.array((150, 74, 50), np.float32), full(lambda m: cv2.fillPoly(m, [np.round(np.array(
+                    [[x + 0.35 * pw, soil], [x + pw, soil], [x + 0.75 * pw, y], [x + 0.3 * pw, y]]) * 16).astype(np.int32)],
+                    255, cv2.LINE_AA, 4)), 0.5 * al)  # its shaded side
+                over(np.array((214, 128, 92), np.float32), full(lambda m: cv2.rectangle(
+                    m, p(x - 1.12 * pw, soil - 0.02 * R), p(x + 1.12 * pw, soil + 0.08 * R), 255, -1, cv2.LINE_AA, 4)), al)
+                over(np.array((68, 46, 36), np.float32), full(lambda m: cv2.ellipse(
+                    m, p(x, soil - 0.02 * R), p(pw, 0.05 * R), 0, 180, 360, 255, -1, cv2.LINE_AA, 4)), al)
+                if grow > 0.01:
+                    tx_ = x + sway * R * grow
+                    stem = np.array([[x + (tx_ - x) * f * f, soil - 0.03 * R - h * f] for f in np.linspace(0, 1, 12)])
+                    over(np.array((74, 170, 90), np.float32), full(lambda m: cv2.polylines(
+                        m, [np.round(stem * 16).astype(np.int32)], False, 255, max(1, int(0.07 * R)), cv2.LINE_AA, 4)), al)
+                    leaves = []
+                    for f, side in ((0.3, -1), (0.55, 1), (0.78, -1)):  # each unfolds as the stem grows past it
+                        unf = _c((grow - f - 0.05) / 0.2)
+                        if unf > 0:
+                            ax_, ay_ = x + (tx_ - x) * (f / grow) ** 2, soil - 0.03 * R - 1.15 * R * f
+                            leaves.append((ax_ + side * 0.13 * R * unf, ay_ - 0.03 * R, 0.15 * R * unf, 0.065 * R * unf,
+                                           -25 * side))
+                    if bloom <= 0:  # the growing tip: a pair of tiny leaves
+                        leaves += [(tx_ + sd * 0.07 * R, soil - 0.03 * R - h, 0.08 * R, 0.04 * R, -35 * sd) for sd in (-1, 1)]
+                    over(np.array((74, 222, 128), np.float32), full(lambda m: [cv2.ellipse(
+                        m, p(lx_, ly_), p(a_, b_), an_, 0, 360, 255, -1, cv2.LINE_AA, 4) for lx_, ly_, a_, b_, an_ in leaves]), al)
+                    fx, fy = tx_, soil - 0.03 * R - h
+                    if 0 < bloom < 0.4:  # a bud, swelling and blushing
+                        k_ = bloom / 0.4
+                        over(np.array((74, 170, 90), np.float32) * (1 - k_) + col * k_, full(lambda m: cv2.ellipse(
+                            m, p(fx, fy - 0.05 * R), p((0.06 + 0.05 * k_) * R, (0.08 + 0.06 * k_) * R), 0, 0, 360, 255, -1,
+                            cv2.LINE_AA, 4)), al)
+                    elif bloom >= 0.4:  # the flower opens
+                        o_ = (bloom - 0.4) / 0.6
+                        over(col, full(lambda m: [cv2.ellipse(
+                            m, p(fx + 0.125 * R * o_ * math.cos(a_), fy + 0.125 * R * o_ * math.sin(a_)),
+                            p(0.115 * R * o_ + 0.5, 0.075 * R * o_ + 0.5), math.degrees(a_), 0, 360, 255, -1, cv2.LINE_AA, 4)
+                            for a_ in (math.radians(18 + 72 * k_) for k_ in range(5))]), al)
+                        over(np.array((250, 204, 21), np.float32), full(lambda m: cv2.circle(
+                            m, p(fx, fy), int(0.065 * R * 16) + 1, 255, -1, cv2.LINE_AA, 4)), al)
+            elif kind == "note":
+                z, col, al = q[3] * R * 1.35, np.array(q[4], np.float32), q[5]
+
+                def note(m):
+                    cv2.ellipse(m, p(x, y), p(z * 0.42, z * 0.3), -25, 0, 360, 255, -1, cv2.LINE_AA, 4)
+                    cv2.line(m, p(x + z * 0.36, y - z * 0.08), p(x + z * 0.36, y - z * 1.25), 255, lw, cv2.LINE_AA, 4)
+                    cv2.line(m, p(x + z * 0.36, y - z * 1.25), p(x + z * 0.85, y - z * 0.9), 255, lw, cv2.LINE_AA, 4)
+                if al > 0.01:
+                    over(col, full(note), al)
+            elif kind == "star":
+                z, col, al = q[3] * R, np.array(q[4], np.float32), q[5]
+                if z < 0.5 or al <= 0.01:
+                    continue
+                pts = np.array([[0, -1], [.3, -.3], [1, 0], [.3, .3], [0, 1], [-.3, .3], [-1, 0], [-.3, -.3]]) * z + (x, y)
+                over(col, full(lambda m: cv2.fillPoly(m, [np.round(pts * 16).astype(np.int32)], 255, cv2.LINE_AA, 4)), al)
+            elif kind == "bubble":
+                r, al = q[3] * R, q[4]
+                if r < 0.5:
+                    continue
+                over(np.array((186, 245, 255), np.float32),
+                     full(lambda m: cv2.circle(m, p(x, y), int(r * 16), 255, -1, cv2.LINE_AA, 4)), 0.16 * al)
+                over(np.array((210, 250, 255), np.float32),
+                     full(lambda m: cv2.circle(m, p(x, y), int(r * 16), 255, max(1, int(0.06 * R)), cv2.LINE_AA, 4)), 0.8 * al)
+                over(255.0, full(lambda m: cv2.ellipse(m, p(x, y), p(r * 0.62, r * 0.62), 0, 200, 250, 255,
+                                                       max(1, int(0.07 * R)), cv2.LINE_AA, 4)), 0.9 * al)
+            elif kind == "puff":
+                r, al = q[3] * R, q[4]
+                m = full(lambda m: [cv2.circle(m, p(x + dx * r, y + dy * r), int(r * 0.7 * 16), 255, -1, cv2.LINE_AA, 4)
+                                    for dx, dy in ((-0.5, 0.1), (0.4, 0.15), (0, -0.35))])
+                over(np.array(q[5] if len(q) > 5 else (235, 248, 255), np.float32),
+                     cv2.GaussianBlur(m.astype(np.float32) * (1 / 255), (0, 0), 0.12 * R + 0.5), 0.75 * al)
+            elif kind == "glow":  # a firefly: a bright dot in a soft pulsing halo
+                r, col = q[3] * R * 1.3, np.array(q[4], np.float32)
+                m = full(lambda m: cv2.circle(m, p(x, y), int(r * 2.6 * 16), 255, -1, cv2.LINE_AA, 4))
+                over(col, cv2.GaussianBlur(m.astype(np.float32) * (1 / 255), (0, 0), r * 1.2 + 0.5),
+                     0.55 * (0.7 + 0.3 * math.sin(now * 9)))
+                over(np.array((255, 252, 220), np.float32),
+                     full(lambda m: cv2.circle(m, p(x, y), int(r * 16), 255, -1, cv2.LINE_AA, 4)))
+            elif kind == "balloon":
+                r, col, sq = q[3] * R, np.array(q[4], np.float32), q[7] if len(q) > 7 else 0.0
+                if q[5] is not None:
+                    ex, ey = self.cx + q[5] * R, self.cy + q[6] * R
+                    string = np.array([[x, y + r * 1.15], [(x + ex) / 2 + 0.15 * R * math.sin(now * 3), (y + r + ey) / 2],
+                                       [ex, ey]])
+                    over(np.array((230, 236, 245), np.float32), full(lambda m: cv2.polylines(
+                        m, [np.round(string * 16).astype(np.int32)], False, 255, 1, cv2.LINE_AA, 4)), 0.8)
+                rx, ry = r * 0.86 * (1 + sq), r * (1 - sq)
+                knot = np.array([[x, y + ry * 0.95], [x - r * 0.14, y + ry * 1.15], [x + r * 0.14, y + ry * 1.15]])
+                over(col, full(lambda m: (cv2.ellipse(m, p(x, y), p(rx, ry), 0, 0, 360, 255, -1, cv2.LINE_AA, 4),
+                                          cv2.fillPoly(m, [np.round(knot * 16).astype(np.int32)], 255, cv2.LINE_AA, 4))))
+                over(255.0, full(lambda m: cv2.ellipse(m, p(x - rx * 0.37, y - ry * 0.38), p(r * 0.17, r * 0.27), -30, 0,
+                                                       360, 255, -1, cv2.LINE_AA, 4)), 0.55)
+            elif kind == "z":
+                zs, al = q[3] * R, q[4]
+                zp = np.array([[x - zs, y - zs], [x + zs, y - zs], [x - zs, y + zs], [x + zs, y + zs]])
+                over(np.array((165, 243, 252), np.float32), full(lambda m: cv2.polylines(
+                    m, [np.round(zp * 16).astype(np.int32)], False, 255, max(1, int(0.08 * R)), cv2.LINE_AA, 4)), al)
+
+    def _props(self, a, over, bx, by, R, now):
+        """Signs of what she's doing: a doze's z's, the motes of listening, the sparkles of joy."""
+        kind, t, calm, s, N, p = a["kind"], a["t"], a["calm"], self.s, self.N, self._p
+
+        def full(draw):
+            m = np.zeros((N, N), np.uint8)
+            draw(m)
+            return m
+        if kind == "paused":
+            for k in range(2):  # z's drifting up and fading
+                f = 0.3 + 0.4 * k if calm else (now * 0.35 + k * 0.5) % 1
+                zs, zx, zy = R * (0.16 + 0.14 * f), bx + R * (0.8 + 0.6 * f), by - R * (0.75 + 1.1 * f)
+                zp = np.array([[zx - zs, zy - zs], [zx + zs, zy - zs], [zx - zs, zy + zs], [zx + zs, zy + zs]])
+                over(np.array((165, 243, 252), np.float32), full(lambda m: cv2.polylines(
+                    m, [np.round(zp * 16).astype(np.int32)], False, 255, max(1, int(0.08 * R)), cv2.LINE_AA, 4)),
+                     1 - abs(f - 0.5) * 1.4)
+        elif kind == "listening" and not calm:  # your voice, as motes of light drifting into it: more, brighter, faster
+            lv = min(1.0, a["level"] * 2.2)  # the louder you speak
+            m = np.zeros((N, N), np.uint8)
+            for i in range(7):
+                f = (now * (0.55 + 0.9 * lv) + i / 7) % 1
+                an = i * 0.898 + 1.3 * f
+                d = R * (2.3 - 1.25 * f)
+                cv2.circle(m, p(bx + d * math.cos(an), by + 0.8 * d * math.sin(an)), int(R * (0.07 + 0.05 * lv) * (1 - 0.4 * f) * 16),
+                           int(255 * math.sin(math.pi * f) * (0.35 + 0.65 * lv)), -1, cv2.LINE_AA, 4)
+            over(np.array((125, 230, 252), np.float32), m)
+        elif kind == "joy" and not calm:
+            for i in range(5):  # a burst of little sparkles, out and gone
+                f = min(1.0, t * 1.4)
+                an = -math.pi / 2 + (i - 2) * 0.55
+                d = R * (1.2 + 0.6 * f)
+                qx, qy, z = bx + d * math.cos(an), by + d * math.sin(an), R * 0.16 * (1 - f) + 1
+                star = np.array([[qx, qy - z], [qx + z * .3, qy - z * .3], [qx + z, qy], [qx + z * .3, qy + z * .3],
+                                 [qx, qy + z], [qx - z * .3, qy + z * .3], [qx - z, qy], [qx - z * .3, qy - z * .3]])
+                over(np.array(((94, 234, 212), (196, 181, 253), (249, 168, 212))[i % 3], np.float32),
+                     full(lambda m: cv2.fillPoly(m, [np.round(star * 16).astype(np.int32)], 255, cv2.LINE_AA, 4)), 1 - f)
+
+
 class HUD:
     def __init__(self, root, tracker, cfg):
         self.root, self.t, self.cfg = root, tracker, cfg
@@ -8284,13 +11538,15 @@ class HUD:
         self.W, self.H = root.winfo_screenwidth(), root.winfo_screenheight()
         self.tut = None if cfg.get("tutorial_done") else 0
         self.great_until = self.step_start = 0.0
-        self.open, self.armed, self.over_since, self.left_at = False, True, None, None  # side panel: pill or full
+        self.open, self.left_at = False, None  # side panel: pill or full
         self.tab = "home"  # home | ai | settings | workflows
         self._mics, self._wfs_cache, self._wfs_at = None, [], 0.0
         self._ai_cache, self._ai_at = {}, -9.0  # AI APPS tab: which apps are open / installed, refreshed every 1.5 s
         self._web_cache, self._web_at = {}, -9.0  # ... and ChatGPT/Gemini in her browser, every 3 s (off the UI thread)
         self._web_signing = False  # her sign-in window is open
         self._ease, self._easing, self.panel_xy = {}, False, (0, 0)  # gliding knobs; where the panel is
+        self._sig, self._built_at, self._hots, self._live_parts = None, 0.0, [], []  # the panel's still layer (draw_panel)
+        self._live_full = self._dirty = self._content_moving = self._moving = False
         self.steps_box = None  # where the task list is drawn, if it is
         self.cw = self.ch = None  # the panel's current (eased) size
         self.bars, self.pill_bottom = [3.0] * 5, 0  # the wave's bar heights; where the pill ends (captions go below)
@@ -8314,9 +11570,11 @@ class HUD:
         self.panel = tk.Toplevel(root)
         self.panel.overrideredirect(True)
         self.panel.attributes("-topmost", True)
-        self.pc = tk.Canvas(self.panel, bg=KEY, highlightthickness=0)
+        self.pc = ThemedCanvas(self.panel, bg=KEY, highlightthickness=0)
         self.pc.pack(fill="both", expand=True)
         self.pc.bind("<Button-1>", self._on_panel_click)
+        self.pc.bind("<B1-Motion>", self._on_panel_drag)
+        self.pc.bind("<ButtonRelease-1>", self._on_panel_release)
         bindings = [
             ("btn_pause", self.toggle_pause), ("btn_min", self.toggle_open),
             ("btn_open_pill", self.open_panel),
@@ -8356,6 +11614,10 @@ class HUD:
                          (f"ai_open_{k}", lambda k=k: self._open_ai(k)),
                          (f"ai_get_{k}", lambda a=a: webbrowser.open(a["get"]))]
         bindings.append(("web_connect", self._connect_web))
+        bindings += [("brain_scan", lambda: self._scan_models(force=True)), ("brain_prev", lambda: self._brain_page(-1)),
+                     ("brain_next", lambda: self._brain_page(1)),
+                     *[(f"brain_conn_{i}", lambda i=i: self._brain_conn_pick(i)) for i in range(4)],
+                     *[(f"brain_model_{i}", lambda i=i: self._pick_brain_model(i)) for i in range(6)]]
         bindings.append(("web_done", self._done_web))
         for k in WEB_AI:
             bindings.append((f"web_open_{k}", lambda k=k: self._open_web(k)))
@@ -8365,16 +11627,16 @@ class HUD:
             bindings.append((f"wf_run_{idx}", lambda i=idx: self._run_wf_idx(i)))
             bindings.append((f"wf_del_{idx}", lambda i=idx: self._del_wf_idx(i)))
         for tag, fn in bindings:
-            self.pc.tag_bind(tag, "<Button-1>", lambda e, fn=fn: fn())
+            self.pc.tag_bind(tag, "<Button-1>", lambda e, fn=fn: time.monotonic() - getattr(self, "_opened_at", 0.0) > 0.4
+                             and (fn(), setattr(self, "_dirty", True)))  # redrawn at once; not while it blooms open
         click_through(self.panel, clicks=True)
-        self.frosted = glass(self.panel, 0x661A1208)  # tint = BG at ~40%: the desktop shows through, blurred
-        if self.frosted:
-            self.panel.attributes("-transparentcolor", KEY)  # undrawn pixels become the blurred glass
-        else:
-            self.pc.config(bg=BG, highlightthickness=1, highlightbackground=DIM)  # older Windows: solid panel
+        self.frosted = False  # solid midnight panel; the corners outside its rounded shape are truly see-through
+        self.panel.attributes("-transparentcolor", KEY)  # undrawn pixels pass through: no square box round the pill
         self.aura_boot_until = time.monotonic() + 4.5
         self.aura_preview_until = 0.0
         self.aura = EdgeAura(root, self.W, self.H)
+        self.buddy_art = BuddyArt(self.s)
+        self.sprite = Sprite(root, self.buddy_art.N, self.buddy_art.N)  # the buddy, in true light
         self.show_ev = None  # set by a second start of ZEHEN: open the panel
         self._gc_at, self._gc_n = 0.0, 0
         if sys.platform == "win32":
@@ -8393,12 +11655,16 @@ class HUD:
         """You pressed on the resting buddy: it is in your hand until you let go."""
         hx, hy = AGENT["home"]
         self.held = (e.x_root - hx, e.y_root - hy)  # where you hold it, so it doesn't jump to your pointer
+        self._tap_at = (time.monotonic(), e.x_root, e.y_root)
 
     def drop(self, e):
         """Let go: it stays right there, also after a restart. Dropped next to the pill, it docks there again."""
         if self.held is None:
             return
         self.held = None
+        t0, x0, y0 = getattr(self, "_tap_at", (-9.0, 0, 0))
+        if time.monotonic() - t0 < 0.35 and abs(e.x_root - x0) + abs(e.y_root - y0) < 6:  # a tap, not a carry
+            return self.buddy_tap(time.monotonic())
         hx, hy = AGENT["home"]
         docked = rest_spot([hx, hy], self.dock, self.W, self.H, 15 * self.s) == self.dock
         self.cfg["buddy_at"] = None if docked else [int(hx), int(hy)]
@@ -8409,17 +11675,36 @@ class HUD:
 
     def toggle_open(self):
         self.open = not self.open
-        self.armed = False  # pointing at the pill that just closed must not reopen it: leave first
         self._just_toggled = time.monotonic()
 
     def open_panel(self):
-        self.open, self.over_since, self.left_at = True, None, None
+        """The gear on the pill: the panel blooms open out of it."""
+        self.open, self.left_at, self._opened_at = True, None, time.monotonic()
 
     def _on_panel_click(self, e):
+        """Pressed on the pill (not its gear): a drag moves it. Only the gear opens it."""
         if time.monotonic() - getattr(self, "_just_toggled", 0.0) < 0.25:
             return
-        if not self.open and self.tut is None and not self.t.state.mode:
-            self.open_panel()
+        on_gear = math.hypot(e.x - ((self.cw or 0) - self.px(20)), e.y - (self.ch or 0) / 2) <= self.px(14)
+        if not self.open and not on_gear and self.tut is None and not self.t.state.mode:
+            x0, y0 = self.panel_xy
+            self._press = (e.x_root, e.y_root, x0, y0, False)
+
+    def _on_panel_drag(self, e):
+        p = getattr(self, "_press", None)
+        if not p:
+            return
+        dx, dy = e.x_root - p[0], e.y_root - p[1]
+        if p[4] or math.hypot(dx, dy) > 5 * self.s:
+            self._press = (*p[:4], True)
+            self.cfg["pill_at"] = [p[2] + dx, p[3] + dy]  # drawn there from the next frame on
+
+    def _on_panel_release(self, e):
+        p, self._press = getattr(self, "_press", None), None
+        if not p:
+            return
+        if p[4]:
+            save_config(self.cfg)  # stays where you put it, also after a restart
 
     def set_tab(self, tab):
         self.tab, self.left_at = tab, None
@@ -8663,6 +11948,8 @@ class HUD:
         self.t.running = False
         if getattr(self, "aura", None):
             self.aura.close()
+        if getattr(self, "sprite", None):
+            self.sprite.close()
         if sys.platform == "win32":
             ctypes.windll.winmm.timeEndPeriod(1)
         self.root.destroy()
@@ -8676,7 +11963,7 @@ class HUD:
         return (self.held is not None or (a["x"] is not None and now - a["seen"] < ACTIVE_S + HOME_S)
                 or self.voice_mode(now) in ("listening", "speaking", "working")
                 or glow_live or self._easing
-                or self.cw is None or abs(self.cw - self.px(316 if (self.tut is not None or self.open) else 248)) > 1)
+                or self.cw is None)
 
     # --- frame loop ---
     def tick(self):
@@ -8772,14 +12059,14 @@ class HUD:
         if s.ptr:
             self.draw_pointer(c, s, now)
         if s.flash:
-            c.create_text(W / 2 + 2, px(40) + 2, text=s.flash, fill=DARK, font=self.font(28, True))
-            c.create_text(W / 2, px(40), text=s.flash, fill=CYAN, font=self.font(28, True))
+            c.create_text(W / 2 + 2, px(96) + 2, text=s.flash, fill=DARK, font=self.font(28, True))
+            c.create_text(W / 2, px(96), text=s.flash, fill=CYAN, font=self.font(28, True))
         self.draw_agent(c, now)
-        v, y = self.t.voice, self.pill_bottom + px(12)
+        v, y = self.t.voice, (self.panel_xy[1] - px(150) if getattr(self, "cap_low", False) else self.pill_bottom + px(12))
         you = (v.partial or (v.heard if now - v.heard_at < 8 else "")) if v else ""
         if you:  # what you said, small and quiet, as you say it
             for dx, dy, fg in ((1, 1, "#02060a"), (0, 0, SUB)):
-                c.create_text(W - px(18) + dx, y + dy, text="\u201c" + you + "\u201d", anchor="ne", justify="right",
+                c.create_text(getattr(self, "cap_x", W - px(16)) - px(2) + dx, y + dy, text="\u201c" + you + "\u201d", anchor="ne", justify="right",
                               fill=fg, font=("Segoe UI", -px(11), "italic"), width=px(300))
             y += px(20) * (1 + len(you) // 48)
         self.steps_box = None
@@ -8798,43 +12085,41 @@ class HUD:
         running = any(x["state"] in ("todo", "doing") for x in st)
         if len(st) < 2 or not (running or now - self.t.steps_at < 4.0):
             return y
-        x1 = self.W - px(16)
+        x1 = getattr(self, "cap_x", self.W - px(16))
         x0, n, rh = x1 - px(270), px(9), px(24)
         h = px(30) + len(st[:6]) * rh + px(8)
-        c.create_polygon([x0 + n, y, x1, y, x1, y + h - n, x1 - n, y + h, x0, y + h, x0, y + n],
-                         fill=BG, outline=HAIR)
-        c.create_line(x0, y + n, x0 + n, y, fill=CYAN, width=px(2))
-        c.create_line(x1 - n, y + h, x1, y + h - n, fill=CYAN, width=px(2))
+        c.create_polygon(round_pts(x0, y, x1, y + h, px(12)), fill=PAPER, outline=LINE_L)  # the panel's own card
+        c.create_line(x0 + px(14), y + 1, x0 + px(44), y + 1, fill=L_CYAN, width=px(2), capstyle="round")
         done = sum(x["state"] == "done" for x in st)
-        c.create_text(x0 + px(14), y + px(15), text="TASK", anchor="w", fill=CYAN, font=self.mono(8, True))
+        c.create_text(x0 + px(14), y + px(15), text="TASK", anchor="w", fill=L_CYAN, font=self.mono(8, True))
         c.create_text(x1 - px(12), y + px(15), text=f"{done}/{len(st)} DONE", anchor="e",
-                      fill=GREEN if done == len(st) else SUB, font=self.mono(8, True))
+                      fill="#4ade80" if done == len(st) else SLATE, font=self.mono(8, True))
         bar0, bar1 = x0 + px(56), x1 - px(84)  # progress, easing toward the share of steps done
         fill = self.ease("steps_bar", (bar1 - bar0) * done / len(st))
-        c.create_line(bar0, y + px(15), bar1, y + px(15), fill=DARK, width=px(3))
+        c.create_line(bar0, y + px(15), bar1, y + px(15), fill=LINE_L, width=px(3))
         if fill > 1:
-            c.create_line(bar0, y + px(15), bar0 + fill, y + px(15), fill=GREEN, width=px(3))
+            c.create_line(bar0, y + px(15), bar0 + fill, y + px(15), fill="#4ade80", width=px(3))
         for i, x in enumerate(st[:6]):
             cy, cx, r = y + px(30) + i * rh + rh / 2, x0 + px(22), px(6)
             stt = x["state"]
             if stt == "doing":  # a turning arc: she's on it
                 ang = 0 if reduce_motion() else (now * 420) % 360
-                c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=DARK, width=px(2))
-                c.create_arc(cx - r, cy - r, cx + r, cy + r, start=-ang, extent=110, style="arc", outline=AMBER,
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=LINE_L, width=px(2))
+                c.create_arc(cx - r, cy - r, cx + r, cy + r, start=-ang, extent=110, style="arc", outline="#fbbf24",
                              width=px(2))
             elif stt == "done":
-                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#0b3527", outline=GREEN)
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#1f3b33", outline="#4ade80")
                 c.create_line(cx - r * 0.45, cy, cx - r * 0.1, cy + r * 0.38, cx + r * 0.5, cy - r * 0.4,
-                              fill=GREEN, width=px(2))
+                              fill="#4ade80", width=px(2))
             elif stt == "fail":
-                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#3a1015", outline="#ff6b7a")
-                c.create_line(cx - r * 0.4, cy - r * 0.4, cx + r * 0.4, cy + r * 0.4, fill="#ff6b7a", width=px(2))
-                c.create_line(cx - r * 0.4, cy + r * 0.4, cx + r * 0.4, cy - r * 0.4, fill="#ff6b7a", width=px(2))
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="#3b2230", outline="#fb7185")
+                c.create_line(cx - r * 0.4, cy - r * 0.4, cx + r * 0.4, cy + r * 0.4, fill="#fb7185", width=px(2))
+                c.create_line(cx - r * 0.4, cy + r * 0.4, cx + r * 0.4, cy - r * 0.4, fill="#fb7185", width=px(2))
             else:
-                c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=HAIR, width=px(1.5))
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=LINE_L, width=px(1.5))
             if i < len(st[:6]) - 1:  # the thread between steps
-                c.create_line(cx, cy + r + px(2), cx, cy + rh - r - px(2), fill=GREEN if stt == "done" else HAIR)
-            col = {"doing": TEXT, "done": SUB, "fail": "#ff6b7a"}.get(stt, DIM)
+                c.create_line(cx, cy + r + px(2), cx, cy + rh - r - px(2), fill="#4ade80" if stt == "done" else LINE_L)
+            col = {"doing": INK, "done": SLATE, "fail": "#fb7185"}.get(stt, SLATE)
             c.create_text(cx + px(16), cy, text=fit(x["text"], 34), anchor="w", fill=col,
                           font=self.font(10, stt == "doing"))
         self.steps_box = (x0, y, x1, y + h)
@@ -8842,7 +12127,7 @@ class HUD:
 
     def draw_icon(self, c, kind, x, y, col):
         """Small line icons drawn on the canvas, so they match the HUD on every Windows font: tap, play, type, scroll,
-        move, look."""
+        move, look, brush."""
         px, w = self.px, self.px(1.6)
         if kind == "play":
             c.create_polygon(x - px(4), y - px(5.5), x - px(4), y + px(5.5), x + px(6), y, fill=col, outline="")
@@ -8873,6 +12158,8 @@ class HUD:
         a, px = AGENT, self.px
         spot = agent_where(now)
         if spot is None:
+            if getattr(self, "sprite", None):
+                self.sprite.hide()
             return
         x, y = spot
         age = now - a["seen"]
@@ -8891,61 +12178,90 @@ class HUD:
         S = self.s
         R = 15 * S
         cx, cy = x + R * 1.25, y + R * 1.25
+        box = [x - R * 0.6, y - R * 0.6, cx + R * 2.6 + (px(170) if a["label"] else 0), cy + R * 2.8] if busy else []
+        sp = getattr(self, "sprite", None)  # (its label sits to the right of it)
+        if sp and sp.enabled and sp.visible:
+            q = sp._pt_dst
+            box = [min([q.x] + box[:1]), min([q.y] + box[1:2]), max([q.x + sp._sz.cx] + box[2:3]),
+                   max([q.y + sp._sz.cy] + box[3:4])]
+        _agent_box[:] = box
         theta = math.atan2(y - cy, x - cx)  # towards the point
         span = math.acos(R / math.hypot(x - cx, y - cy))  # where the point's sides meet the orb (tangents)
         body = [x, y] + [v for k in range(25) for v in (
             cx + R * math.cos(theta + span + k * (2 * math.pi - 2 * span) / 24),
             cy + R * math.sin(theta + span + k * (2 * math.pi - 2 * span) / 24))]
-        c.create_polygon([v + 3 * S for v in body], fill="#02060a", outline="")  # soft shadow: lifts it off the page
-        if late:  # leaving: one dim shape, no detail
-            c.create_polygon(body, fill=DARK, outline=DIM, width=px(1.2))
-        else:  # lit from the top left: three shades and a highlight make it read as a little glass sphere
-            c.create_polygon(body, fill="#0a93ad", outline="")
-            for k, (scale, off, col) in enumerate(((0.86, 0.12, "#17bcd6"), (0.66, 0.24, "#3fe0f5"),
-                                                   (0.38, 0.40, "#8ff4ff"))):
-                rr, ox, oy = R * scale, cx - R * off, cy - R * off
-                c.create_oval(ox - rr, oy - rr, ox + rr, oy + rr, fill=col, outline="")
-            hx, hy = cx - R * 0.48, cy - R * 0.52
-            c.create_oval(hx - R * 0.2, hy - R * 0.13, hx + R * 0.2, hy + R * 0.13, fill="#effeff", outline="")
-            c.create_polygon(body, fill="", outline="#c9fbff", width=max(1, px(1)))
-            # the face: it looks where it is heading, squints happily when it clicks, blushes a little, listens with
-            # wide eyes, closes them when paused, and moves its mouth while it speaks
-            if busy:  # out working: it looks where it is going, then at what it is clicking
-                gx, gy = (a["x"] - a["fx"], a["y"] - a["fy"]) if now - a["t0"] < a["dur"] else (x - cx, y - cy)
-            else:  # at home: it watches your mouse, like it's keeping you company
-                mx, my = getattr(self, "mouse", (x, y))
-                gx, gy = mx - cx, my - cy
-            g = math.hypot(gx, gy) or 1
-            near = min(1.0, g / (R * 6))  # a mouse right next to it gets a smaller glance than one across the screen
-            want = (gx / g * R * 0.11 * near, gy / g * R * 0.11 * near)
-            self.gaze = tuple(o + (w_ - o) * 0.35 for o, w_ in zip(getattr(self, "gaze", want), want))  # eased
-            lx, ly = self.gaze
-            happy = (busy and a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.45) or self.held is not None
-            wide = 1.18 if mode == "listening" else 1.0
-            for ex in (-0.34, 0.30):
-                ex, ey = cx + ex * R, cy + 0.04 * R
-                if mode == "paused":  # eyes closed: resting
-                    c.create_line(ex - R * 0.15, ey, ex + R * 0.15, ey, fill="#06222b", width=max(2, px(1.6)),
-                                  capstyle="round")
-                elif happy:  # ^ ^
-                    c.create_line(ex - R * 0.17, ey + R * 0.07, ex, ey - R * 0.1, ex + R * 0.17, ey + R * 0.07,
-                                  fill="#06222b", width=max(2, px(1.8)), capstyle="round", joinstyle="round")
-                else:
-                    c.create_oval(ex - R * 0.17 * wide, ey - R * 0.23 * wide, ex + R * 0.17 * wide, ey + R * 0.23 * wide,
-                                  fill="#ffffff", outline="")
-                    c.create_oval(ex + lx - R * 0.1, ey + ly - R * 0.1, ex + lx + R * 0.1, ey + ly + R * 0.1,
+        home = not busy and self.held is None and not late  # resting by the pill: it has a life of its own
+        sprite = getattr(self, "sprite", None)
+        act = self.buddy_act(now, mode, R) if home else \
+            self.buddy_stow(now, mode, R) if busy and sprite and sprite.enabled else None
+        if sprite and sprite.enabled:  # the real thing: painted with soft light, in its own see-through window
+            self.paint_buddy(now, x, y, cx, cy, R, busy, home, act, mode)
+            if home and (self.grabbable or self.held is not None):  # under it: catches your press to pick it up
+                hx_ = cx + self.buddy_art.sm.get("0:x", 0.0)
+                c.create_oval(hx_ - R * 0.7, cy - R * 0.7, hx_ + R * 0.7, cy + R * 0.7, fill="#5b4fc4", outline="")
+        else:  # no layered windows here: the flat tk orb
+            if act:  # a shadow on the ground: it stays put and shrinks as the buddy hops
+                dx, dy = act["dx"], act["dy"]
+                sw = R * 0.7 * (1 - min(0.5, -dy / (R * 1.6)))
+                c.create_oval(cx + dx - sw, cy + R + px(1.5), cx + dx + sw, cy + R + px(3.5), fill="#3a4055", outline="")
+            else:
+                c.create_polygon([v + 3 * S for v in body], fill="#02060a", outline="")  # soft shadow: lifts it off the page
+            mark = c.create_line(0, 0, 0, 0, state="hidden")  # everything after this is the buddy itself
+            if late:  # leaving: one dim shape, no detail
+                c.create_polygon(body, fill=DARK, outline=DIM, width=px(1.2))
+            else:  # lit from the top left: three shades and a highlight make it read as a little glass sphere
+                c.create_polygon(body, fill="#0a93ad", outline="")
+                for k, (scale, off, col) in enumerate(((0.86, 0.12, "#17bcd6"), (0.66, 0.24, "#3fe0f5"),
+                                                       (0.38, 0.40, "#8ff4ff"))):
+                    rr, ox, oy = R * scale, cx - R * off, cy - R * off
+                    c.create_oval(ox - rr, oy - rr, ox + rr, oy + rr, fill=col, outline="")
+                hx, hy = cx - R * 0.48, cy - R * 0.52
+                c.create_oval(hx - R * 0.2, hy - R * 0.13, hx + R * 0.2, hy + R * 0.13, fill="#effeff", outline="")
+                c.create_polygon(body, fill="", outline="#c9fbff", width=max(1, px(1)))
+                # the face: it looks where it is heading, squints happily when it clicks, blushes a little, listens with
+                # wide eyes, closes them when paused, and moves its mouth while it speaks
+                if busy:  # out working: it looks where it is going, then at what it is clicking
+                    gx, gy = (a["x"] - a["fx"], a["y"] - a["fy"]) if now - a["t0"] < a["dur"] else (x - cx, y - cy)
+                elif act and act["look"]:  # busy with something of its own: it looks at that
+                    gx, gy = act["look"]
+                else:  # at home: it watches your mouse, like it's keeping you company
+                    mx, my = getattr(self, "mouse", (x, y))
+                    gx, gy = mx - cx, my - cy
+                g = math.hypot(gx, gy) or 1
+                near = min(1.0, g / (R * 6))  # a mouse right next to it gets a smaller glance than one across the screen
+                want = (gx / g * R * 0.11 * near, gy / g * R * 0.11 * near)
+                self.gaze = tuple(o + (w_ - o) * 0.35 for o, w_ in zip(getattr(self, "gaze", want), want))  # eased
+                lx, ly = self.gaze
+                happy = (busy and a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.45) or self.held is not None or (
+                    act and act["happy"])
+                wide = 1.18 if mode == "listening" else 1.0
+                for ex in (-0.34, 0.30):
+                    ex, ey = cx + ex * R, cy + 0.04 * R
+                    if mode == "paused" or (act and act["blink"] and not happy):  # eyes closed: resting, or a blink
+                        c.create_line(ex - R * 0.15, ey, ex + R * 0.15, ey, fill="#06222b", width=max(2, px(1.6)),
+                                      capstyle="round")
+                    elif happy:  # ^ ^
+                        c.create_line(ex - R * 0.17, ey + R * 0.07, ex, ey - R * 0.1, ex + R * 0.17, ey + R * 0.07,
+                                      fill="#06222b", width=max(2, px(1.8)), capstyle="round", joinstyle="round")
+                    else:
+                        c.create_oval(ex - R * 0.17 * wide, ey - R * 0.23 * wide, ex + R * 0.17 * wide, ey + R * 0.23 * wide,
+                                      fill="#ffffff", outline="")
+                        c.create_oval(ex + lx - R * 0.1, ey + ly - R * 0.1, ex + lx + R * 0.1, ey + ly + R * 0.1,
+                                      fill="#06222b", outline="")
+                    c.create_oval(ex - R * 0.13, ey + R * 0.3, ex + R * 0.09, ey + R * 0.4, fill="#ff9ec0", outline="")
+                if mode == "speaking":  # a small mouth driven by her live speaking audio (falls back to gentle pulse)
+                    v = self.t.voice
+                    amp = v.speak_level if (v and getattr(v, "speak_level", 0.0) > 0.01) else (0.5 + 0.5 * math.sin(now * 15)) * 0.4
+                    open_ = R * (0.04 + 0.14 * amp)
+                    c.create_oval(cx - R * 0.12, cy + R * 0.36 - open_, cx + R * 0.12, cy + R * 0.36 + open_,
                                   fill="#06222b", outline="")
-                c.create_oval(ex - R * 0.13, ey + R * 0.3, ex + R * 0.09, ey + R * 0.4, fill="#ff9ec0", outline="")
-            if mode == "speaking":  # a small mouth driven by her live speaking audio (falls back to gentle pulse)
-                v = self.t.voice
-                amp = v.speak_level if (v and getattr(v, "speak_level", 0.0) > 0.01) else (0.5 + 0.5 * math.sin(now * 15)) * 0.4
-                open_ = R * (0.04 + 0.14 * amp)
-                c.create_oval(cx - R * 0.12, cy + R * 0.36 - open_, cx + R * 0.12, cy + R * 0.36 + open_,
-                              fill="#06222b", outline="")
-        if self.voice_mode(now) == "working" and not late:  # still busy: an arc runs round the orb
-            spin, rr = (0 if reduce_motion() else now * 260 % 360), R + px(5)
-            c.create_arc(cx - rr, cy - rr, cx + rr, cy + rr, start=spin, extent=90, style="arc", outline=CYAN,
-                         width=px(2))
+            if act:
+                self.buddy_props(c, act, cx, cy, R)
+                if act["sx"] != 1 or act["sy"] != 1 or act["dx"] or act["dy"]:
+                    for item in c.find_all():
+                        if item > mark:  # squash and stretch about its feet, then step and hop
+                            c.scale(item, cx, cy + R, act["sx"], act["sy"])
+                            c.move(item, act["dx"], act["dy"])
         if busy and a["label"]:
             tx, ty = cx + R + px(10), cy  # beside the orb, never on top of what it is clicking
             tid = c.create_text(tx + px(22), ty, text=a["label"], anchor="w", fill=SUB if late else TEXT,
@@ -8958,6 +12274,312 @@ class HUD:
             body = c.create_polygon(pts, smooth=True, fill=BG, outline=DIM if late else CYAN, width=px(1.4))
             c.tag_lower(body, tid)
             self.draw_icon(c, a["icon"], tx + px(10), ty, DIM if late else CYAN)
+
+    def paint_buddy(self, now, x, y, cx, cy, R, busy, home, act, mode):
+        """Hand the pose to the painter and put the picture where the buddy is: its tip on (x, y) when it's out
+        acting, resting by the pill otherwise. Resting it paints 24 times a second, playing 30, else every frame."""
+        a, v, art = AGENT, self.t.voice, self.buddy_art
+        kind = act["kind"] if act else mode
+        if now - getattr(self, "_lock_q", -9) > 1.0:  # nobody can see it (locked, screen saver): it isn't drawn
+            self._lock_q, self._locked = now, desktop_locked()
+        if self._locked and not busy:
+            return
+        fps = (act.get("fps", 30) if kind == "life" else
+               24 if (home and self.held is None and kind in ("idle", "paused")) else 0)
+        if fps and now - getattr(self, "_buddy_t", -9) < 1 / fps:
+            return
+        self._buddy_t = now
+        happy = self.held is not None or (busy and a["click_at"] > 0 and 0 <= now - a["click_at"] < 0.45)
+        bodies = act["bodies"] if act else [_B()]
+        b0 = dict(bodies[0], **({"eyes": "happy"} if happy else {}))
+        if b0["look"] is None:  # out acting it looks where it's going; at home it keeps an eye on your mouse
+            if busy:
+                gx, gy = (a["x"] - a["fx"], a["y"] - a["fy"]) if now - a["t0"] < a["dur"] else (x - cx, y - cy)
+            else:
+                mx, my = getattr(self, "mouse", (cx, cy))
+                gx, gy = mx - cx, my - cy
+            g = math.hypot(gx, gy) or 1
+            near = min(1.0, g / (R * 6))  # a mouse right next to it gets a smaller glance than one across the screen
+            b0["look"], b0["follow"] = (gx / g * near, gy / g * near), True
+
+        def unit(b):  # the twin looks at its other half unless it's looking at something
+            lk = b["look"] or (b0["x"] - b["x"], 0.0)
+            g = math.hypot(*lk) or 1
+            return dict(b, look=(lk[0] / g, lk[1] / g))
+        img = art.frame(now, {"bodies": [unit(b0)] + [unit(b) for b in bodies[1:]], "props": act["props"] if act else [],
+                              "kind": kind, "t": act["t"] if act else 0.0,
+                              "ball": act.get("ball", (0.0, 0.0)) if act else (0.0, 0.0), "mode": mode,
+                              "level": (v.level if v and mode == "listening" else 0.0),
+                              "voice": v.mouth_now() if v and mode == "speaking" else None,
+                              "tip": (x - cx, y - cy) if busy else None, "calm": reduce_motion(), "home": home}, R)
+        self.sprite.show(img, cx - art.cx, cy - art.cy, now)
+
+    def buddy_act(self, now, mode, R):
+        """What the buddy does at home by the pill. While she thinks it ponders, strolls about and juggles, in turn
+        (it paints at its easel while she draws); it perks up as she listens, keeps still and looks at you as she speaks (only its mouth moves, with her voice), dozes
+        when paused, squishes happily when a job is done, and when there's nothing to do it lives its own life
+        (buddy_life). Physical motion (hops arc like a thrown thing, squash on landing, stretch on take-off); with
+        reduced motion it only blinks and shows its props, standing still."""
+        calm = reduce_motion()
+        if getattr(self, "_bud_mode", None) != mode:
+            if getattr(self, "_bud_mode", None) == "working":
+                self._joy_at = now  # a job just finished
+            self._bud_mode, self._acted = mode, False
+        drawing = getattr(self.t, "painting", False) and not calm
+        P = getattr(self, "_paint", None)
+        if drawing and P is None:  # she's drawing: it paints at its easel all the while
+            P = self._paint = {"t0": now, "end": None, "last": now}
+            W = getattr(self, "_work", None)
+            if W and W["cut"] is None:  # its laptop goes back into it first
+                W["cut"], P["t0"], self._acted = now - W["t0"], now + 0.45, True
+        elif P and not drawing and P["end"] is None:  # the drawing's done: it finishes, shakes the paint off, admires it
+            P["end"] = max(_paint_t(6), now - P["t0"])
+        if P:
+            W = getattr(self, "_work", None)
+            if W and W["cut"] is not None and now - W["t0"] < min(W["act"][2], W["cut"] + 0.45):
+                name, _, D, fn, v = W["act"]
+                bods, props = fn(now - W["t0"], D, dict(v, cut=W["cut"]))
+                P["last"] = now
+                return self._legacy({"kind": "life", "t": now - W["t0"], "bodies": bods, "props": props}, now, R)
+            self._work = None
+            if mode == "speaking":  # she speaks: it holds still, only its mouth moving (its clock waits)
+                P["t0"] += now - P["last"]
+            P["last"] = now
+            t = now - P["t0"]
+            end = 1e9 if P["end"] is None else P["end"]
+            if t < end + 3.2:
+                bods, props = mv_paint(t, end + 3.2, {"dir": "right", "n": 6, "end": end})
+                if mode == "speaking":  # it stops painting and looks at you while she speaks
+                    bods[0]["look"] = (0.0, 0.0)
+                return self._legacy({"kind": "life", "t": t, "bodies": bods, "props": props}, now, R)
+            self._paint = None
+        W = getattr(self, "_work", None)
+        if mode == "working" and not calm:  # she thinks and works: it busies itself, one little story after another
+            if W is None or W["cut"] is not None or now - W["t0"] >= W["act"][2] + 1.5:  # a breath between
+                W = self._work = {"act": self._work_go(), "t0": now, "cut": None}
+        elif W and W["cut"] is None:  # she's done: it puts its things away, quickly
+            W["cut"] = now - W["t0"]
+        if W:
+            name, _, D, fn, v = W["act"]
+            t = now - W["t0"]
+            if t < (D if W["cut"] is None else min(D, W["cut"] + 0.45)):
+                bods, props = fn(t, D, dict(v, cut=W["cut"]))
+                if mode == "speaking":  # and looks at you
+                    bods[0]["look"] = (0.0, 0.0)
+                return self._legacy({"kind": "life", "t": t, "bodies": bods, "props": props}, now, R)
+            if W["cut"] is not None:
+                self._work = None
+                if W["cut"] < D:  # then its happy squish
+                    self._joy_at = now
+        life = self.buddy_life(now, mode, calm)
+        if life:
+            return self._legacy(life, now, R)
+        b = _B()
+        act = {"kind": mode, "t": 0.0, "bodies": [b], "props": []}
+        joy = now - getattr(self, "_joy_at", -9)
+        if mode != "working" and joy < 1.0:  # done: a crouch to gather itself, then a happy squish in place, sparkles
+            if joy < 0.12:  # anticipation
+                k = math.sin(math.pi / 2 * joy / 0.12)
+                b.update(eyes="happy", mouth="grin", sy=1 - 0.12 * k, sx=1 + 0.08 * k)
+            else:
+                u = (joy - 0.12) / 0.88
+                k = math.sin(math.pi * min(1.0, u / 0.4)) * (1 - u)  # it stretches up happily and settles (no hop)
+                b.update(eyes="happy", mouth="grin", sy=1 + 0.08 * k, sx=1 - 0.05 * k)
+                act["t"] = u
+            act["kind"] = "joy"
+            self._easing = True
+        elif mode == "working":  # between its little jobs: a breath, eyes on your mouse
+            b.update(sy=1 + 0.02 * math.sin(now * 2.1), sx=1 - 0.01 * math.sin(now * 2.1))
+        elif mode == "listening":  # all ears: it leans in, eyes wide, and its fur and body swell with your voice
+            v = self.t.voice
+            self._lv = e = getattr(self, "_lv", 0.0) + (min(1.0, (v.level if v else 0.0) * 2.2) - getattr(self, "_lv", 0.0)) * 0.3
+            b.update(sy=1.04 + 0.06 * e, sx=0.98 - 0.03 * e, fluff=0.2 + 0.8 * e, eyes="wide", look=(0.0, 0.25),
+                     y=-0.04 * e)
+            act["t"] = now
+        elif mode == "paused":  # dozing: slow breaths, z's drifting up
+            b.update(sy=1 + 0.025 * math.sin(now * 1.3), mouth="closed")
+            act["t"] = now
+        if mode == "speaking":  # it stays put and looks at you (eyes front, face square on); only its mouth moves
+            b["look"] = (0.0, 0.0)
+        if calm:  # reduced motion: standing still; it keeps blinking and showing what it's doing
+            b.update(x=0.0, y=0.0, sx=1.0, sy=1.0)
+        return self._legacy(act, now, R)
+
+    @staticmethod
+    def _legacy(act, now, R):
+        """The same pose for the flat tk buddy (no layered windows): its first body, in pixels."""
+        b = act["bodies"][0]
+        act.update(dx=b["x"] * R, dy=b["y"] * R, sx=b["sx"], sy=b["sy"], happy=b["eyes"] == "happy",
+                   look=None if b["look"] is None else (b["look"][0] * R, b["look"][1] * R),
+                   blink=b["eyes"] == "closed" or now % 4.3 < 0.13)
+        return act
+
+    def buddy_life(self, now, mode, calm):
+        """Its life at home when there's nothing to do, paced like a good idle in a game, never in your way:
+        - just after you used her: only breathing, blinking and watching your mouse;
+        - 5 seconds on (BUDDY_PAUSE_S): its acts, one after another with a short rest between (a book, bubbles, a
+          song, juggling, bubble gum, a seedling...), never the same twice running;
+        - 20 to 40 seconds (BUDDY_AWAY_S, a new pick each time) without a word to her, nothing full screen: it
+          finishes its act, splits in two and the pair play: two games, then a breather, a rest between each; every game comes up before any
+          comes again, and every outcome in turn (a six, then bowled...). Ten minutes on they settle down: quiet acts
+          (reading together, bubbles, hide and seek), long rests;
+        - the moment she's needed (you call her), they rush together and merge into one.
+        Returns the pose, or None when her mode has its own."""
+        L = getattr(self, "_life", None)
+        if L is None or now - L["seen"] > 0.5:  # new, or it was away (out acting, carried about): start fresh
+            L = self._life = {"act": None, "t0": now, "speed": 1.0, "duo": False, "next": now, "flip": False,
+                              "q": -9.0, "away": False, "busy_at": now, "idle": 0.0, "games": 0,
+                              "after": random.uniform(*BUDDY_AWAY_S), "fidget": now + random.uniform(60, 120)}
+        L["seen"] = now
+        mode = "idle" if mode in ("off", "loading") else mode  # her voice warming up: still nothing to do
+        if mode != "idle":
+            L["busy_at"], L["after"] = now, random.uniform(*BUDDY_AWAY_S)
+        if calm:  # reduced motion: no acts, no twin
+            L.update(act=None, duo=False)
+            return None
+        if now - L["q"] > 0.4:  # are you there? (the PC's last input, checked a few times a second)
+            L["q"], L["idle"] = now, system_idle_s()
+            L["away"] = mode == "idle" and now - L["busy_at"] >= L["after"] and screen_free()
+        cur = L["act"]
+        kind = cur[1] if cur else None
+        tired = now - L["busy_at"] >= BUDDY_TIRED_S
+        if L["duo"] and not L["away"] and kind not in ("split", "merge"):  # she's needed (or a film's on): merge
+            cur = self._life_go(L, now, "merge", speed=1.0 if mode == "idle" else 1.7)
+        elif kind in ("solo", "work") and mode != "idle":  # she's needed: it drops what it was doing
+            cur = L["act"] = None
+        if cur is None and mode == "idle" and now >= L["next"]:
+            if L["duo"]:  # two games, then a breather; ten minutes on, quiet reading
+                n = L["games"]
+                L["games"] += 1
+                cur = self._life_go(L, now, "duo", name=self._deck("rest", self._RESTFUL) if tired else
+                                    self._deck("breaks", self._BREAKS) if n % 3 == 2 else self._deck("games", self._GAMES))
+            elif L["away"]:
+                L["games"] = 0
+                cur = self._life_go(L, now, "split")
+            elif now - L["busy_at"] >= BUDDY_PAUSE_S:  # a while since you used her: its acts, one after another
+                cur = self._life_go(L, now, "solo", name=self._deck("pause", self._PAUSE))
+            elif L["idle"] >= 3 and now >= L["fidget"]:  # while you work: rarely, small, in place
+                cur = self._life_go(L, now, "solo", name=self._deck("fidget", self._FIDGETS))
+        if cur:
+            name, kind, D, fn, v = cur
+            t = (now - L["t0"]) * L["speed"]
+            if t < D:
+                bodies, props = fn(t, D, v)
+                if L["flip"] and kind not in ("solo", "work"):
+                    bodies, props = _flip(bodies, props)
+                self._easing = self._easing or kind in ("split", "merge")  # the big moments get 60 fps
+                return {"kind": "life", "t": t, "bodies": bodies, "props": props, "fps": 20 if name in _QUIET else 30}
+            L["act"] = None
+            L["duo"] = L["duo"] if kind not in ("split", "merge") else kind == "split"
+            L["fidget"] = max(L["fidget"], now + random.uniform(60, 120))
+            L["next"] = now + (random.uniform(10, 18) if L["duo"] and tired else  # a rest between
+                               random.uniform(4, 6) if L["duo"] else random.uniform(2.5, 4.5))
+        if mode != "idle":
+            return None
+        br = math.sin(now * 2.1)  # resting between acts: breathing, and now and then a glance (at uneven times)
+        glance = (-1.0 if now % 19 < 1.3 else 1.0 if (now + 7) % 29 < 1.3 else 0.0)
+        if L["duo"]:
+            a, b = _duo(a_sy=1 + 0.022 * br, a_sx=1 - 0.012 * br, b_sy=1 + 0.022 * math.sin(now * 2.1 + 1.3))
+            if glance:
+                a["look"] = b["look"] = (0.0, 0.3)  # both glance out at the room
+            bodies = _flip([a, b], [])[0] if L["flip"] else [a, b]
+            return {"kind": "life", "t": 0.0, "bodies": bodies, "props": [], "fps": 20}
+        b = _B(sy=1 + 0.022 * br, sx=1 - 0.012 * br)
+        if glance:
+            b["look"] = (glance, -0.15)
+        return {"kind": "idle", "t": 0.0, "bodies": [b], "props": []}
+
+    _FIDGETS = ("look around", "yawn")  # while you work: small and in place
+    _PAUSE = ("read", "bubble", "sing", "juggle", "firefly", "count stars", "balloon", "gum", "plant")  # calm ones
+    _GAMES = ("cricket", "balloon pop", "tug of war", "ping-pong", "basketball", "keepy-uppy", "catch")
+    _BREAKS = ("reading together", "high five", "bubble pass", "hide and seek", "seesaw", "leapfrog")  # between games
+    _RESTFUL = ("reading together", "bubble pass", "hide and seek")  # away a long while: quiet ones, long rests
+    _WORK = ("laptop",)  # while she thinks: at its laptop, the whole time
+    _DESK = ("notes", "gum", "plant")  # once she's at work on the screen, between her steps: other little jobs
+    _TAPS = _PAUSE + _FIDGETS + ("hops", "dance", "head ball", "kick", "star catch", "slide", "sneeze", "fluff shake",
+                                 "peek", "turn around", "jelly", "big jump")  # you tapped it: anything goes
+
+    def _deck(self, key, items):
+        """The next of items, dealt like a shuffled deck: each comes once before any comes again, and never the same
+        twice in a row (not across a reshuffle either). Kept for as long as ZEHEN runs."""
+        decks = self.__dict__.setdefault("_decks", {})
+        d = decks.setdefault(key, {"left": [], "last": None})
+        d["left"] = [x for x in d["left"] if x in items]
+        if not d["left"]:
+            d["left"] = random.sample(list(items), len(items))
+            if len(d["left"]) > 1 and d["left"][-1] == d["last"]:  # dealt from the end
+                d["left"][0], d["left"][-1] = d["left"][-1], d["left"][0]
+        d["last"] = d["left"].pop()
+        return d["last"]
+
+    def _life_go(self, L, now, kind, name=None, speed=1.0):
+        """Start an act: the one named (else the only act of this kind: split, merge), in its next variation (a six,
+        then bowled, then...)."""
+        moves = [m for m in BUDDY_MOVES if (m[0] == name if name else m[1] == kind)]
+        cur = self._room(moves[self._deck("v:" + moves[0][0], range(len(moves)))])
+        L.update(act=cur, t0=now, speed=speed)
+        if kind == "split":  # the twin goes left, away from the pill, unless that's off the screen
+            L["flip"] = AGENT["home"][0] + (1.25 - 5.2) * 15 * self.s < 0
+        trace("buddy", cur[0], cur[4] or "")
+        return cur
+
+    def _work_go(self):
+        """Its next little job while she works, in its next variation, its things set out where there's room."""
+        name = self._deck("desk", self._DESK) if getattr(self, "_acted", False) else self._deck("work", self._WORK)
+        moves = [m for m in BUDDY_MOVES if m[0] == name]
+        cur = self._room(moves[self._deck("v:" + name, range(len(moves)))])
+        trace("buddy", name, cur[4])
+        return cur
+
+    def _room(self, m):
+        """An act whose things stand beside it, turned to the side with room on the screen."""
+        name, kind, D, fn, v = m
+        room, hx = 2.0 * 15 * self.s, AGENT["home"][0]
+        if v.get("dir") == "left" and hx - room < 0 or v.get("dir") == "right" and hx + room > getattr(self, "W", 1e9):
+            v = dict(v, dir="right" if v["dir"] == "left" else "left")
+        return name, kind, D, fn, v
+
+    def buddy_tap(self, now):
+        """You tapped the resting buddy: it plays one of its acts. (It only ever splits in two when you're away.)"""
+        L = getattr(self, "_life", None)
+        if L is None or reduce_motion():
+            return
+        L["seen"] = now
+        if not L["duo"] and (L["act"] is None or L["act"][1] in ("solo", "work")):
+            self._life_go(L, now, "solo", name=self._deck("taps", self._TAPS))
+
+    def buddy_stow(self, now, mode, R):
+        """Off to act on the screen with its laptop out: the lid snaps shut and the laptop flies back into it on the
+        way. Back home, she's at work now, not thinking: it does other little jobs between her steps."""
+        W = getattr(self, "_work", None)
+        if W is None:
+            return None
+        self._acted = True
+        if W["cut"] is None:
+            W["cut"] = now - W["t0"]
+        name, _, D, fn, v = W["act"]
+        t = now - W["t0"]
+        if t >= min(D, W["cut"] + 0.45):
+            self._work = None
+            return None
+        props = fn(t, D, dict(v, cut=W["cut"]))[1]
+        return self._legacy({"kind": mode, "t": t, "bodies": [_B()], "props": props}, now, R)
+
+    def buddy_props(self, c, act, cx, cy, R):
+        """The buddy's little things: the z's of a doze, sound rings."""
+        px, kind, t, calm = self.px, act["kind"], act["t"], reduce_motion()
+        if kind == "paused":
+            for k in range(2):
+                f = 0.3 + 0.4 * k if calm else (t * 0.35 + k * 0.5) % 1
+                c.create_text(cx + R * (0.8 + 0.6 * f), cy - R * (0.7 + 1.1 * f), text="z", fill=L_VIOLET,
+                              font=self.font(int(7 + 5 * f), True))
+        elif kind == "listening":
+            for k in range(2):
+                f = 0.5 if calm else (t * 1.1 + k * 0.5) % 1
+                rr = R * (1.15 + 0.45 * f)
+                for start in (-35, 145):  # both sides, like it's all ears
+                    c.create_arc(cx - rr, cy - rr, cx + rr, cy + rr, start=start, extent=70, style="arc",
+                                 outline=mix(L_CYAN, L_VIOLET, f), width=max(1, px(2.2 * (1 - f) + 0.6)))
 
     def draw_pointer(self, c, s, now):
         px = self.px
@@ -8984,11 +12606,77 @@ class HUD:
     def mono(self, size, bold=False):
         return ("Consolas", self.px(size) * -1, "bold" if bold else "normal")
 
+    def gear_img(self, on, ang):
+        """The settings gear on the pill: eight teeth round a hub, cyan into violet, on its own little disc. Drawn
+        smooth (4x, then scaled down) over the pill's own colours, so its edges are soft with no see-through fringe;
+        cached by hover and angle (1.5 degree steps; its eight teeth repeat every 45), a few kilobytes in all."""
+        key, cache = (on, round(ang / 1.5)), self.__dict__.setdefault("_gears", {})
+        if key in cache:
+            return cache[key]
+        n, S = self.px(28), 4 * self.s
+        N, c0 = n * 4, n * 2.0
+        hexc = lambda h: np.array([int(h[i:i + 2], 16) for i in (1, 3, 5)], np.float32)
+        img = np.empty((N, N, 3), np.float32)
+        img[:] = hexc(PILL_FACE)
+
+        def put(col, draw):
+            m = np.zeros((N, N), np.uint8)
+            draw(m)
+            a_ = m.astype(np.float32)[..., None] * (1 / 255)
+            img[:] = img * (1 - a_) + col * a_
+        ctr, disc = (int(c0 * 16), int(c0 * 16)), hexc("#2c3248" if on else "#262c3f")
+        yy, xx = np.mgrid[0:N, 0:N].astype(np.float32)
+        f = np.clip((xx + yy) / (2 * N) * 1.6 - 0.3, 0, 1)[..., None]  # cyan at the top left into violet
+        grad = hexc(L_CYAN) * (1 - f) + hexc(L_VIOLET) * f
+        if on:  # pointed at: a soft halo of light round its disc
+            m = np.zeros((N, N), np.float32)
+            cv2.circle(m, ctr, int(12.3 * S * 16), 1.0, max(1, int(1.4 * S)), cv2.LINE_AA, 4)
+            m = cv2.GaussianBlur(m, (0, 0), 0.8 * S)[..., None] * 0.9
+            img[:] = img * (1 - m) + grad * m
+        put(disc, lambda m: cv2.circle(m, ctr, int(12 * S * 16), 255, -1, cv2.LINE_AA, 4))
+        put(hexc(L_VIOLET if on else LINE_L), lambda m: cv2.circle(m, ctr, int(12 * S * 16), 255, max(1, int(S)),
+                                                                     cv2.LINE_AA, 4))
+        th = np.linspace(0, 2 * np.pi, 720, endpoint=False)
+        d = np.abs((th - math.radians(ang) + np.pi / 8) % (np.pi / 4) - np.pi / 8)  # from the nearest tooth's middle
+        rad = np.interp(d, (math.radians(11), math.radians(17)), (7.6, 5.6)) * S  # flat tops, sloping flanks
+        teeth = np.round(np.stack([c0 + rad * np.cos(th), c0 + rad * np.sin(th)], 1) * 16).astype(np.int32)
+        put(grad + (255 - grad) * (0.18 if on else 0.0), lambda m: cv2.fillPoly(m, [teeth], 255, cv2.LINE_AA, 4))
+        put(disc, lambda m: cv2.circle(m, ctr, int(2.5 * S * 16), 255, -1, cv2.LINE_AA, 4))  # the hub
+        small = cv2.resize(img, (n, n), interpolation=cv2.INTER_AREA)
+        png = cv2.imencode(".png", np.clip(small[..., ::-1] + 0.5, 0, 255).astype(np.uint8))[1]
+        cache[key] = tk.PhotoImage(data=base64.b64encode(png.tobytes()).decode(), master=self.pc)
+        return cache[key]
+
+    BLOOM_S, FOLD_S = 0.5, 0.3  # the panel opening out of the gear, and folding back into it
+    GEAR_SPIN = 150.0  # degrees a second the gear spins while you point at it
+
+    def bloom_rgn(self, w, h, ox, oy, u, opening=True):
+        """While the panel blooms out of the gear (u 0 -> 1 of the way) or folds back into it, only a flower of it
+        shows: eight petals (the gear's teeth) round the gear, growing and turning, rounding out into the whole panel
+        as they open. A window region, so Windows does the clipping (under a millisecond) and nothing is redrawn.
+        u None: all of it."""
+        if sys.platform != "win32":
+            return
+        hwnd = u32.GetParent(self.panel.winfo_id())
+        if u is None:
+            u32.SetWindowRgn(hwnd, None, True)
+            return
+        e = 1 - (1 - u) ** 3  # ease-out: quick to answer your click, soft as it lands
+        k, petal = (e, 1 - u) if opening else (1 - e, u)  # the petals show the whole way, rounding out at the end
+        reach, r0 = max(math.hypot(x - ox, y - oy) for x in (0, w) for y in (0, h)) + 2, self.px(13)
+        r, amp = r0 + (reach - r0) * k, 0.3 * petal
+        turn = math.radians(getattr(self, "_gear_a", 0.0)) + math.pi / 4 * petal  # a tooth's turn as it opens
+        pts = []
+        for i in range(96):
+            th = i / 96 * 2 * math.pi
+            rr = r * (1 - amp + amp * math.cos(8 * (th - turn)))
+            pts += [round(ox + rr * math.cos(th)), round(oy + rr * math.sin(th))]
+        u32.SetWindowRgn(hwnd, g32.CreatePolygonRgn((ctypes.c_long * len(pts))(*pts), 96, 2), True)  # Windows owns it
+
     def chip(self, x0, y0, x1, y1, r=10, fill=CHIP, outline="", tags=(), width=1, state="normal"):
-        """Rounded rectangle on the side panel (a smoothed polygon: tk has no rounded rectangles)."""
-        pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1,
-               x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-        return self.pc.create_polygon(pts, smooth=True, fill=fill, outline=outline, width=width, tags=tags,
+        """Rounded rectangle on the side panel, with truly circular corners (tk has no rounded rectangles, and a
+        smoothed polygon gives squarish ones), so a capsule is a real capsule and the rim's light follows its edge."""
+        return self.pc.create_polygon(round_pts(x0, y0, x1, y1, r), fill=fill, outline=outline, width=width, tags=tags,
                                       state=state)  # "disabled": for rims and decoration, so clicks reach what's under
 
     def voice_mode(self, now):
@@ -9058,7 +12746,7 @@ class HUD:
                 if mode == "idle" else "waking up")
         return ("TRACKING", idle, GREEN) if s.hands else ("SHOW YOUR HAND", idle, AMBER)
 
-    def draw_wave(self, c, x, cy, mode, now, col, hands=False, tags=()):
+    def draw_wave(self, c, x, cy, mode, now, col, hands=False, tags=(), grad=False):
         """Five bars that move like the voice: they follow the mic when listening, ripple when working, swell
         when speaking, and just breathe when idle. Each eases toward its target, so nothing ever jumps."""
         px, v = self.px, self.t.voice
@@ -9074,56 +12762,253 @@ class HUD:
                 3.5 + 1.8 * math.sin(now * 1.7 + i * .7))
             self.bars[i] += (target - self.bars[i]) * 0.35
             h, bx = self.bars[i] * self.s, x + i * px(7)
-            self.chip(bx, cy - h / 2, bx + px(3), cy + h / 2, px(1.5), fill=col, tags=tags, state="disabled")
+            if grad:  # cyan, violet, pink: already the light palette
+                fill, t = mix(mix(L_CYAN, L_VIOLET, i / 4), L_PINK, max(0.0, i / 4 - 0.5) * 2), (*tags, "raw")
+            else:
+                fill, t = col, tags
+            self.chip(bx, cy - h / 2, bx + px(3), cy + h / 2, px(1.5), fill=fill, tags=t, state="disabled")
 
-    def draw_panel(self, s, now):
-        c, px = self.pc, self.px
-        full = self.tut is not None or (self.open and not s.mode)
-        tw = px(316 if full else 248)
-        c.delete("all")
-        mode = self.voice_mode(now)
-        label, detail, col = self.status(s, now)
-        # fluid size: the window eases toward its target instead of snapping, so opening and folding flow
-        if self.cw is None:
-            self.cw, self.ch = tw, px(46)
-        self.cw += (tw - self.cw) * 0.34
-        w = int(self.cw)
+    def draw_rim(self, c, w, h, now, mode, col):
+        """A comet of light running round the pill's edge, in ZEHEN's cyan-violet-pink: slow while she waits,
+        quicker as she listens, quickest while she works; paused, it rests."""
+        px = self.px
+        speed = {"listening": 0.45, "speaking": 0.35, "working": 0.9, "enrolling": 0.45, "paused": 0.0,
+                 "off": 0.0, "loading": 0.6}.get(mode, 0.16)
+        w, r, inset = w - 1, (h - 1) / 2, 2.6  # inside the capsule's edge
+        straight = max(1.0, w - 2 * r)
+        total = 2 * straight + 2 * math.pi * r
+
+        def at(d):  # a point d along the capsule's edge, clockwise from the top-left of the straight
+            d %= total
+            if d < straight:
+                return r + d, inset
+            d -= straight
+            if d < math.pi * r:
+                a = -math.pi / 2 + d / r
+                return w - r + (r - inset) * math.cos(a), r + (r - inset) * math.sin(a)
+            d -= math.pi * r
+            if d < straight:
+                return w - r - d, h - inset
+            a = math.pi / 2 + (d - straight) / r
+            return r + (r - inset) * math.cos(a), r + (r - inset) * math.sin(a)
+        frac = getattr(self, "_rim_frac", None)
+        if frac is not None:  # a download: the edge fills up with it, amber, from the top left
+            n = max(1, int(36 * frac))
+            for i in range(n):
+                a, b = at(total * frac * i / n), at(total * frac * (i + 1) / n)
+                c.create_line(*a, *b, fill=mix(L_CYAN, "#fbbf24", i / max(1, n)), width=px(2.2), capstyle="round",
+                              state="disabled", tags=("raw", "rim", "live"))
+            return
+        head = (now * speed % 1.0) * total if speed else total * 0.12
+        tail, seg = total * (0.32 if mode == "working" else 0.22), 18
+        for i in range(seg):  # from the faint end of the tail up to the bright head
+            f = (i + 1) / seg
+            a, b = at(head - tail * (1 - i / seg)), at(head - tail * (1 - f))
+            hue = mix(mix(L_CYAN, L_VIOLET, f), L_PINK, max(0.0, f - 0.6) * 2) if mode in ("working", "speaking") else \
+                mix(L_CYAN, L_VIOLET, f * 0.6) if speed else light_ink(col)
+            c.create_line(*a, *b, fill=mix(PILL_FACE, hue, 0.1 + 0.9 * f), width=px(1 + 1.2 * f),
+                          capstyle="round", state="disabled", tags=("raw", "rim", "live"))  # fades into the pill's face
+        if speed > 0.3:
+            self._easing = True  # quick light needs 60 fps; the slow idle drift is smooth at 30
+
+    def _two_columns(self, c, end, w):
+        """The open panel, wide instead of tall: its cards drawn in one column, then the lower half moved up beside
+        the upper half, breaking between two cards nearest the middle."""
+        px = self.px
+        cards = self._cards
+        if len(cards) < 2:
+            self._cols = None
+            return end
+        top = cards[0][1]
+        half = top + (end - top) / 2
+        mark, split = min(cards[1:], key=lambda k: abs(k[1] - half))
+        dx, dy = w - self.col_w, top - split
+        for item in c.find_all():
+            if item >= mark:
+                c.move(item, dx, dy)
+        self._cols = (split, dx, dy)  # for the pointer (hot) and the next frame's cards
+        return max(split, end + dy) + px(4)
+
+    def _build_panel(self, c, s, now, full, label, detail, col, mode, pop, calm, sig):
+        """The still layer of the pill or the panel (see draw_panel); what moves goes in self._live_parts."""
+        px = self.px
+        self._live_full, self._moving = self.tut is not None, False
+        if full and getattr(self, "_gear_on", False):  # the panel took the gear's place: no hand left over it
+            self._gear_on = False
+            c.config(cursor="")
         if full:
-            target_h = self.draw_full(c, s, now, w, label, col, mode)
-        else:  # the pill: one glass capsule, always there, says what you're showing it
-            target_h = px(46)
-            self.draw_wave(c, px(16), target_h / 2, mode, now, col, hands=bool(s.hands) or not self.t.camera_on)
-            c.create_text(px(58), target_h / 2 - (px(8) if detail else 0), text=label, anchor="w", fill=col,
-                          font=self.mono(12, True))
+            for again in (False, True):  # two columns unless it fits in one, decided before anything shows
+                c.delete("all")
+                self._hots, self._live_parts, self._cards, self._in_col2 = [], [], [], False
+                two = self.tut is None and not again and not (
+                    getattr(self, "_one_col", False) and getattr(self, "_one_col_tab", None) == self.tab)
+                w = px(2 * 316 - 14) if two else px(316)
+                if not two:
+                    self._cols = None
+                target_h = self.draw_full(c, s, now, w, label, col, mode)
+                self._one_col_tab = self.tab
+                if self.tut is None:  # one card, or short: one neat column, no empty half
+                    self._one_col = len(self._cards) < 2 or target_h - self._cards[0][1] < px(300)
+                if not (two and self._one_col):
+                    break
+            if two:
+                target_h = self._two_columns(c, target_h, w)
+            h = max(px(60), int(target_h))
+            c.tag_lower(self.chip(0, 0, w - 1, h - 1, px(16), fill=PAPER, outline=LINE_L, state="disabled"))
+            self.cw, self.ch = w, h
+        else:  # the pill: one small capsule, always there, says what you're showing it. Solid, so its gear takes
+            c.delete("all")  # your click (see-through pixels would pass it to the app behind); drag it to move it
+            self._hots, self._live_parts = [], []
+            w, h = int(self.cw), px(38)
+            self.chip(0, 0, w - 1, h - 1, h, fill=PILL_FACE, outline=LINE_L, state="disabled", tags="raw")
+            c.create_line(h / 2, 1.5, w - h / 2, 1.5, fill="#2e3550", state="disabled", tags="raw")
+            c.create_text(px(52), h / 2 - (px(7) if detail else 0), text=label, anchor="w",
+                          fill=mix(col, SUB, pop * 0.7), font=self.mono(11, True))
             if detail:
-                c.create_text(px(58), target_h / 2 + px(9), text=detail[:24], anchor="w", fill=SUB, font=self.mono(9))
-            self.chip(w - px(34), px(11), w - px(10), px(35), px(12), fill=CHIP, outline=HAIR, tags="btn_open_pill")
-            c.create_text(w - px(22), px(23), text="⚙", fill=CYAN, font=self.font(12, True), tags="btn_open_pill")
+                c.create_text(px(52), h / 2 + px(8), text=detail[:20], anchor="w", fill=SUB, font=self.mono(8))
+            gx, gy, on = w - px(20), h / 2, self.hot(w - px(32), 0, w, h)
+            if on != getattr(self, "_gear_on", False):  # a hand over the gear: it's a button
+                self._gear_on = on
+                c.config(cursor="hand2" if on else "")
             frac = self.t.dl
             if frac is None and label == "SETTING UP":
                 cur = self.t.setup.progress()[2]
                 frac = cur["frac"] if cur else None
-            if mode == "working" and frac is not None:
-                c.create_rectangle(px(58), target_h - px(8), w - px(40), target_h - px(6), fill=DARK, outline="")
-                c.create_rectangle(px(58), target_h - px(8), px(58) + (w - px(98)) * frac, target_h - px(6),
-                                   fill=AMBER, outline="")
-            elif mode == "working":  # animated shimmer beam across the pill while she or your AI app works
-                bx0, bx1 = px(58), w - px(40)
-                c.create_rectangle(bx0, target_h - px(5), bx1, target_h - px(3), fill=DARK, outline="")
-                span = max(10, bx1 - bx0)
-                pos = 0.5 if reduce_motion() else (0.5 + 0.36 * math.sin(now * 3.4))
-                seg_w = span * 0.30
-                c.create_rectangle(max(bx0, bx0 + span * pos - seg_w / 2), target_h - px(5),
-                                   min(bx1, bx0 + span * pos + seg_w / 2), target_h - px(3), fill=CYAN, outline="")
-        self.ch += (target_h - self.ch) * 0.34
-        h = int(self.ch)
+            self._rim_frac = frac if mode == "working" else None  # a download fills the rim, no extra line
+            hands, rim = bool(s.hands) or not self.t.camera_on, not calm or self._rim_frac is not None
+            grad = mode in ("idle", "listening", "speaking", "working", "enrolling")
+
+            def moving(now):  # the five bars, the light running round the edge, and over it the gear
+                self.draw_wave(c, px(13), h / 2, mode, now, col, hands=hands, tags=("live",), grad=grad)
+                if rim:
+                    self.draw_rim(c, w, h, now, mode, col)
+                a_, w_, stop = getattr(self, "_gear_a", 0.0), getattr(self, "_gear_w", 0.0), getattr(self, "_gear_stop", None)
+                dt = min(0.05, max(0.0, now - getattr(self, "_gear_t", now)))
+                self._gear_t = now
+                if on and not calm:  # pointed at: it spins up and keeps turning, asking for the click
+                    w_ += (self.GEAR_SPIN - w_) * min(1.0, dt * 5)
+                    a_, stop = (a_ + w_ * dt) % 360, None
+                elif w_ or stop is not None:  # let go: it coasts on and settles with a tooth upright
+                    if stop is None:
+                        stop = math.ceil((a_ + w_ * 0.3) / 45) * 45
+                    w_ = 0.0
+                    a_ = a_ + (stop - a_) * min(1.0, dt * 7)
+                    if abs(stop - a_) < 0.3:
+                        a_, stop = 0.0, None
+                self._gear_a, self._gear_w, self._gear_stop = a_, w_, stop
+                self._easing = self._easing or bool(w_) or stop is not None
+                c.create_image(gx, gy, image=self.gear_img(on, a_ % 45), tags=("live", "btn_open_pill", "raw"))
+            self._live_parts.append(moving)
         if self.frosted:  # hairline rim, so the glass has an edge
-            self.chip(1, 1, w - 2, h - 2, px(23) if not full else px(16), fill="", outline=HAIR, state="disabled")
-        x0, y0 = self.W - w - px(16), px(16)
-        self.panel.geometry(f"{w}x{h}+{x0}+{y0}")
+            self.chip(1, 1, int(self.cw) - 2, int(self.ch) - 2, px(16) if full else px(19), fill="", outline=HAIR,
+                      state="disabled")
+        self._sig, self._built_at, self._dirty, self._content_moving = sig, now, False, self._moving
+
+    def draw_panel(self, s, now):
+        """The pill, or the open panel, in two layers: the still part is rebuilt only when something on it changes
+        (words, a setting, what's under your pointer, a knob still gliding), the moving part (wave, rim light, shimmer)
+        every frame. Resizing a see-through window costs ~40 ms, so the open panel takes its size at once and fades in."""
+        c, px = self.pc, self.px
+        calm = reduce_motion()
+        want = self.tut is not None or (self.open and not s.mode)
+        bl = getattr(self, "_bloom", None)
+        if want and bl and not bl[1]:  # opened again: it blooms out of the gear (also if it was still folding)
+            bl = self._bloom = (now, True) if now - bl[0] < self.FOLD_S else None
+        elif not want and not calm and (bl is None or bl[1]) and getattr(self, "_shown", (False,))[0]:
+            bl = self._bloom = (now, False)  # folding: it closes back into the gear before the pill shows
+        full = want or bool(bl and not bl[1] and now - bl[0] < self.FOLD_S)
+        mode = self.voice_mode(now)
+        label, detail, col = self.status(s, now)
+        if label != getattr(self, "_last_label", None):  # her status changed: the pill pops, the new word fades in
+            self._last_label, self._pop_at = label, now
+        pop = 0.0 if calm else max(0.0, 1 - (now - getattr(self, "_pop_at", -9)) / 0.35)
+        self.mouse = pyautogui.position()  # first: what's under your pointer lights up this very frame
+        was, shown = getattr(self, "_shown", None), (full, self.tab if full else None)
+        turn = shown != was  # opened, folded, another tab
+        opened, folded = turn and full and not (was and was[0]), turn and not full and bool(was and was[0])
+        if turn:
+            self._shown = shown
+            if not calm and (opened or folded or was is None):  # since, starting opacity, seconds
+                self._fade = (now, 0.4 if folded else 0.6 if opened else 0.0, 0.3 if opened else 0.18)
+            if opened and not calm:
+                self._bloom = (now, True)
+            if opened and self._mics is None and not getattr(self, "_mics_asked", False):
+                self._mics_asked = True  # Settings names your mic: looked up off the UI thread, before you get there
+                threading.Thread(target=lambda: setattr(self, "_mics", list_input_devices()), daemon=True).start()
+        self.col_w = px(316)
+        if self.cw is None:
+            self._born = now
+        if not full:  # the pill grows out of a dot at start and swells a little on news
+            tw = px(212)
+            if self.cw is None or folded:
+                self.cw = tw if calm or folded else px(38)
+            self.cw += (tw + px(10) * pop - self.cw) * 0.34
+            if abs(tw + px(10) * pop - self.cw) > 1:
+                self._easing = True
+            self.ch = px(38)
+        t, v = self.t, self.t.voice
+        sig = (shown, self.tut, label, detail, col, mode, None if full else int(self.cw), repr(self.cfg),
+               None if t.cfg is self.cfg else repr(t.cfg), t.camera_on, t.paused, bool(s.hands), s.mode,
+               None if t.dl is None else round(t.dl, 2), t.reply, getattr(self, "_scanning", False),
+               getattr(self, "_brain_busy", None), id(getattr(self, "_found_models", None)), self._mics is None,
+               getattr(v, "error", None))
+        if (sig != self._sig or self._dirty or self._live_full or self._content_moving or pop > 0
+                or now - self._built_at > 1.0 or not self._hover_same()):  # a second at most: news from elsewhere shows
+            self._build_panel(c, s, now, full, label, detail, col, mode, pop, calm, sig)
+        else:
+            c.delete("live")
+        for part in self._live_parts:  # what moves on its own, over the still layer
+            part(now)
+        w, h = int(self.cw), int(self.ch)
+        # where you put the pill (top centre at first: over window titles, clear of close buttons and app headers);
+        # open, the panel blooms out of its gear right there, kept on screen
+        pw, ph = px(212), px(38)
+        at = self.cfg.get("pill_at")
+        px0, py0 = (at if isinstance(at, (list, tuple)) and len(at) == 2 else ((self.W - pw) // 2, px(6)))
+        px0, py0 = min(max(0, int(px0)), self.W - pw), min(max(0, int(py0)), self.H - ph)
+        low = py0 + ph / 2 > self.H / 2  # in the bottom half: the panel opens upward
+        gx, gy = px0 + pw - px(20), py0 + ph / 2  # the gear on the pill
+        if full:  # open: right where the pill is, its fold button on the gear you pressed (upward when it's low)
+            tx, ty = gx + px(58) - w, (py0 + ph - h if low else gy - px(26))
+        else:
+            tx, ty = px0, py0
+            if not calm and now - self._born < 0.7:  # the entrance: drops in from above with a little overshoot
+                t = (now - self._born) / 0.7
+                ty -= px(56) * (1 - (1 + 2.2 * (t - 1) ** 3 + 1.2 * (t - 1) ** 2))
+                self._easing = True
+        if opened or folded or getattr(self, "_press", None) or calm:  # it blooms in place; the pill, in your hand: there
+            self._ease["px"], self._ease["py"] = tx, ty
+        x0 = int(min(max(px(4), self.ease("px", tx, 0.3)), self.W - w - px(4)))
+        y0 = int(min(max(0, self.ease("py", ty, 0.3)), self.H - h - px(4)))
+        fade, alpha = getattr(self, "_fade", None), 1.0
+        if fade:  # opening (or folding back to the pill): it fades in, ease-out
+            k = min(1.0, (now - fade[0]) / fade[2])
+            alpha = fade[1] + (1 - fade[1]) * (1 - (1 - k) ** 3)
+            self._fade, self._easing = (None, self._easing) if k >= 1 else (fade, True)
+        alpha = round(alpha, 2)
+        if alpha != getattr(self, "_alpha", 1.0):  # costs nothing: no repaint
+            self.panel.attributes("-alpha", alpha)
+            self._alpha = alpha
+        bl, k = getattr(self, "_bloom", None), None
+        if bl and full and not calm:  # blooming open, or folding back into the gear
+            u = (now - bl[0]) / (self.BLOOM_S if bl[1] else self.FOLD_S)
+            if u < 1:
+                k, self._easing = u, True
+        if k is not None:
+            self.bloom_rgn(w, h, gx - x0, gy - y0, k, bl[1])
+        geo = f"{w}x{h}+{x0}+{y0}"
+        if geo != getattr(self, "_geo", None):  # only on change: moving is cheap, a resize repaints it all
+            self.panel.geometry(geo)
+            self._geo = geo
+        if k is None and getattr(self, "_rgn", False):  # done: all of it shows (the pill drawn first, so no flash)
+            self.panel.update_idletasks()
+            self.bloom_rgn(w, h, 0, 0, None)
+        self._rgn = k is not None
         self.panel_xy = (x0, y0)
         self.pill_bottom = y0 + h
-        self.mouse = mx, my = pyautogui.position()
+        self.cap_x = min(self.W - px(16), max(px(330), x0 + w))  # captions and the task list line up under it
+        self.cap_low = low
+        mx, my = self.mouse
         R = 15 * self.s
         self.dock = (x0 - px(64), y0 + px(2))  # its own place, just left of the pill
         if self.held is not None:  # in your hand: the tip follows your pointer, kept on screen
@@ -9138,40 +13023,44 @@ class HUD:
         if want != self.grabbable:  # only the buddy's own pixels catch the click; the rest stays click-through
             click_through(self.root, clicks=want)
             self.grabbable = want
-        self.c.config(cursor="fleur" if self.held is not None else "hand2" if want else "")
-        _hud_boxes[:] = [(x0, y0, x0 + w, y0 + h), (self.W - px(340), y0 + h, self.W, y0 + h + px(90)),
-                         (hx - px(6), hy - px(6), hx + px(56), hy + px(56))]  # pill, captions, the resting buddy
+        cur = "fleur" if self.held is not None else "hand2" if want else ""
+        if cur != getattr(self, "_cursor", ""):  # only on change: setting it repaints the whole screen-wide overlay (~6 ms)
+            self.c.config(cursor=cur)
+            self._cursor = cur
+        _hud_boxes[:] = [(x0, y0, x0 + w, y0 + h), (self.cap_x - px(324), y0 + h, self.cap_x + px(16), y0 + h + px(90)),
+                         (hx - px(26), hy - px(30), hx + px(76), hy + px(56))]  # pill, captions, the buddy's patch
         if self.steps_box:  # the task list too: she never reads her own screen furniture
             _hud_boxes.append(self.steps_box)
         self.dwell(now, w, h, x0, y0)
 
     def dwell(self, now, w, h, x0, y0):
-        """Hands-free open and close: point at the pill for a moment and it opens; leave the open panel
-        alone for a few seconds and it folds back. (Glass pixels aren't clickable, so a real click can't open it.)"""
+        """Leave the open panel (Home) alone a few seconds and it folds back into the gear. It opens only from the
+        gear: pointing at the pill never opens it."""
         cx, cy = self.mouse  # the buddy's eyes follow it too
-        over = x0 <= cx <= x0 + w and y0 <= cy <= y0 + h
-        if self.tut is not None or self.t.state.mode:
-            self.over_since = self.left_at = None
+        over = x0 <= cx <= x0 + w and y0 <= cy <= y0 + h and time.monotonic() > _SELF_POINTER[0]  # not her own clicks
+        if self.tut is not None or self.t.state.mode or not self.open or self.tab != "home":  # Settings, Workflows:
+            self.left_at = None  # open while you configure, until you fold it
             return
-        if not self.open:
-            self.armed = self.armed or not over
-            self.over_since = (self.over_since or now) if over and self.armed else None
-            if self.over_since and now - self.over_since > DWELL_S:
-                self.open, self.over_since, self.left_at = True, None, None
-        else:
-            if self.tab != "home":  # keep Settings / Workflows open while configuring until user folds or switches
-                self.left_at = None
-                return
-            self.left_at = None if over else (self.left_at or now)
-            if self.left_at and now - self.left_at > CLOSE_S:
-                self.open, self.left_at, self.armed = False, None, False
+        self.left_at = None if over else (self.left_at or now)
+        if self.left_at and now - self.left_at > CLOSE_S:
+            self.open, self.left_at = False, None
 
     # --- panel design system: cut-corner glass cards, sliding switches, a gliding tab light ---
     def hot(self, x0, y0, x1, y1):
         """Is your pointer over this part of the panel (panel coordinates)? Lights up what you're about to press."""
         ox, oy = self.panel_xy
         mx, my = self.mouse
-        return x0 <= mx - ox <= x1 and y0 <= my - oy <= y1
+        if getattr(self, "_in_col2", False):  # drawn in column one, shown in column two: map the pointer back
+            _, dx, dy = self._cols
+            x0, y0, x1, y1 = x0 + dx, y0 + dy, x1 + dx, y1 + dy
+        on = x0 <= mx - ox <= x1 and y0 <= my - oy <= y1
+        self._hots.append((x0, y0, x1, y1, on))
+        return on
+
+    def _hover_same(self):
+        """Would every hover test of the last full draw come out the same with the pointer where it is now?"""
+        mx, my = self.mouse[0] - self.panel_xy[0], self.mouse[1] - self.panel_xy[1]
+        return all((x0 <= mx <= x1 and y0 <= my <= y1) == on for x0, y0, x1, y1, on in self._hots)
 
     def ease(self, key, target, k=0.32):
         """A value that glides to its target (~150 ms ease-out at 60 fps) instead of jumping: switch knobs, the tab light."""
@@ -9180,24 +13069,23 @@ class HUD:
         if abs(target - v) < 0.4:
             v = target
         else:
-            self._easing = True  # keeps the HUD at 60 fps until it lands
+            self._easing = self._moving = True  # keeps the HUD at 60 fps until it lands
         self._ease[key] = v
         return v
 
     def cut(self, x0, y0, x1, y1, n, **kw):
-        """A plate with its top-left and bottom-right corners cut off: the panel's shape language."""
-        pts = [x0 + n, y0, x1, y0, x1, y1 - n, x1 - n, y1, x0, y1, x0, y0 + n]
-        return self.pc.create_polygon(pts, **kw)
+        """A plate: soft rounded corners, the installer's shape language."""
+        return self.chip(x0, y0, x1, y1, max(3, n), **{"fill": kw.pop("fill", CHIP), **kw})
 
     def card(self, c, y, h, w, idx, title, accent=CYAN, right="", right_tag=None):
         """A glass card: cut corners, neon corner marks, '01 · TITLE' with a dashed rule running to the right."""
         px, m = self.px, self.px(14)
-        n = px(10)
+        n = px(12)
+        cols = getattr(self, "_cols", None)  # two columns: this card starts in the second one if it begins past the split
+        self._in_col2 = bool(cols and y >= cols[0])
+        self._cards.append((c.create_line(0, 0, 0, 0, fill="", state="hidden"), y))  # where a column may break
         self.cut(m, y, w - m, y + h, n, fill=CARD, outline=HAIR)
-        c.create_line(m, y + n, m + n, y, fill=accent, width=px(2))  # the cut corners glow
-        c.create_line(w - m - n, y + h, w - m, y + h - n, fill=accent, width=px(2))
-        c.create_line(m + n, y, m + n + px(22), y, fill=accent, width=px(2))
-        c.create_line(w - m - n - px(22), y + h, w - m - n, y + h, fill=accent, width=px(2))
+        c.create_line(m + px(14), y + px(1.5), m + px(44), y + px(1.5), fill=accent, width=px(3), capstyle="round")
         c.create_text(m + px(14), y + px(15), text=idx, anchor="w", fill=accent, font=self.mono(8, True))
         t = c.create_text(m + px(32), y + px(15), text=title, anchor="w", fill=TEXT, font=self.mono(8, True))
         x_end = c.bbox(t)[2] + px(8)
@@ -9253,6 +13141,7 @@ class HUD:
         self.chip(bx0, cy - px(8), x1, cy + px(8), px(8), fill="#08202a", outline=col, state="disabled")
         c.tag_raise(t)
         r = px(2.5) + (px(1.2) * (0.5 + 0.5 * math.sin(now * 6)) if pulse and not reduce_motion() else 0)
+        self._live_full = self._live_full or (pulse and not reduce_motion())  # a pulse: the panel redraws every frame
         c.create_oval(bx0 + px(7) - r, cy - r, bx0 + px(7) + r, cy + r, fill=col, outline="")
         return bx0
 
@@ -9281,14 +13170,21 @@ class HUD:
                 c.create_line(bx0 + px(7), px(33), x1 - px(7), px(19), fill=AMBER, width=px(2), tags=tag)
             x1 -= px(ww + 5)
         # a light line under the header, cyan into violet, with a slow shimmer passing through it
-        y_line, seg = px(47), 28
+        y_line, seg = px(47), 12
         x_a, x_b = m, w - m
-        shine = None if reduce_motion() else (now * 0.22) % 1.6 - 0.3
         for i in range(seg):
-            f0, f1 = i / seg, (i + 1) / seg
-            near = 0.0 if shine is None else max(0.0, 1 - abs((f0 + f1) / 2 - shine) / 0.12)
-            c.create_line(x_a + (x_b - x_a) * f0, y_line, x_a + (x_b - x_a) * f1, y_line,
-                          fill=mix(mix(CYAN, VIOLET, f0), "#ffffff", near * 0.8), width=px(1.6) if near > 0.2 else 1)
+            c.create_line(x_a + (x_b - x_a) * i / seg, y_line, x_a + (x_b - x_a) * (i + 1) / seg, y_line,
+                          fill=mix(CYAN, VIOLET, (i + 0.5) / seg))
+        if not reduce_motion():
+            def shine(now):  # seven short strokes, brightest in the middle, every ~7 s
+                p = (now * 0.22) % 1.6 - 0.3
+                for k in range(-3, 4):
+                    f0, f1 = max(0.0, p + (k - 0.5) * 0.035), min(1.0, p + (k + 0.5) * 0.035)
+                    if f1 > f0:
+                        near = 1 - abs(k) / 3.5
+                        c.create_line(x_a + (x_b - x_a) * f0, y_line, x_a + (x_b - x_a) * f1, y_line, tags="live",
+                                      fill=mix(mix(CYAN, VIOLET, f0), "#ffffff", near * 0.8), width=px(1.6) if near > 0.4 else 1)
+            self._live_parts.append(shine)
         y = px(56)
         if self.tut is None:  # one track; a lit plate glides to the tab you're on
             tabs = (("home", "HOME"), ("ai", "AI APPS"), ("settings", "SETTINGS"), ("workflows", "WORKFLOWS"))
@@ -9308,6 +13204,7 @@ class HUD:
                 c.create_text(tx0 + tw / 2, y + px(14), text=tlabel, fill=CYAN if on else TEXT if hov else SUB,
                               font=self.mono(8, True), tags=f"tab_{tid}")
             y += px(38)
+            w = self.col_w  # the header spans the panel; what's under it is drawn a column wide (two_columns)
             if self.tab == "settings":
                 return self.draw_settings(c, y, w, now)
             if self.tab == "ai":
@@ -9320,6 +13217,7 @@ class HUD:
             fw = bh * 4 / 3  # camera is 4:3
             X = lambda p: bx + (bw - fw) / 2 + p[0] * fw
             Y = lambda p: by + p[1] * bh
+            self._live_full = self._live_full or bool(s.hands)  # your hands move: redrawn every frame
             for hand, line, dot in zip(s.hands, (DIM, "#1f8f5a"), (CYAN, GREEN)):
                 for a, b in HAND_LINKS:
                     c.create_line(X(hand[a]), Y(hand[a]), X(hand[b]), Y(hand[b]), fill=line, width=px(2))
@@ -9329,9 +13227,13 @@ class HUD:
                 c.create_text(bx + bw / 2, by + bh / 2, fill=DIM, font=self.mono(9),
                               text="camera off: voice only" if not cam else "raise your hand in front of the camera")
             y = by + bh + px(10)
+        self._cards.append((c.create_line(0, 0, 0, 0, state="hidden"), y))  # column one starts here
         y += self.draw_voice(c, y, w, now, mode)
         y += self.draw_setup(c, y, w)
-        return self.draw_tutorial(c, y, w, now) if self.tut is not None else self.draw_guide(c, s, y, w)
+        if self.tut is not None:
+            return self.draw_tutorial(c, y, w, now)
+        y = self.draw_brain(c, y, w, now)
+        return self.draw_guide(c, s, y, w)
 
     def draw_settings(self, c, y, w, now):
         """SETTINGS: 01 brain & key · 02 edge lights · 03 voice & hearing · 04 controls. Every line is a button."""
@@ -9400,10 +13302,9 @@ class HUD:
             c.create_text(bx + bw_ / 2, ry + px(15), text=label, fill=CYAN if i == cur else SUB,
                           font=self.mono(8, True), tags=f"set_speak_{i}")
         ry += px(30)
-        if self._mics is None:
-            self._mics = list_input_devices()
         mic_id = self.cfg.get("mic_device")
-        mic_name = next((nm for i, nm in self._mics if i == mic_id), "System Default")
+        mic_name = next((nm for i, nm in self._mics or () if i == mic_id),
+                        "System Default" if mic_id is None or self._mics is not None else "…")
         hov = self.row(c, ry, w, "Mic", "applies on restart", "set_mic")
         c.create_text(x1, ry + px(15), text=f"{mic_name[:18]}  ↻", anchor="e", fill=TEXT if hov else CYAN,
                       font=self.font(9, True), tags="set_mic")
@@ -9764,10 +13665,11 @@ class HUD:
                       "paused": ("Paused", AMBER), "off": ("Voice off", DIM)}[mode]
         line = ("go ahead" if mode == "listening" else f"{4 - v.enroll_left} of 3" if mode == "enrolling" else
                 (v.error if v and mode == "off" else "")
-                or ("or point here and tap" if mode == "idle" else ""))
+                or ("or tap here" if mode == "idle" else ""))
         h = px(50)
         self.cut(m, y, w - m, y + h, px(10), fill="#0a2e38", outline=col, tags="btn_voice")
-        self.draw_wave(c, m + px(16), y + h / 2, mode, now, col, tags="btn_voice")
+        self._live_parts.append(lambda now, x=m + px(16), cy=y + h / 2: self.draw_wave(  # moves every frame
+            c, x, cy, mode, now, col, tags=("btn_voice", "live")))
         c.create_text(m + px(58), y + (px(18) if line else h / 2), text=label, anchor="w", fill=col,
                       font=self.font(13, True), tags="btn_voice")
         if line:
@@ -9814,11 +13716,156 @@ class HUD:
                           fill=CYAN if i < self.tut else "")
         return y + px(138)
 
+    def _brain_conns(self):
+        """Every brain ZEHEN can think with: each key you have verified, Ollama on this PC, Antigravity's models.
+        [(id, label, models, current)]."""
+        llm, keys = self.cfg.get("llm", {}), self.cfg.get("llm_keys", {})
+        found = getattr(self, "_found_models", {})
+        out = []
+        for prov, saved in keys.items():
+            ep = llm_endpoint({"llm": saved})
+            if ep and prov != "Ollama":
+                live = llm.get("api_key") == saved.get("api_key")
+                out.append((f"key:{prov}", prov, found.get(f"key:{prov}", []), ep[1] if live else ""))
+        if found.get("ollama"):
+            on = llm.get("provider") == "Ollama"
+            out.append(("ollama", "Ollama · PC", found["ollama"], llm.get("model", "") if on else ""))
+        if self._models():
+            out.append(("antigravity", "Antigravity", self._models(), self.cfg.get("ai_model", "auto")))
+        return out[:4]
+
+    def _scan_models(self, force=False):
+        """Read every connection's models live, off the UI thread: on opening, every 2 minutes, or SCAN."""
+        if getattr(self, "_scanning", False) or (not force and time.monotonic() - getattr(self, "_scan_at", -1e9) < 120):
+            return
+        self._scanning, self._scan_at = True, time.monotonic()
+        jobs = [(f"key:{prov}", *llm_endpoint({"llm": saved})[::2]) for prov, saved in self.cfg.get("llm_keys", {}).items()
+                if prov != "Ollama" and llm_endpoint({"llm": saved})]
+
+        def work():
+            found = {}
+            try:
+                for cid, url, key in jobs:
+                    found[cid] = list_models(url, key)
+                found["ollama"] = list_models(PROVIDER_DEFAULTS["Ollama"][0], "ollama")
+                self._found_models = found
+                trace("models", {k: len(v) for k, v in found.items()})
+            finally:
+                self._scanning = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def _brain_page(self, d):
+        self._brain_pg = getattr(self, "_brain_pg", 0) + d
+
+    def _brain_conn_pick(self, i):
+        self._brain_sel, self._brain_pg = i, 0
+
+    def _pick_brain_model(self, i):
+        """A model chip: think with it from now on. A key's model is checked with one tiny question first, and if the
+        service turns it down the old one stays."""
+        conns = self._brain_conns()
+        if not conns or not (0 <= getattr(self, "_brain_sel", 0) < len(conns)):
+            return
+        cid, label, models, _ = conns[self._brain_sel]
+        k = getattr(self, "_brain_pg", 0) * 6 + i
+        if not (0 <= k < len(models)):
+            return
+        mdl = models[k]
+        if cid == "antigravity":
+            self._set_cfg("ai_model", mdl)
+            return self.t._say(f"Antigravity will use {model_name(mdl)}.")
+        if cid == "ollama":
+            llm = {"api_key": "ollama", "provider": "Ollama", "base_url": PROVIDER_DEFAULTS["Ollama"][0]}
+        else:
+            llm = {k_: v for k_, v in self.cfg["llm_keys"][label].items() if k_ != "model"}
+        self._brain_busy = mdl
+
+        def work():
+            res = verify_key(llm["api_key"], llm.get("provider", label), llm.get("base_url", ""), mdl)
+            if res["ok"]:
+                self.cfg["llm"] = {**llm, "model": mdl, "verified": True}
+                save_config(self.cfg)
+            self._brain_busy = None
+            short = mdl.split("/")[-1].removesuffix(":free")
+            self.t._say(f"Thinking with {short} now." if res["ok"] else res["message"])
+        threading.Thread(target=work, daemon=True).start()
+
+    def draw_brain(self, c, y, w, now):
+        """01 · BRAIN: every connection as a chip, its models scanned live, the one in use lit. Tap a model to use it."""
+        px, m = self.px, self.px(14)
+        llm = self.cfg.get("llm", {})
+        if llm.get("api_key") and llm.get("provider") != "Ollama":  # remember every key, so you can switch back
+            keys = self.cfg.setdefault("llm_keys", {})
+            prov = provider_of(llm["api_key"], llm) or "Custom"
+            if keys.get(prov) != llm:
+                keys[prov] = dict(llm)
+                save_config(self.cfg)
+                self._scan_at = -1e9
+        self._scan_models()
+        conns = self._brain_conns()
+        sel = min(getattr(self, "_brain_sel", 0), max(0, len(conns) - 1))
+        self._brain_sel = sel
+        scanning = getattr(self, "_scanning", False)
+        shown = len(conns[sel][2][getattr(self, "_brain_pg", 0) * 6:][:6]) if conns else 0
+        h = px(58) if not conns else px(84) + max(1, (shown + 1) // 2) * px(28)  # as tall as its rows of models
+        self.card(c, y, h, w, "01", "BRAIN · MODELS", VIOLET, "SCANNING…" if scanning else "SCAN ↻", "brain_scan")
+        if not conns:
+            c.create_text(m + px(14), y + px(36), text="Offline brain on this PC" if not scanning else "Looking for models…",
+                          anchor="w", fill=TEXT, font=self.font(10, True))
+            c.create_text(m + px(14), y + px(50), text="add a free key, or install Ollama", anchor="w", fill=SUB,
+                          font=self.mono(7))
+            return y + h + px(8)
+        # the connections: a segmented track, the one you're looking at lit
+        ry, x0, x1 = y + px(26), m + px(10), w - m - px(10)
+        sw = (x1 - x0) / len(conns)
+        self.cut(x0, ry, x1, ry + px(24), px(6), fill="#061219", outline=HAIR)
+        kx = self.ease("brain_conn", x0 + sel * sw)
+        self.cut(kx + px(2), ry + px(2), kx + sw - px(2), ry + px(22), px(5), fill="#0a2e38", outline=VIOLET,
+                 state="disabled")
+        for i, (cid, label, models, cur) in enumerate(conns):
+            bx = x0 + i * sw
+            if i != sel:
+                self.cut(bx + px(2), ry + px(2), bx + sw - px(2), ry + px(22), px(5), fill="#061219", outline="",
+                         tags=f"brain_conn_{i}")
+            c.create_text(bx + sw / 2, ry + px(12), text=fit(label, 14) + (" ●" if cur and cid != "antigravity" else ""),
+                          fill=VIOLET if i == sel else TEXT, font=self.mono(8, True), tags=f"brain_conn_{i}")
+        # its models: six to a page, two columns
+        cid, label, models, cur = conns[sel]
+        pages = max(1, (len(models) + 5) // 6)
+        pg = getattr(self, "_brain_pg", 0) % pages
+        self._brain_pg = pg
+        gy, gw = ry + px(32), (x1 - x0 - px(6)) / 2
+        busy = getattr(self, "_brain_busy", None)
+        if not models:
+            c.create_text(x0 + px(4), gy + px(14), text="scanning…" if scanning else "it didn't list its models",
+                          anchor="w", fill=SUB, font=self.mono(8))
+        for i, mdl in enumerate(models[pg * 6:pg * 6 + 6]):
+            bx, by = x0 + (i % 2) * (gw + px(6)), gy + (i // 2) * px(28)
+            on = mdl == cur or (cid == "antigravity" and pick_model(models, cur) == models.index(mdl))
+            hov = self.hot(bx, by, bx + gw, by + px(24))
+            tone = AMBER if busy == mdl else GREEN if on else TEXT if hov else SUB
+            self.cut(bx, by, bx + gw, by + px(24), px(6), fill="#0a2e38" if on else CARD_HI if hov else "#061219",
+                     outline=tone if (on or hov or busy == mdl) else HAIR, tags=f"brain_model_{i}")
+            name = model_name(mdl) if cid == "antigravity" else mdl.split("/")[-1].removesuffix(":free")
+            c.create_text(bx + px(10), by + px(12), text=fit(name, 19), anchor="w", fill=tone, font=self.mono(8, True),
+                          tags=f"brain_model_{i}")
+            if on:
+                c.create_oval(bx + gw - px(13), by + px(9), bx + gw - px(7), by + px(15), fill=GREEN, outline="")
+        fy = y + h - px(13)
+        c.create_text(x0 + px(4), fy, text=f"{len(models)} models" + (" · tap one to use it" if models else ""),
+                      anchor="w", fill=SUB, font=self.mono(7))
+        if pages > 1:
+            c.create_text(x1 - px(30), fy, text=f"{pg + 1}/{pages}", fill=SUB, font=self.mono(7, True))
+            for tag, glyph, gx in (("brain_prev", "‹", x1 - px(52), ), ("brain_next", "›", x1 - px(8))):
+                self.cut(gx - px(9), fy - px(8), gx + px(9), fy + px(8), px(4), fill="#061219", outline=HAIR, tags=tag)
+                c.create_text(gx, fy, text=glyph, fill=VIOLET, font=self.font(10, True), tags=tag)
+        return y + h + px(8)
+
     def draw_guide(self, c, s, y, w):
         px, m = self.px, self.px(14)
         rows = [(icon, how, what, g == s.active) for g, icon, how, what in GUIDE]
         h = px(36) + sum(px(40 if on else 25) for *_, on in rows)
-        self.card(c, y, h, w, "01", "HAND GESTURES", CYAN, "TUTORIAL ↻", "btn_tut")
+        self.card(c, y, h, w, "02", "HAND GESTURES", CYAN, "TUTORIAL ↻", "btn_tut")
         end, y = y + h + px(8), y + px(30)
         for icon, how, what, on in rows:
             if on:  # the row you're doing lights up and says what it does
@@ -10417,7 +14464,7 @@ def selftest():
         th.start()
         th.join(20)
         assert len(got) == 3 and all("oil" in [c.lower() for c in cands] for cands in got), got
-        assert list_windows() is not None
+        assert list_windows() is not None and window_pid(u32.GetForegroundWindow()) >= 0
         assert isinstance(ui_list(), str)  # UI Automation answers (whatever window is in front)
     # which one you meant
     accounts = ["Choose an account", "Aarav Mehta aarav.mehta@example.com", "Aarav studio studio1@example.com",
@@ -10556,6 +14603,15 @@ def selftest():
     assert not _echo("rect 0 0 1000 1000 fill white text 500 50 HOW ZEHEN WORKS circle 120 200 50 text 120 280 voice "
                      "rect 300 150 200 100 text 400 200 wake word arrow 220 200 300 200", sent)
     assert ai_route("ask antigravity to draw a cat", "antigravity", ("claude", "antigravity"))[0] == "antigravity"
+    for said in ("Hello C Call Mom", "Hello, as you can see on my screen on the WhatsApp, so call the mom",
+                 "hello message mom that i will be late", "open whatsapp and click on mom",
+                 "See the screen and find the perfect reel I want to watch."):
+        assert ai_route(said, "gemini", ("gemini", "chatgpt")) is None, said  # PC work: ZEHEN's own hands
+    assert ai_route("explain how black holes form in simple words", "gemini", ("gemini",))[0] == "gemini"
+    assert ai_route("Open painting and make a beautiful house.", "gemini", ("gemini",))[0] == "gemini"
+    assert ai_route("open paint and make a square", "gemini", ("gemini",)) is None
+    assert ai_route("Hello! See these image and send to Gemini in the browser and fix this image.", "gemini",
+                    ("claude", "gemini"))[:3:2] == ("gemini", True)  # named mid-sentence: it goes there
     one_line = parse_draw("line 80 820 920 820 rect 240 450 520 370 polygon 620 300 620 225 685 225 circle 685 140 20 text 500 60 My house")
     assert [k for k, _, _ in one_line] == ["line", "rect", "polygon", "circle", "text"] and one_line[4][2] == "My house"
     piped = parse_draw("rect 200 300 400 200 | line 200 300 400 300 | poly 1 2 3 4 | text 300 250 House")
@@ -10596,10 +14652,33 @@ def selftest():
     square = [(50, 50), (150, 50), (150, 150), (50, 150)]
     paint20 = [(0, 0, 0), (136, 0, 21), (185, 122, 87), (34, 177, 76), (153, 217, 234), (255, 255, 255)]
     assert [nearest_color(c, paint20) for c in ((139, 69, 19), (135, 206, 235), (34, 139, 34), (178, 34, 34))] == [2, 4, 3, 1]
+    assert [nearest_color(c, paint20) for c in ((27, 67, 50), (15, 45, 30), (61, 61, 61), (250, 250, 250))] == [3, 3, 0, 5]  # Gemini's dark greens
+    from PIL import Image, ImageGrab
+    page = Image.new("RGB", (1000, 700), (32, 32, 32))  # Paint's dark surround, its white page, her task card on it
+    page.paste((255, 255, 255), (100, 150, 900, 600))
+    page.paste((10, 20, 40), (120, 250, 420, 450))
+    grab, ImageGrab.grab = ImageGrab.grab, lambda bbox=None: page
+    _hud_boxes[:] = [(120, 250, 420, 450)]
+    try:
+        assert paint_canvas((0, 0, 1000, 700)) == (104, 154, 896, 596)  # the whole page, not the part right of the card
+    finally:
+        ImageGrab.grab, _hud_boxes[:] = grab, []
     assert len(paint_fill_seeds(box, square)) == 2  # both halves of a box cut in two
     leaky = _Im.new("RGB", (200, 200), "white")
     _Dr.Draw(leaky).line([50, 50, 150, 50, 150, 150, 50, 150, 50, 120], fill="black")
     assert paint_fill_seeds(leaky, square) == []
+    diamond = [(100, 40), (160, 100), (100, 160), (40, 100)]
+    thin = _Im.new("RGB", (200, 200), "white")
+    _Dr.Draw(thin).line(diamond + diamond[:1], fill="black")
+    assert paint_fill_seeds(thin, diamond) == []  # a one-pixel diagonal line: Paint's fill slips through its steps
+    _Dr.Draw(thin).line([(x + 1, y) for x, y in diamond + diamond[:1]], fill="black")
+    assert len(paint_fill_seeds(thin, diamond)) == 1  # gone over the same way a pixel apart, as her pen does: it holds
+    blob = [(round(100 + 60 * math.cos(t / 40 * 6.283) + 10 * math.sin(t / 40 * 18.85)),
+             round(100 + 45 * math.sin(t / 40 * 6.283))) for t in range(41)]
+    curvy = _Im.new("RGB", (200, 200), "white")
+    for dx in (0, 1):
+        _Dr.Draw(curvy).line([(x + dx, y) for x, y in blob], fill="black")
+    assert len(paint_fill_seeds(curvy, blob)) >= 1  # a curvy blob, the same: every diagonal step sealed
     night = _Im.new("RGB", (200, 200), "black")
     _Dr.Draw(night).rectangle([50, 50, 150, 150], outline="yellow")
     assert len(paint_fill_seeds(night, square)) == 1  # a planet on a black sky fills too
@@ -10660,6 +14739,10 @@ def selftest():
         assert strip_wake_prefix("Skydive, Hey Skydive") == ("", True)
         assert strip_wake_prefix("Hey Skydive, Open your browser and search about YouTube.") == \
             ("Open your browser and search about YouTube.", True)
+        assert WEB_FAIL.search("I seem to be encountering an error. Can I try something else for you?")
+        assert WEB_FAIL.search("I encountered an error doing what you asked.") and not WEB_FAIL.search("Tokyo")
+        assert strip_wake_prefix("Space Skydive.") == ("", True)  # Whisper's "hey": just woken, not "play Space Skydive"
+        assert strip_wake_prefix("Play Skyline") == ("Play Skyline", False)  # a request near the name stays one
         set_wake("Hey Zehen")
     finally:
         set_wake(DEFAULT_WAKE)
@@ -10751,11 +14834,59 @@ def selftest():
     assert ai_route("write an email to my boss saying I'm late", "hybrid", ("gemini",))[0] == "gemini"
     assert ai_route("open notepad and type hello", "gemini", web) is None  # working the PC stays with ZEHEN
     assert ai_switch("use chat gpt") == "chatgpt" and ai_switch("switch to Gemini from now on") == "gemini"
+    assert CLEAR_DRAWING.fullmatch("delet this painting") and CLEAR_DRAWING.fullmatch("clear the canvas")
+    assert not CLEAR_DRAWING.fullmatch("delete the sun") and not CLEAR_DRAWING.fullmatch("remove the tree from the painting")
+    now = datetime.datetime(2026, 12, 17, 22, 30)  # a Thursday night
+    assert parse_when("tomorrow at 4 pm for 30 minutes", now)[:2] == (datetime.datetime(2026, 12, 18, 16, 0), 30)
+    assert parse_when("at 4", now)[0] == datetime.datetime(2026, 12, 18, 16, 0)  # 4 pm, and today's is gone
+    assert parse_when("in 10 minutes to stretch", now) == (datetime.datetime(2026, 12, 17, 22, 40), None, "to stretch")
+    assert parse_when("on monday at 9:30 am", now)[0] == datetime.datetime(2026, 12, 21, 9, 30)
+    assert parse_when("on the 5th of january at noon", now)[0] == datetime.datetime(2027, 1, 5, 12, 0)
+    assert parse_when("about the budget", now)[0] is None
+    for said, kind in (("Email Rahul saying the invoice is ready", "mail"), ("Message Mom on WhatsApp I'll be late", "wmsg"),
+                       ("Call Mom on WhatsApp", "wcall"), ("Open WhatsApp and call Mom", "wcall"),
+                       ("Remind me at 5 pm to call the bank", "remind"), ("Mom's number is 98765 43210", "save"),
+                       ("Book a call with Priya tomorrow at 4 pm for 30 minutes", "meet"), ("What are my reminders", "reminders"),
+                       ("Rahul's email is rahul dot sharma at gmail dot com", "save"), ("Cancel my reminders", "unremind")):
+        assert (parse_comm(said) or {}).get("kind") == kind, said
+    for said in ("call the function again with new data", "open gmail", "Draw a village in Paint", "Send it", "email",
+                 "call me back", "message me"):
+        assert parse_comm(said) is None, said
+    assert parse_comm("Video call Rahul")["video"] and parse_comm("Email Rahul saying the invoice is ready")["msg"] == "the invoice is ready"
+    assert spoken_email("rahul dot sharma at gmail dot com") == "rahul.sharma@gmail.com" and spoken_email("hello there") is None
+    assert phone_digits("98765 43210") == "919876543210" and phone_digits("+1 415 555 0100") == "14155550100" and not phone_digits("42")
+    assert parse_comm("Hello, Call Mom on the WhatsApp.") == {"kind": "wcall", "video": "", "who": "Mom"}
+    assert yes_no("hello call here") == "yes" and yes_no("send it") == "yes" and yes_no("no don t send") == "no"
+    assert yes_no("call mom on whatsapp now please") == "" and parse_comm("Hello. Call here.") is None
+    assert wa_row_is("View status Mom 9:34 pm Hi", "mom") and wa_row_is("Mom 9:34 pm", "My Mom")
+    assert not wa_row_is("4 unread messages SEM_VIII 10:55 am ~ Abid Momin & Mom are also in", "Mom")
+    assert not wa_row_is("Momin Mariyam 9:00 am", "mom") and not wa_row_is("", "mom")
+    assert parse_comm("Hello. Call Mom. Thank you Mom.") == {"kind": "wcall", "video": "", "who": "Mom"}
+    assert parse_comm("Hello, delete your saved memory.")["kind"] == "forget" and parse_comm("forget everything")["kind"] == "forget"
+    assert parse_comm("Hello, Open WhatsApp, Call Mom.") == {"kind": "wcall", "video": "", "who": "Mom"}
+    assert parse_comm("Hello. Call on open whatsapp and call mom.") == {"kind": "wcall", "video": "", "who": "mom"}
+    assert split_send("your Hawaii and send it") == ("your Hawaii", True) and split_send("hello, send it.") == ("hello", True)
+    assert split_send("send it") == ("send it", False) and split_send("the email to send") == ("the email to send", False)
+    assert quick_command("type hi how are you and send it", [])[1] == [{"type": "hi how are you"}, {"send": ""}]
+    assert quick_command("send it", [])[1] == [{"send": ""}] and quick_command("type hello", [])[1] == [{"type": "hello"}]
+    assert SEND_BUTTON.fullmatch("Send") and SEND_BUTTON.fullmatch("Send \u202a(Ctrl-Enter)\u202c") and not SEND_BUTTON.fullmatch("Send document")
+    assert NOT_CHAT.search("whisper-large-v3") and NOT_CHAT.search("text-embedding-004") and not any(
+        NOT_CHAT.search(m) for m in ("llama-3.3-70b-versatile", "gemini-flash-latest", "openai/gpt-oss-120b", "qwen3:4b"))
+    assert light_ink(CYAN) == L_CYAN and light_ink(TEXT) == INK and light_ink(CARD) == "#232839"
+    assert 0x18 < int(light_ink("#0f3a46")[1:3], 16) < 0x40 and light_ink(KEY) == KEY and light_ink("red") == "red"
+    assert parse_comm("Hello Cut the call.")["kind"] == "hangup" and parse_comm("hang up")["kind"] == "hangup"
+    assert parse_comm("end the whatsapp call")["kind"] == "hangup" and parse_comm("call mom") ["kind"] == "wcall"
+    assert contact_key("My Mom") == "mom" and parse_comm("Hello, C Call Mom.") == {"kind": "wcall", "video": "", "who": "Mom"}
+    assert parse_comm("Hello! Hello! Mom's number is 968704265") == {"kind": "save", "who": "Mom", "v": "968704265"}
+    assert "dates=20261218T160000%2F20261218T163000" in calendar_link("Call", datetime.datetime(2026, 12, 18, 16, 0))
+    assert mail_link("a@b.co", "Hi there", "Hi there") == "https://mail.google.com/mail/?view=cm&fs=1&to=a%40b.co&su=Hi%20there&body=Hi%20there"
+    assert mail_subject("The invoice is ready. Please pay by Friday.") == "The invoice is ready"
     assert CONNECT_BROWSER.fullmatch("connect my browser") and CONNECT_BROWSER.fullmatch("please connect to chatgpt")
     assert not CONNECT_BROWSER.fullmatch("connect my phone to wifi")
     # an answer is finished only once Stop is gone and its words hold still
     assert web_settled("", False, "", 0, True) == (False, 0) and web_settled("ChatGPT said: Thinking…", False, "", 0, True)[0] is False
-    assert web_settled("Tokyo.", True, "Tokyo.", 3, True) == (False, 0)  # still writing
+    assert web_settled("Tokyo.", True, "Tokyo.", 3, True) == (False, 4)  # still writing
+    assert web_settled("Tokyo.", True, "Tokyo.", 19, True) == (True, 20)  # a stale Stop button in a minimized tab
     assert web_settled("Tokyo.", False, "Tok", 0, True) == (False, 0) and web_settled("Tokyo.", False, "Tokyo.", 0, True) == (True, 1)
     assert web_settled("Tokyo.", False, "Tokyo.", 1, False) == (False, 2)  # never saw Stop: waits longer
     assert "__z.read" not in WEB_JS and WEB_JS.rstrip().endswith("})();") and BROWSER_DIR.parent == DATA
@@ -10955,11 +15086,50 @@ def selftest():
         assert all(len(o) == 1024 for o in out)  # same length in, same length out
     except ImportError:
         pass  # no livekit: she still hears you, talking over her needs "Zehen"
+    assert len(BUDDY_MOVES) >= 200 and {m[1] for m in BUDDY_MOVES} == {"solo", "duo", "split", "merge", "work"}
+    assert not {"chat", "duet", "hearts", "heart pass"} & {m[0] for m in BUDDY_MOVES}  # the pair play, they don't talk
+    for name, kind, D, fn, v in BUDDY_MOVES:  # every act plays start to end, and stays inside the buddy's window
+        for t in (0.0, D * 0.37, D * 0.81, D - 1e-3):
+            bods, things = fn(t, D, v)
+            assert (len(bods) == 1 if kind == "solo" else 1 <= len(bods) <= 2) and all(abs(b["x"]) + b["k"] < 5.2 and -4.5 < b["y"] < 0.6 for b in bods), (name, v, t)
+            assert all(abs(q[1]) < 5.2 and -5.5 < q[2] < 3 for q in things), (name, v, t)
+    assert len(mv_split(1.29, 1.3, {"style": "ease"})[0]) == 2 and len(mv_merge(1.09, 1.1, {"style": "rush"})[0]) == 1
+    art = BuddyArt(1.25)
+    every = [("ball", 1, -1, .2, (1, 2, 3)), ("note", 1, -1, .3, (1, 2, 3), 1), ("star", 1, -1, .3, (1, 2, 3), 1),
+             ("bubble", 0, -2, .4, 1), ("puff", 1, 0, .3, 1), ("glow", 0, -2, .14, (1, 2, 3)),
+             ("balloon", 1, -2, .4, (1, 2, 3), .5, -.6), ("balloon", -1, -2, .6, (1, 2, 3), None, None, .1),
+             ("z", 1, -1, .2, 1), ("shadow", 1, GROUND, .3, 1), ("bat", -2, .2, 40, 1, 1), ("paddle", 0, .2, -70, .55, 1),
+             ("stumps", -3.6, .5, 1), ("table", -1.6, -.4, .35, 1), ("hoop", -4.1, -2.3, 1, .3, 1),
+             ("rope", -.4, .3, -1.7, .3, .2, 1), ("disc", 0, -1.5, 10, (1, 2, 3), 1), ("burst", -1, -1.8, .9, .3, (1, 2, 3)),
+             ("book", 0, .9, 1, .5, (1, 2, 3), 1), ("easel", 2, .7, 1), ("brush", .8, .15, 115, .75, 1, (1, 2, 3)),
+             ("drops", 0, 0, [(.5, -.5, 2, -1, .05, (1, 2, 3), 1, False), (1, .97, 0, 0, .05, (1, 2, 3), 1, True)], 1),
+             ("gum", 0, .3, .45, .02, .8, 0, (1, 2, 3)), ("gum", 0, .3, 0, 0, .9, 1, (1, 2, 3)),
+             ("laptop", 1.3, GROUND, 1, 1, 7.5, .5, 1, 1), ("plant", -1.15, GROUND, 1, .8, 1, (1, 2, 3), .05)]
+    for k in range(3):  # two bodies, every toy, her voice on the mouth: a picture with something in it
+        img = art.frame(k * 0.03, {"bodies": [_B(mouth="grin", spots=[(.3, -.2, .17, (1, 2, 3), 1)]),
+                                              _B(x=DUO_B, k=DUO_K, mirror=True, mouth="talk", talk=1)],
+                                   "props": every, "kind": "life", "t": 0.0, "ball": (0, 0), "mode": "speaking",
+                                   "level": 0.0, "voice": (0.8, 1800.0, 0.05), "tip": None, "calm": False, "home": True}, 18.75)
+    assert img.shape == (art.N, art.N, 4) and img[..., 3].max() == 255 and (img[..., 3] > 0).mean() < 0.6
+    assert art.frame(1.0, {"bodies": [_B()], "props": [], "kind": "idle", "t": 0.0, "ball": (0, 0), "mode": "idle",
+                           "level": 0.0, "voice": None, "tip": None, "calm": True, "home": True}, 18.75).shape[2] == 4
+    assert not any(k.startswith("1:") for k in art.sm)  # the twin merged back: its state is gone
+    deal = HUD.__new__(HUD)
+    picks = [deal._deck("t", "abcde") for _ in range(30)]
+    assert all(sorted(picks[i:i + 5]) == list("abcde") for i in range(0, 30, 5))  # each once a round
+    assert all(x != y for x, y in zip(picks, picks[1:]))  # never twice running
+    assert {m[0] for m in BUDDY_MOVES} >= set(HUD._TAPS + HUD._GAMES + HUD._BREAKS + HUD._WORK + HUD._DESK)  # every act exists
+    for m in BUDDY_MOVES:  # cut short anywhere, a job at work puts its things away in under half a second
+        if m[1] == "work":
+            assert all(not m[3](c + 0.45, m[2], dict(m[4], cut=c))[1] for c in (0.5, m[2] * 0.4, m[2] * 0.7)), m
+    assert _flip([_B(x=-2.0, look=(1, 0))], [("balloon", 1, 2, .4, (1, 2, 3), .5, -.6)]) == \
+        ([_B(x=2.0, look=(-1, 0), mirror=True)], [("balloon", -1, 2, .4, (1, 2, 3), -.5, -.6)])
     make_detector()  # model + mediapipe binaries load (catches broken .exe bundles)
     print("selftest ok")
 
 
 if __name__ == "__main__":
+    com_start()  # before Tk or any helper touches COM
     arg = sys.argv[1] if len(sys.argv) > 1 else None
     if arg == "--test":
         selftest()
@@ -10973,7 +15143,11 @@ if __name__ == "__main__":
                 big = log.exists() and log.stat().st_size > 2_000_000
                 sys.stderr = open(log, "w" if big else "a", buffering=1, encoding="utf-8", errors="replace")
                 print(f"--- ZEHEN {VERSION} started {time.strftime('%Y-%m-%d %H:%M:%S')}", file=sys.stderr)
-            crash_log = open(DATA / "crash.log", "w", buffering=1)  # a hard crash in native code leaves its stacks here
+            for f in (sys.stdout, sys.stderr):  # a word the console's code page lacks ("नमस्ते", "—") once broke her ears
+                with contextlib.suppress(Exception):
+                    f.reconfigure(errors="backslashreplace")
+            crash_log = open(DATA / "crash.log", "a", buffering=1)  # a hard crash in native code leaves its stacks here,
+            crash_log.write(f"--- ZEHEN {VERSION} started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")  # kept across restarts
             faulthandler.enable(crash_log, all_threads=True)
             main(int(arg) if arg else None)
         elif not show_running():

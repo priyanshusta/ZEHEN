@@ -5,7 +5,8 @@ its libraries, adds Start menu and desktop shortcuts with ZEHEN's icon, register
 Settings > Apps, and opens ZEHEN. Each step checks first and skips what is already right, so running it again
 is quick. ZEHEN updates itself after that. While it works, a short silent film plays: the buddy's first day.
 
-Build: python -m PyInstaller --onefile --windowed --name ZEHEN-Setup --icon zehen.ico
+Build: python installer/version_info.py version_info.txt
+       python -m PyInstaller --onefile --windowed --noupx --name ZEHEN-Setup --icon zehen.ico --version-file version_info.txt
        --add-data "installer/buddy.png;." --add-data "installer/film.mp4;." --add-data "installer/film.png;."
        --add-data "zehen.ico;." installer/zehen_setup.py
 """

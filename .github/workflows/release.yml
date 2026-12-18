@@ -38,7 +38,9 @@ jobs:
         if: steps.v.outputs.new == 'yes'
         run: |
           python -m pip install pyinstaller==6.22.3
-          python -m PyInstaller --noconfirm --onefile --windowed --name ZEHEN-Setup --icon zehen.ico \
+          python installer/version_info.py version_info.txt
+          python -m PyInstaller --noconfirm --onefile --windowed --noupx --name ZEHEN-Setup --icon zehen.ico \
+            --version-file version_info.txt \
             --add-data "installer/buddy.png;." --add-data "installer/film.mp4;." \
             --add-data "installer/film.png;." --add-data "zehen.ico;." installer/zehen_setup.py
 

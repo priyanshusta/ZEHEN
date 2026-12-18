@@ -8,6 +8,10 @@
 
 **New: works with your Claude or Google Antigravity subscription, no extra cost.** Say it, and ZEHEN hands the big jobs to the app you already pay for: it can even plan tasks on your PC and drawings, while ZEHEN does them.
 
+<a href="https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe"><img src="https://img.shields.io/badge/%E2%AC%87%20Download%20for%20Windows-free%20%C2%B7%20one%20click-00e5ff?style=for-the-badge&labelColor=08121a" alt="Download ZEHEN for Windows 10 and 11: free, installs in one click" height="40"></a>
+
+<sub>Windows 10 and 11 · no account · no admin rights · <a href="#quick-start">install notes</a> · if ZEHEN helps you, a ⭐ helps others find it</sub>
+
 [![GitHub stars](https://img.shields.io/github/stars/priyanshusta/ZEHEN?style=flat-square&labelColor=08121a&color=00e5ff)](https://github.com/priyanshusta/ZEHEN/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/priyanshusta/ZEHEN?style=flat-square&labelColor=08121a&color=00e5ff)](https://github.com/priyanshusta/ZEHEN/network/members)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-00e5ff?style=flat-square&labelColor=08121a)](LICENSE)

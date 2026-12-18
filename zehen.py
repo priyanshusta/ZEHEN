@@ -4720,7 +4720,8 @@ def fill_spilled(before, after, outline, origin=(0, 0)):
     inside = np.zeros(a.shape[:2], np.uint8)
     cv2.fillPoly(inside, [np.array([(x - origin[0], y - origin[1]) for x, y in outline], np.int32)], 1)
     inside = cv2.dilate(inside, np.ones((7, 7), np.uint8))
-    out = (a != b).any(axis=2) & (inside == 0)
+    out = (np.abs(a.astype(np.int16) - b) > 32).any(axis=2) & (inside == 0)  # a real spill is a new colour,
+    # not a glow or a shadow shifting a little
     for x0, y0, x1, y1 in list(_hud_boxes) + ([tuple(_agent_box)] if _agent_box else []):  # her own pill, captions
         out[max(0, int(y0 - origin[1])):max(0, int(y1 - origin[1])),  # and cursor move on their own: not a spill
             max(0, int(x0 - origin[0])):max(0, int(x1 - origin[0]))] = False
@@ -7837,10 +7838,11 @@ class Tracker:
             if gen != self._draw_gen:
                 return "stopped drawing: a newer one came"
             self._drawing, self._drawing_gen = True, gen
+            self.painting = True  # the buddy paints at its easel meanwhile (and the edge glow keeps off the page)
             try:
                 out = self._draw_now(shapes, new)
             finally:
-                self._drawing = False
+                self._drawing = self.painting = False
         if not out.startswith("stopped"):
             self._drew_at = time.monotonic()
         return out
@@ -8595,11 +8597,7 @@ class Tracker:
                         v = better
                 except Exception:
                     pass  # the plan's own sketch is still drawn
-            self.painting = True  # the buddy paints at its easel meanwhile
-            try:
-                return self._draw(v, new=bool(NEW_PICTURE.search(fold(getattr(self, "_request", "")))))
-            finally:
-                self.painting = False
+            return self._draw(v, new=bool(NEW_PICTURE.search(fold(getattr(self, "_request", "")))))
         if kind == "look":  # brain mode: the app wants to see the screen; it gets a picture with the next round
             self._brain_look = True
             return "screenshot attached next round"
@@ -8618,6 +8616,9 @@ class Tracker:
                 return "switched to " + wins[idx][1][:40]
             return f"no window like '{v}'"
         elif kind == "open_url":
+            if re.match(r"(?i)(mailto|tel|sms|whatsapp|spotify|msteams|zoommtg|slack|discord|steam|ms-[a-z-]+):", v):
+                webbrowser.open(v)  # not a web page ("mailto:..." became "https://mailto:..."): the app that handles it
+                return "opened " + v.split(":")[0]
             target = v if v.startswith(("http://", "https://")) else f"https://{v}" if "." in v else None
             if target:
                 u = urllib.parse.urlparse(target)
@@ -10371,7 +10372,7 @@ def mv_gum(t, D, v):
     return [b], props
 
 
-_LAP = (("think", 4.0), ("stream", 4.0), ("think", 4.0), ("bug", 3.2), ("stream", 4.0))  # its stories (lines each)
+_LAP = (("think", 4.0), ("stream", 4.0), ("think", 4.0), ("bug", 3.2), ("stream", 4.0))  # its stories, in turn
 _LAP_C, _LAP_IN = 7.5, 1.45  # each story's length; the laptop out and open
 
 
@@ -10387,7 +10388,7 @@ def _lap_at(t, d):
 
 def mv_laptop(t, D, v):
     """While she thinks it works at its laptop, as Claude does. It pulls the laptop out of itself (a crouch, a pop, an
-    o), tosses it out to its side and flips the lid up, then works, one story after another for as long as she thinks:
+    o), tosses it out to its side and flips the lid up, then works a story or two (v["n"], from story v["s0"]):
     it types, stops to think (eyes up, the screen's light gone warm as it waits), gets it (an o) and the rest streams
     in, its eyes running down the lines; or it sends a prompt, leans back and watches the answer stream in, and adds a
     line of its own; or it runs it and the light flashes red: it jolts back, leans in and squints, types the fix. Each
@@ -10400,8 +10401,7 @@ def mv_laptop(t, D, v):
     lx, ly, sc, al, op = _lap_at(tc, d)
     w = max(0.0, tc - _LAP_IN)
     k, u = int(w // _LAP_C), w % _LAP_C
-    story = _LAP[k % len(_LAP)][0]
-    prog = (k // len(_LAP)) * sum(n for _, n in _LAP) + sum(n for _, n in _LAP[:k % len(_LAP)])
+    story, prog = _LAP[(k + v.get("s0", 0)) % len(_LAP)][0], 4.0 * k  # (lines down the screen: where its eyes go)
     b = _B(x=d * 0.08 * _eio((tc - 0.9) / 0.5), look=(d, 0.3), mouth="closed")
     ok = bad = spin = 0.0
     typing, enter, go = (), (), 9.0
@@ -10557,7 +10557,7 @@ def buddy_catalog():
     add("bubble", "solo", 4.0, mv_bubble, dir=lr, size=(0.3, 0.45))
     add("sing", "solo", 4.0, mv_sing, col=cols, tempo=(1.5, 2.5))
     add("gum", "work", 8.6, mv_gum, col=tuple(_GUM))  # while she thinks and works
-    add("laptop", "work", 600.0, mv_laptop, dir=lr)  # as long as she thinks (ten minutes on, it starts afresh)
+    add("laptop", "work", lambda v: _LAP_IN + v["n"] * _LAP_C + 0.5, mv_laptop, dir=lr, n=(1, 2), s0=(0, 1, 2, 3, 4))
     add("notes", "work", 9.0, mv_notes, dir=lr)
     add("plant", "work", 10.0, mv_plant, dir=lr, col=("pink", "gold", "violet", "coral"))
     add("star catch", "solo", 3.0, mv_starcatch, dir=lr, col=("gold", "sky", "mint"))
@@ -10647,16 +10647,20 @@ def desktop_locked():
 
 
 def screen_free():
-    """Is the desktop simply there: nothing full screen (a film, a game, a slideshow), the PC not locked?"""
+    """Is the desktop simply there: nothing full screen in front (a film, a game, a slideshow)? The window in front
+    is asked, not Windows: its "busy" answer counts ZEHEN's own edge glow, a window the size of the screen. A
+    maximized window isn't full screen."""
     if sys.platform != "win32":
         return True
-    st = ctypes.c_int(0)
-    try:
-        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(st)) != 0:
-            return True
-    except (OSError, AttributeError):
+    h, r = u32.GetForegroundWindow(), wintypes.RECT()
+    if not h or window_pid(h) == os.getpid() or u32.IsZoomed(h) or not u32.GetWindowRect(h, ctypes.byref(r)):
         return True
-    return st.value in (5, 6)  # QUNS_ACCEPTS_NOTIFICATIONS, QUNS_QUIET_TIME
+    cls = ctypes.create_unicode_buffer(32)
+    u32.GetClassNameW(h, cls, 32)
+    if cls.value in ("Progman", "WorkerW", "Shell_TrayWnd"):  # the desktop itself
+        return True
+    # ponytail: the main screen only; a film full screen on a second monitor doesn't stop the split
+    return not (r.left <= 0 and r.top <= 0 and r.right >= u32.GetSystemMetrics(0) and r.bottom >= u32.GetSystemMetrics(1))
 
 
 class BuddyArt:
@@ -12007,6 +12011,8 @@ class HUD:
                 amode, aactive, aenergy = "working", False, 0.0
             elif now < self.aura_boot_until or now < self.aura_preview_until:
                 amode, aactive, aenergy = "boot", True, 0.65
+            elif getattr(self.t, "painting", False):  # off the page while she paints (it would read as a spill)
+                amode, aactive, aenergy = "working", False, 0.0
             elif vmode in ("listening", "enrolling"):
                 amode, aactive, aenergy = "listening", True, (v.level if v else 0.25)
             elif vmode == "working" or (AGENT["x"] is not None and now - AGENT["seen"] < ACTIVE_S + 0.4):
@@ -12315,23 +12321,24 @@ class HUD:
         self.sprite.show(img, cx - art.cx, cy - art.cy, now)
 
     def buddy_act(self, now, mode, R):
-        """What the buddy does at home by the pill. While she thinks it ponders, strolls about and juggles, in turn
-        (it paints at its easel while she draws); it perks up as she listens, keeps still and looks at you as she speaks (only its mouth moves, with her voice), dozes
-        when paused, squishes happily when a job is done, and when there's nothing to do it lives its own life
-        (buddy_life). Physical motion (hops arc like a thrown thing, squash on landing, stretch on take-off); with
-        reduced motion it only blinks and shows its props, standing still."""
+        """What the buddy does at home by the pill. While she thinks it does one little job after another, dealt at
+        random (at its laptop, bubble gum, a checklist, a seedling), putting its things away the moment she's done; while
+        she paints in Paint it paints at its easel; out acting on the screen it rides her cursor (it puts its things
+        away on the way). It perks up as she listens, keeps still and looks at you as she speaks (only its mouth
+        moves, with her voice), dozes when paused, squishes happily when a job is done, and when there's nothing to do
+        it lives its own life (buddy_life). With reduced motion it only blinks and shows its props, standing still."""
         calm = reduce_motion()
         if getattr(self, "_bud_mode", None) != mode:
             if getattr(self, "_bud_mode", None) == "working":
                 self._joy_at = now  # a job just finished
-            self._bud_mode, self._acted = mode, False
+            self._bud_mode = mode
         drawing = getattr(self.t, "painting", False) and not calm
         P = getattr(self, "_paint", None)
         if drawing and P is None:  # she's drawing: it paints at its easel all the while
             P = self._paint = {"t0": now, "end": None, "last": now}
             W = getattr(self, "_work", None)
             if W and W["cut"] is None:  # its laptop goes back into it first
-                W["cut"], P["t0"], self._acted = now - W["t0"], now + 0.45, True
+                W["cut"], P["t0"] = now - W["t0"], now + 0.45
         elif P and not drawing and P["end"] is None:  # the drawing's done: it finishes, shakes the paint off, admires it
             P["end"] = max(_paint_t(6), now - P["t0"])
         if P:
@@ -12494,8 +12501,7 @@ class HUD:
     _GAMES = ("cricket", "balloon pop", "tug of war", "ping-pong", "basketball", "keepy-uppy", "catch")
     _BREAKS = ("reading together", "high five", "bubble pass", "hide and seek", "seesaw", "leapfrog")  # between games
     _RESTFUL = ("reading together", "bubble pass", "hide and seek")  # away a long while: quiet ones, long rests
-    _WORK = ("laptop",)  # while she thinks: at its laptop, the whole time
-    _DESK = ("notes", "gum", "plant")  # once she's at work on the screen, between her steps: other little jobs
+    _WORK = ("laptop", "gum", "notes", "plant")  # while she thinks: dealt at random, never twice running
     _TAPS = _PAUSE + _FIDGETS + ("hops", "dance", "head ball", "kick", "star catch", "slide", "sneeze", "fluff shake",
                                  "peek", "turn around", "jelly", "big jump")  # you tapped it: anything goes
 
@@ -12525,7 +12531,7 @@ class HUD:
 
     def _work_go(self):
         """Its next little job while she works, in its next variation, its things set out where there's room."""
-        name = self._deck("desk", self._DESK) if getattr(self, "_acted", False) else self._deck("work", self._WORK)
+        name = self._deck("work", self._WORK)
         moves = [m for m in BUDDY_MOVES if m[0] == name]
         cur = self._room(moves[self._deck("v:" + name, range(len(moves)))])
         trace("buddy", name, cur[4])
@@ -12549,12 +12555,11 @@ class HUD:
             self._life_go(L, now, "solo", name=self._deck("taps", self._TAPS))
 
     def buddy_stow(self, now, mode, R):
-        """Off to act on the screen with its laptop out: the lid snaps shut and the laptop flies back into it on the
-        way. Back home, she's at work now, not thinking: it does other little jobs between her steps."""
+        """Off to act on the screen with its things out: it puts them away on the way (the laptop's lid snaps shut and
+        it flies back into it)."""
         W = getattr(self, "_work", None)
         if W is None:
             return None
-        self._acted = True
         if W["cut"] is None:
             W["cut"] = now - W["t0"]
         name, _, D, fn, v = W["act"]
@@ -15118,7 +15123,7 @@ def selftest():
     picks = [deal._deck("t", "abcde") for _ in range(30)]
     assert all(sorted(picks[i:i + 5]) == list("abcde") for i in range(0, 30, 5))  # each once a round
     assert all(x != y for x, y in zip(picks, picks[1:]))  # never twice running
-    assert {m[0] for m in BUDDY_MOVES} >= set(HUD._TAPS + HUD._GAMES + HUD._BREAKS + HUD._WORK + HUD._DESK)  # every act exists
+    assert {m[0] for m in BUDDY_MOVES} >= set(HUD._TAPS + HUD._GAMES + HUD._BREAKS + HUD._WORK)  # every act exists
     for m in BUDDY_MOVES:  # cut short anywhere, a job at work puts its things away in under half a second
         if m[1] == "work":
             assert all(not m[3](c + 0.45, m[2], dict(m[4], cut=c))[1] for c in (0.5, m[2] * 0.4, m[2] * 0.7)), m

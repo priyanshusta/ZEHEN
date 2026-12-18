@@ -831,13 +831,11 @@ cd ZEHEN
     document.getElementById(a.dataset.open).open = true));
   if (location.hash) { const t = document.getElementById(location.hash.slice(1)); if (t && t.tagName === "DETAILS") t.open = true; }
 
-  // the buddy: the same glass drop ZEHEN draws on your desktop, as this page's cursor
+  // the buddy: ZEHEN's own furry body (painted by its renderer, its point at 13,13), as this page's cursor; its face is
+  // drawn here so it can look where you're going, blink and squint happily
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const drop = id => `<svg viewBox="0 0 100 100" aria-hidden="true"><defs>
-    <radialGradient id="${id}" cx="38%" cy="38%" r="68%"><stop offset="0" stop-color="#8ff4ff"/><stop offset=".38" stop-color="#3fe0f5"/>
-    <stop offset=".72" stop-color="#17bcd6"/><stop offset="1" stop-color="#0a93ad"/></radialGradient></defs>
-    <path d="M13 13 L60.29 21.81 A33 33 0 1 1 21.81 60.29 Z" fill="url(#${id})" stroke="#c9fbff" stroke-width="1.6" stroke-linejoin="round"/>
-    <ellipse cx="38.4" cy="37.1" rx="6.6" ry="4.3" fill="#effeff"/>
+  const drop = () => `<svg viewBox="0 0 100 100" aria-hidden="true">
+    <image href="media/buddy-body.png" x="7.9" y="7.9" width="97.5" height="96"/>
     <g class="face-open"><ellipse cx="43" cy="55.6" rx="5.6" ry="7.6" fill="#fff"/><ellipse cx="64.2" cy="55.6" rx="5.6" ry="7.6" fill="#fff"/>
     <g class="pupils"><circle cx="43" cy="55.6" r="3.3" fill="#06222b"/><circle cx="64.2" cy="55.6" r="3.3" fill="#06222b"/></g></g>
     <g class="face-happy" fill="none" stroke="#06222b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
@@ -864,7 +862,7 @@ cd ZEHEN
   if (matchMedia("(hover: hover) and (pointer: fine)").matches) {
     const c = document.createElement("div");
     c.className = "buddy cursor";
-    c.innerHTML = `<div class="body">${drop("bg-cursor")}</div><div class="chip"><span class="ico"></span><span class="txt"></span></div>`;
+    c.innerHTML = `<div class="body">${drop()}</div><div class="chip"><span class="ico"></span><span class="txt"></span></div>`;
     document.body.appendChild(c);
     document.documentElement.classList.add("buddy-on");
     const pupils = c.querySelector(".pupils"), chip = c.querySelector(".chip");
@@ -917,6 +915,7 @@ cd ZEHEN
 <script>
 (() => {  // Buddy swing: hold to hang from the nearest hook and pump back & forth, let go to fly (hard mode past 300 m)
   const cv = document.querySelector("#swing canvas"), g = cv.getContext("2d");
+  const BODY = new Image(); BODY.src = "media/buddy-body.png";
   const out = document.getElementById("sw-score"), go = document.getElementById("sw-go"), bestEl = document.getElementById("sw-best");
   const overlay = document.getElementById("sw-overlay"), playBtn = document.getElementById("sw-play"), overStat = document.getElementById("sw-over-stat");
   const GRAV = 1150, RANGE = 285, STEP = 1 / 240, CYAN = "#00e5ff", GREEN = "#3dff9a", AMBER = "#ffb703", VIOLET = "#b388ff", RED = "#ff4d6d", M = 40;
@@ -1148,10 +1147,8 @@ cd ZEHEN
     g.save(); g.translate(p.x, p.y); g.rotate(Math.max(-.62, Math.min(.62, v.x * .0008 + v.y * .0005)));
     g.scale(1 + stretch, 1 - stretch * .75);
     const hurt = dead && now - dead < 500;
-    const glass = g.createRadialGradient(-4, -5, 2, 0, 0, 15);
-    glass.addColorStop(0, "#e6fdff"); glass.addColorStop(.45, "#5ff0ff"); glass.addColorStop(1, "#008ea3");
-    g.fillStyle = glass; g.shadowColor = hurt ? RED : CYAN; g.shadowBlur = hurt ? 22 : 14;
-    g.beginPath(); g.moveTo(-15, -15); g.quadraticCurveTo(-2, -13, 9, -7); g.arc(0, 2, 12.5, -.8, 3.93); g.quadraticCurveTo(-12, -9, -15, -15); g.fill();
+    g.shadowColor = hurt ? RED : CYAN; g.shadowBlur = hurt ? 22 : 14;
+    if (BODY.complete) g.drawImage(BODY, -17.5, -15.5, 36.9, 36.4);  // ZEHEN's own furry buddy, its point up-left
     g.shadowBlur = 0;
     const lookT = aim ? { x: aim.x - p.x, y: aim.y - p.y } : v;
     const lx = Math.max(-1.6, Math.min(1.6, lookT.x / 240)), ly = Math.max(-1.6, Math.min(1.6, lookT.y / 240));
@@ -1159,9 +1156,9 @@ cd ZEHEN
       g.strokeStyle = "#03222a"; g.lineWidth = 1.9; g.lineCap = "round"; g.lineJoin = "round";
       for (const ex of [-4, 4]) { g.beginPath(); g.moveTo(ex - 2.4, 2.5); g.lineTo(ex, -.5); g.lineTo(ex + 2.4, 2.5); g.stroke(); }
     } else {
-      for (const ex of [-4, 4]) {
-        g.fillStyle = "#03222a"; g.beginPath(); g.ellipse(ex + lx, 2 + ly, 2.4, 3.4, 0, 0, 6.283); g.fill();
-        g.fillStyle = "#fff"; g.beginPath(); g.arc(ex + lx + .8, .6 + ly, .9, 0, 6.283); g.fill();
+      for (const ex of [-4, 4]) {  // white eyes, pupils on where it's going
+        g.fillStyle = "#fff"; g.beginPath(); g.ellipse(ex, 2.4, 2.5, 3.3, 0, 0, 6.283); g.fill();
+        g.fillStyle = "#03222a"; g.beginPath(); g.arc(ex + lx * .6, 2.4 + ly * .6, 1.6, 0, 6.283); g.fill();
       }
     }
     g.restore(); g.restore();

@@ -4,6 +4,13 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-18
+
+### Fixed
+- Closing ZEHEN after a long session could crash it on the way out (Tcl's "alloc: invalid block"). Every one of these
+  crashes happened while Tk tore down its windows one by one; closing now restores the AI apps she made see-through,
+  lets a settings save in progress finish, and ends the process without that teardown.
+
 ## [0.5.6] - 2026-12-18
 
 ### Fixed

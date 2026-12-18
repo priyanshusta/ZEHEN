@@ -102,7 +102,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.5.6"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.7"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -12769,6 +12769,9 @@ class HUD:
         self.tut, self.great_until = len(TUTORIAL), 0.0
 
     def quit(self):
+        """Close her: the windows go, the AI apps she made see-through come back, a settings save in progress
+        finishes, and the process ends. Tk is not asked to tear down every widget one by one first: every crash on
+        closing ("alloc: invalid block", 5 of 5) was Tcl's allocator tripping during that teardown after long use."""
         self.t.running = False
         if getattr(self, "aura", None):
             self.aura.close()
@@ -12778,7 +12781,18 @@ class HUD:
             sp.close()
         if sys.platform == "win32":
             ctypes.windll.winmm.timeEndPeriod(1)
-        self.root.destroy()
+        with contextlib.suppress(Exception):
+            self.root.withdraw()
+            self.panel.withdraw()
+            self.root.update_idletasks()
+        for h in list(GHOST):  # the AI apps she made see-through are restored (what her atexit hook does)
+            with contextlib.suppress(Exception):
+                ghost(h, False)
+        for f in (sys.stdout, sys.stderr):
+            with contextlib.suppress(Exception):
+                f.flush()
+        with _cfg_lock:  # never half way through saving your settings
+            os._exit(0)
 
     def animating(self, now, s):
         """True while something on screen is moving: the buddy flying or coming home, a ripple, the voice wave or

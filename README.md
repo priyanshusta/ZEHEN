@@ -152,15 +152,17 @@ After ZEHEN greets you, say **"Zehen"** at the start of a phrase followed by a p
 "Zehen, what is using my CPU?"
 "Zehen, move everything in Downloads older than a month to D drive."
 "Zehen, open Notepad and write a shopping list."
+"Zehen, search on YouTube about how Jarvis works."
+"Zehen, open a blank spreadsheet."
 ```
 
 ### How a Request Executes
 
 1. **Wake.** During onboarding, ZEHEN learns three samples of *your* voice saying `"Zehen"` using on-device MFCC + dynamic time warping, paired with Vosk. The wake word only triggers at the start of an utterance, so ordinary conversation (`"that is insane"`) does not wake it.
-2. **Hear.** Your request is transcribed locally by `faster-whisper` (`~0.4 s`, seeded with open window/app names so terms like `"Jupyter"` stay accurate). If you use a Groq key, Groq's Whisper endpoint is used automatically. Vosk serves as a backup transcript to recover common mishearings (`"like"` → `"click"`).
+2. **Hear.** Your request is transcribed locally by `faster-whisper` (`~0.4 s`, seeded with open window/app names so terms like `"Jupyter"` stay accurate). If you use a Groq key, Groq's Whisper endpoint is used automatically, and the PC's own Whisper stays on disk as a spare (about 1.1 GB less memory) until the cloud one fails. Vosk serves as a backup transcript to recover common mishearings (`"like"` → `"click"`).
 3. **Plan.** The language model first writes down what you actually mean (what "this" or "the first one" refers to, what a mishearing probably was), shown on the HUD while it works, then responds with strict JSON actions; anything outside the supported action schema is discarded.
 4. **Act.** Opens apps, focuses windows or browser tabs by name, opens URLs, runs web searches, types text, triggers keyboard shortcuts, adjusts volume/media, clicks UI elements by accessible name, and executes PowerShell.
-5. **Look.** PowerShell stdout and accessible UI control lists are fed back to the model so it can verify progress and continue (up to 6 steps per request).
+5. **Look.** PowerShell stdout and accessible UI control lists are fed back to the model so it can verify progress and continue, round after round, until every part of the request is done (up to 8 rounds).
 6. **Answer.** It speaks the outcome aloud via Kokoro 82M, retains recent conversation context, and listens briefly for a follow-up reply without repeating the wake word. Say **"Zehen"** while it is talking to cut it off mid-sentence and give a new request (after voice enrollment, so its own voice never interrupts itself).
 
 ### Screen Awareness (a free, open-source Skydive-style assistant for Windows)
@@ -178,8 +180,8 @@ Ask about what you are looking at, and ZEHEN looks first:
 ```
 
 - **What it reads:** the front window's title, the text you have selected (UI Automation, no clipboard), and every visible line of text in that window via **Windows' built-in OCR** (offline, free, about 0.25 s). ZEHEN's own HUD is painted out so it never reads itself.
-- **When it can see pictures:** with a **Gemini** or **OpenAI** key, a downscaled screenshot is attached too, so the model understands layout, charts and images. Groq's free model is text-only and gets the OCR text instead; the offline brain does the same.
-- **Clicking what it sees:** `"click on <words>"` tries the accessible name first and falls back to finding those words on screen, so it works on canvas apps, images with text, and buttons with no accessibility label.
+- **When it can see pictures:** with a **Gemini**, **OpenAI** or **Groq** key, a downscaled screenshot is attached too, so the model understands layout, charts and images (Groq's main model is text-only, so ZEHEN sends the picture to Groq's own picture model; when that one is busy, the OCR text still goes). The offline brain gets the OCR text.
+- **Clicking what it sees:** `"click on <words>"` tries the accessible name first and falls back to finding those words on screen, so it works on canvas apps, images with text, and buttons with no accessibility label. When neither finds it, the planner maps the screen (every control numbered, plus a screenshot when the brain can see) and picks the right one.
 - **Its own cursor:** from the moment ZEHEN starts, a little glass orb with a face rests beside the HUD pill: wide-eyed while listening, its mouth moving while it speaks, eyes closed when paused. Before ZEHEN clicks, plays or types, it glides to the spot (its point is exactly where it acts), looks where it is going, squints happily as it clicks, and shows a small label of what it is doing. You always see the action before it happens. Turning off Windows' *Animation effects* stops the gliding.
 - **"Click on the first Priyanshu":** order words (first, second, last) pick which match, and a stray number from speech is ignored. "Move the mouse to <words>" moves without clicking.
 - **Rewriting in place:** for "rewrite", "fix" or "translate" with text selected, the new text is typed over the selection.
@@ -238,6 +240,7 @@ ZEHEN's mascot is a small furry drop with a point. It is ZEHEN's own cursor: it 
 - **Video playback:** Say `"play the first video"`, `"play the third one"`, or `"play lo-fi beats on YouTube"`. ZEHEN inspects visible browser controls via UI Automation, skips ads, and launches the matching video (or searches YouTube when the title is not on screen).
 - **Voice dictation:** Say `"click on the search bar"` (or `"message box"`, `"address bar"`). ZEHEN focuses the field, says `"Ready to type."`, and dictates with punctuation and capitalization until you say `"send"` or `"stop typing"`.
 - **Instant zero-AI commands:** `"scroll down"`, `"scroll up a lot"`, `"click"`, `"double click"`, `"right click"`, `"go back"`, `"new tab"`, `"copy"`, `"paste"`, `"zoom in"`, `"volume down"`, `"pause"`, `"close window"`, `"type hello"`, `"search for flights"`, `"open YouTube"`, and chains joined by `"and"` or `"then"` execute locally in milliseconds without calling an LLM.
+- **Everyday tasks, in your own words:** `"search on YouTube about how Jarvis works"`, `"open YouTube and search for lo-fi"`, `"search Amazon for running shoes"`, `"find lo-fi music on Spotify"`, `"open the spreadsheet"` (Excel), `"open a blank spreadsheet"`, `"create a new Word document"`, `"make a presentation"` (a new, empty one, ready to type in; Google Sheets, Docs or Slides when Office isn't installed), `"open bluetooth settings"`, `"what's the weather tomorrow"`, and `"keep scrolling"` (hands-free, at a reading pace, until you say `"stop"`).
 - **Voice-only mode:** Say `"turn off the camera"` or click `CAM` on the HUD panel to shut down the camera completely while keeping voice control active. Say `"learn my voice"` anytime to re-enroll the wake word.
 - **UI Automation first, OCR when needed:** Clicking inside apps reads Windows UI Automation control trees (buttons, tabs, text fields, list items) as text. When a control has no accessible name, ZEHEN finds the words on screen with on-device OCR and clicks them. No local vision model is loaded, so memory stays low.
 
@@ -379,7 +382,7 @@ Report vulnerabilities or review full security guidelines in [SECURITY.md](SECUR
 | Resource | Requirement / Typical Usage |
 |---|---|
 | **OS** | Windows 10 or Windows 11 (x64) |
-| **Memory** | ~0.7 GB RAM with camera tracking, Whisper, Vosk, and Kokoro loaded |
+| **Memory** | ~0.7 GB RAM with Whisper, Vosk and Kokoro loaded; with a Groq or OpenAI key the PC's own Whisper stays unloaded (about 1.1 GB less reserved), and hand tracking loads only with the camera |
 | **Disk** | ~0.3 GB base models (+1.1 GB optional offline Qwen3 1.7B model) |
 | **CPU** | Any modern laptop CPU — runs at native camera frame rate (~33 ms loop) without a GPU |
 | **Network** | First-run dependency/model download and optional cloud LLM inference |
@@ -407,7 +410,7 @@ Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-t
 <details>
 <summary><b>Can ZEHEN see my screen?</b></summary>
 <br>
-Yes, when you ask about it. For requests like "what's on my screen", "summarise this page" or "explain this error", ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini or OpenAI key it also sends a screenshot so the model can see layout and images. "Click on Download now" finds the words on screen even in pictures or apps with no accessible names. Turn it off with "screen": false, or keep pictures local with "vision": false.
+Yes, when you ask about it. For requests like "what's on my screen", "summarise this page" or "explain this error", ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini, OpenAI or Groq key it also sends a screenshot so the model can see layout and images. "Click on Download now" finds the words on screen even in pictures or apps with no accessible names. Turn it off with "screen": false, or keep pictures local with "vision": false.
 </details>
 
 <details>

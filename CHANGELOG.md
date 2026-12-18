@@ -4,6 +4,37 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-18
+
+### Added
+- Everyday commands that work in any phrasing, instantly and with no AI: YouTube searches ("search on YouTube about
+  how Jarvis works", "open YouTube and search for lo-fi", "find cat videos on YouTube"), and the same for Amazon,
+  Flipkart, Wikipedia, GitHub, Reddit, Google Maps, Spotify (in the app when it is installed) and more.
+- Spreadsheets, documents and slides: "open the spreadsheet" opens Excel; "open a blank spreadsheet", "create a new
+  Word document" and "make a presentation" open a new, empty one, ready to type in. Without Office they open in
+  Google Sheets, Docs or Slides.
+- Windows settings pages by name ("open bluetooth settings", "wifi settings", "sound settings") and the weather
+  ("what's the weather in Delhi tomorrow").
+- "Keep scrolling": hands-free scrolling at a reading pace until you say "stop".
+- She sees on a free Groq key too: screenshots go to Groq's own picture model (about half a second), so questions
+  about the screen and hard-to-find buttons get a real look, not only the screen's text.
+
+### Changed
+- When you stop talking, the pill says THINKING with the words she caught, instead of HEARING.
+- A click that finds nothing by name or by its words goes to the planner, which maps the screen and picks it out.
+- Hand-offs to Claude, Antigravity, Gemini and ChatGPT lead with your request. Earlier turns follow it, and only
+  when you refer back to them ("that", "it", "the same").
+- Lighter on the PC, about 1.4 GB less memory reserved: with a Groq or OpenAI key the PC's own Whisper stays on disk
+  as a spare until the cloud one fails, hand tracking loads with the camera, and numpy no longer reserves a maths
+  buffer for every CPU thread.
+
+### Fixed
+- "Search on the YouTube about ..." became a Google search of the whole sentence.
+- Tasks stopped half way when a step's actions printed nothing (typing, keys, a web search), even though the plan
+  said there was more to do.
+- An answer read from Gemini or ChatGPT could come back as a link's hidden label ("Opens in a new window").
+- "Show me the YouTube tab" looked for a tab called "me the YouTube".
+
 ## [0.5.4] - 2026-12-18
 
 ### Added

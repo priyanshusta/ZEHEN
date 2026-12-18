@@ -54,11 +54,10 @@ from types import SimpleNamespace
 sys.coinit_flags = 0  # COM threads join the shared apartment (comtypes reads this when first imported): see uia_thread
 
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")  # else camera open takes ~20 s on Windows
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")  # numpy reserved ~30 MB per CPU thread (364 MB on 12) for maths she never does
 import cv2
 import numpy as np
-import mediapipe as mp
 import pyautogui  # import before tk: it makes the process DPI-aware so tk and pyautogui agree on pixels
-from mediapipe.tasks.python import BaseOptions, vision
 
 # --- tuning knobs: every camera, hand and screen is different ---
 MARGIN = 0.18                      # frame edge ignored when mapping to screen (smaller = more hand travel)
@@ -103,7 +102,7 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.5.4"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.5"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
@@ -1106,7 +1105,9 @@ You may be given the user's screen: the front window, any selected text, the vis
 Use it to answer "what is this", "summarise this", "explain this error", "reply to this". To rewrite, fix or translate
 selected text, put the new text in a type action: typing replaces the selection.
 To work inside an app: open_app, wait, ui_map (or ui_list), click_id/fill_id/fill_form, press enter.
-Set "done": false when you must read an output (powershell, ui_list, ui_map) before the next step. At most 5 actions per step.
+Set "done": false when you must read an output (powershell, ui_list, ui_map) or see a page that is still loading
+before the next step. Keep going until every part of the request is finished; "done": true only when it all is.
+At most 5 actions per step.
 Chat, questions, advice, jokes and facts: answer in "say" and leave "do" empty. Act, don't ask permission."""
 PLEASANT = {"thank you", "thanks", "thank you so much", "thanks a lot", "ok", "okay", "cool", "nice", "great", "good", "awesome",
             "perfect", "bye", "goodbye", "that's all", "no thanks", "fine", "alright", "got it", "hmm", "yes", "no",
@@ -1144,7 +1145,27 @@ ACTIONS = {"open_app", "focus_window", "open_url", "search_web", "type", "send",
            "powershell", "wait", "ui_list", "ui_map", "click", "click_id", "fill_id", "fill_form", "extract",
            "workflow", "scroll", "mouse", "zoom", "open_folder", "tab", "switch", "play",
            "focus_input", "dictate", "system_info", "clipboard", "empty_recycle_bin", "timer", "network", "open_download",
-           "click_text", "read_screen", "move", "draw", "look"}
+           "click_text", "read_screen", "move", "draw", "look", "autoscroll"}
+_scroll_stop = None  # set while "keep scrolling" runs: setting it stops the scroll
+
+
+def auto_scroll(direction):
+    """'keep scrolling': one notch every half second, a pace you can read along with, until "stop" (or 3 minutes).
+    'off' stops it. Returns what happened."""
+    global _scroll_stop
+    was, _scroll_stop = _scroll_stop, None
+    if was:
+        was.set()
+    if direction not in ("down", "up"):
+        return "stopped scrolling" if was else "not scrolling"
+    ev = _scroll_stop = threading.Event()
+
+    def run():
+        end = time.monotonic() + 180
+        while not ev.wait(0.5) and time.monotonic() < end:
+            pyautogui.scroll((1 if direction == "up" else -1) * (120 if sys.platform == "win32" else 1))
+    threading.Thread(target=run, daemon=True, name="autoscroll").start()
+    return "scrolling " + direction
 FOLDERS = {"desktop": "shell:Desktop", "downloads": "shell:Downloads", "documents": "shell:Personal",
            "pictures": "shell:My Pictures", "music": "shell:My Music", "videos": "shell:My Video"}
 WORKFLOWS_FILE = DATA / "workflows.json"
@@ -1944,6 +1965,105 @@ SITES = {"youtube": "https://www.youtube.com", "gmail": "https://mail.google.com
          "google maps": "https://maps.google.com", "google drive": "https://drive.google.com",
          "whatsapp web": "https://web.whatsapp.com", "stack overflow": "https://stackoverflow.com",
          "twitch": "https://www.twitch.tv", "pinterest": "https://www.pinterest.com", "outlook": "https://outlook.live.com"}
+SEARCH_SITES = {"youtube": "https://www.youtube.com/results?search_query=", "amazon": "https://www.amazon.com/s?k=",
+                "flipkart": "https://www.flipkart.com/search?q=", "github": "https://github.com/search?q=",
+                "wikipedia": "https://en.wikipedia.org/wiki/Special:Search?search=", "reddit": "https://www.reddit.com/search/?q=",
+                "google maps": "https://www.google.com/maps/search/", "maps": "https://www.google.com/maps/search/",
+                "google images": "https://www.google.com/search?tbm=isch&q=", "spotify": "https://open.spotify.com/search/",
+                "stack overflow": "https://stackoverflow.com/search?q=", "linkedin": "https://www.linkedin.com/search/results/all/?keywords=",
+                "twitter": "https://x.com/search?q=", "pinterest": "https://www.pinterest.com/search/pins/?q=",
+                "netflix": "https://www.netflix.com/search?q=", "google drive": "https://drive.google.com/drive/search?q="}
+_SITE = "|".join(sorted(map(re.escape, SEARCH_SITES), key=len, reverse=True))
+_FIND = r"(?:search|find|look up|look for|look|show me|show|find me|search up|get me)"
+SITE_SEARCH = [  # (pattern, site group, topic group)
+    (re.compile(rf"{_FIND}(?: for| up)? (.+?) (?:on|in|at|from|using|over)(?: the)? ({_SITE})(?: website| site| app)?"), 2, 1),
+    (re.compile(rf"{_FIND}(?: up)?(?: me)?(?: for)?(?: on| in| at| into)?(?: the)? ({_SITE})(?: website| site| app)?"
+                rf"(?: and| then)?(?: (?:search|find|look up|look for))?(?: for| about| on| regarding| of)? (.+)"), 1, 2),
+    (re.compile(rf"(?:on|in|at)(?: the)? ({_SITE})(?: and)?(?: {_FIND})?(?: for| about| on| regarding| of)? (.+)"), 1, 2),
+    (re.compile(rf"(?:the )?({_SITE}) (?:search|find|look up)(?: for| about)? (.+)"), 1, 2),
+    (re.compile(rf"(?:open|go to|launch|start|visit|go on|pull up|bring up)(?: the)? ({_SITE})(?: website| site| app)?"
+                rf"(?:(?: and| then| and then)? {_FIND}(?: me)?(?: for| about| on| regarding)?| (?:for|about|regarding)) (.+)"), 1, 2)]
+
+
+def _topic(s):
+    """'about how jarvis works' -> 'how jarvis works': what to search for, without the words around it."""
+    s = re.sub(r"^(?:(?:about|for|regarding|some|me|videos?|songs?|clips?|results?|products?|articles?|posts?)\s+)+", "", s)
+    return re.sub(r"\s+(?:videos?|please|for me)$", "", s).strip()
+
+
+def site_search(t, apps):
+    """'search on the youtube about how jarvis works', 'search youtube for cats', 'open amazon and search for shoes',
+    'find lofi music on spotify' -> (what to show, [actions]); None when no site is being searched."""
+    for rx, gs, gt in SITE_SEARCH:
+        if (m := rx.fullmatch(t)) and (q := _topic(m[gt])) and not re.fullmatch(
+                r"(?:the )?(?:tab|window|app|page|home ?page|website|site|home)s?", q):  # "show me the youtube tab"
+            site = m[gs]
+            if site == "spotify" and any(fold(a[0]) == "spotify" for a in apps):  # the app, not the web player
+                return f"Searching Spotify for {q}", [{"open_url": "spotify:search:" + urllib.parse.quote(q)}]
+            name = {"youtube": "YouTube", "github": "GitHub", "linkedin": "LinkedIn"}.get(site, site.title())
+            return f"Searching {name} for {q}", [{"open_url": SEARCH_SITES[site] + urllib.parse.quote(q)}]
+    return None
+
+
+SETTINGS_PAGES = {"wifi": "network-wifi", "wi fi": "network-wifi", "wireless": "network-wifi", "network": "network",
+                  "internet": "network", "bluetooth": "bluetooth", "display": "display", "screen": "display",
+                  "brightness": "display", "sound": "sound", "audio": "sound", "volume": "sound", "battery": "batterysaver",
+                  "power": "powersleep", "sleep": "powersleep", "update": "windowsupdate", "updates": "windowsupdate",
+                  "windows update": "windowsupdate", "apps": "appsfeatures", "default apps": "defaultapps",
+                  "storage": "storagesense", "notification": "notifications", "notifications": "notifications",
+                  "wallpaper": "personalization-background", "background": "personalization-background",
+                  "personalization": "personalization", "theme": "themes", "themes": "themes", "colors": "colors",
+                  "dark mode": "colors", "night light": "nightlight", "mouse": "mousetouchpad", "touchpad": "devices-touchpad",
+                  "keyboard": "typing", "typing": "typing", "printer": "printers", "printers": "printers", "privacy": "privacy",
+                  "camera": "privacy-webcam", "webcam": "privacy-webcam", "microphone": "privacy-microphone",
+                  "mic": "privacy-microphone", "date and time": "dateandtime", "date": "dateandtime", "time": "dateandtime",
+                  "language": "regionlanguage", "account": "yourinfo", "accounts": "yourinfo", "vpn": "network-vpn",
+                  "hotspot": "network-mobilehotspot", "mobile hotspot": "network-mobilehotspot",
+                  "airplane mode": "network-airplanemode", "focus": "quiethours", "do not disturb": "quiethours",
+                  "taskbar": "taskbar", "lock screen": "lockscreen", "fonts": "fonts", "accessibility": "easeofaccess",
+                  "clipboard": "clipboard", "multitasking": "multitasking", "about": "about", "system": "system",
+                  "gaming": "gaming", "game mode": "gaming-gamemode", "startup": "startupapps", "startup apps": "startupapps",
+                  "recovery": "recovery", "activation": "activation", "troubleshoot": "troubleshoot",
+                  "security": "windowsdefender", "windows security": "windowsdefender", "projector": "project",
+                  "second screen": "project", "remote desktop": "remotedesktop", "proxy": "network-proxy",
+                  "ethernet": "network-ethernet", "location": "privacy-location", "nearby sharing": "crossdevice"}
+
+# kind -> (Office app, COM program, what makes a blank one, Google "new" link, Google home, the word for it)
+OFFICE = {"sheet": ("Excel", "Excel.Application", "$a.UserControl = $true; $null = $a.Workbooks.Add(); $a.WindowState = -4137",
+                    "https://docs.google.com/spreadsheets/create", "https://docs.google.com/spreadsheets/", "spreadsheet"),
+          "doc": ("Word", "Word.Application", "$null = $a.Documents.Add(); $a.WindowState = 1",
+                  "https://docs.google.com/document/create", "https://docs.google.com/document/", "document"),
+          "slides": ("PowerPoint", "PowerPoint.Application",
+                     "$p = $a.Presentations.Add(); $null = $p.Slides.Add(1, 1); $a.WindowState = 3",
+                     "https://docs.google.com/presentation/create", "https://docs.google.com/presentation/", "presentation")}
+OFFICE_RX = re.compile(r"(?:(open|create|make|start|launch|get|give me|i want|i need|bring up|pull up)(?: up)?(?: me)? )?"
+                       r"(?:a |an |the |my |one )?((?:brand new|new|blank|empty|fresh|clean)(?: (?:new|blank|empty))? )?"
+                       r"(google |microsoft |ms )?(excel|spreadsheet|sheets?|workbook|word|document|docs?|power ?point|"
+                       r"presentation|slides?|slide deck|deck|ppt)(?: (sheet|spreadsheet|file|workbook|document|doc|"
+                       r"presentation|deck|slides?))?(?: file)?")
+
+
+def office_command(t, apps):
+    """'open excel', 'open the spreadsheet', 'open a blank spreadsheet', 'create a new word document',
+    'new google doc', 'make a presentation': Office when it is installed (a blank one made through its own COM,
+    so it is ready to type in), else Google Sheets / Docs / Slides in the browser."""
+    m = OFFICE_RX.fullmatch(t)
+    if not m or not (m[1] or m[2] or m[3]):
+        return None  # a stray "deck" or "word" is not a command
+    word = m[4].replace(" ", "")
+    kind = ("sheet" if word in ("excel", "spreadsheet", "sheet", "sheets", "workbook") else
+            "doc" if word in ("word", "document", "doc", "docs") else "slides")
+    app, prog, add, new_url, home_url, what = OFFICE[kind]
+    blank = bool(m[2]) or m[1] in ("create", "make", "give me", "i want", "i need")
+    web = (m[3] or "").strip() == "google" or word in ("docs", "sheets") or not any(fold(a[0]) == fold(app) for a in apps)
+    if web:
+        return (f"Opening a blank Google {what}", [{"open_url": new_url}]) if blank else \
+            (f"Opening Google {what}s", [{"open_url": home_url}])
+    if not blank:
+        return "Opening " + app, [{"open_app": app}]
+    return f"Opening a blank {what} in {app}", [{"powershell": (
+        f"$a = try {{ [Runtime.InteropServices.Marshal]::GetActiveObject('{prog}') }} catch {{ New-Object -ComObject {prog} }}; "
+        f"$a.Visible = $true; {add}; 'opened a blank {what}'")}, {"switch": app}]
 
 
 def _quick_one(t, text, apps):
@@ -1952,6 +2072,12 @@ def _quick_one(t, text, apps):
         return t.capitalize(), [{"press": QUICK_KEYS[t]}]
     if t in QUICK_WORDS:
         return "Media: " + t, [{"media": QUICK_WORDS[t]}]
+    if m := re.fullmatch(r"(?:keep|continue|go on|carry on|start|auto)(?: on)? scroll(?:ing)?(?: (down|up))?(?: slowly)?|"
+                         r"auto ?scroll(?: (down|up))?", t):  # "keep scrolling": hands-free, till you say stop
+        d = m[1] or m[2] or "down"
+        return f"Scrolling {d} till you say stop", [{"autoscroll": d}]
+    if re.fullmatch(r"(?:stop|skip|end|no more|enough|pause|quit)(?: the)? (?:scroll|scrolling|auto ?scroll)(?: now)?", t):
+        return "Stopped scrolling", [{"autoscroll": "off"}]
     if m := re.fullmatch(r"(?:scroll|go|move) (down|up)(?: (a lot|a bit|a little|more|fast|slightly|slowly))?", t):
         amount = {"a lot": 15, "more": 10, "fast": 15, "a bit": 3, "a little": 3, "slightly": 2, "slowly": 2}.get(m[2], 6)
         return "Scrolling " + m[1], [{"scroll": f"{m[1]} {amount}"}]
@@ -2017,7 +2143,15 @@ def _quick_one(t, text, apps):
         return "Volume max", [{"volume": "up 50"}]
     if (math_ans := quick_math(text) or quick_math(t)) is not None:
         return math_ans, []
-    if m := re.fullmatch(r"(?:search google for|search for|google search|look up|search|google) (.+)", t):
+    if got := site_search(t, apps):  # before the plain search: "search on youtube about X" is a YouTube search
+        return got
+    if m := re.fullmatch(r"(?:what is |what's |whats |how is |how's |hows |tell me |show me |check |get )?(?:the )?"
+                         r"(?:today's |todays |current )?weather(?: like| forecast| report| update)?(?: (?:for|in|at) (.+?))?"
+                         r"(?: (today|now|right now|tomorrow|this week))?", t):
+        q = "weather" + (" in " + m[1] if m[1] else "") + (" " + m[2] if m[2] in ("tomorrow", "this week") else "")
+        return "Checking the weather", [{"search_web": q}]
+    if m := re.fullmatch(r"(?:search google for|search for|google search|look up|search|google) (.+?)"
+                         r"(?: on google| in google| on the internet| on internet| on the web| online)?", t):
         return "Searching", [{"search_web": m[1]}]
     if m := re.fullmatch(r"(?:(?:open|start|launch|run) )?(?:jupiter|jupyter)(?: (notebook|lab))?", t):  # no Start menu entry: it's a command
         tool = "lab" if m[1] == "lab" else "notebook"
@@ -2035,8 +2169,6 @@ def _quick_one(t, text, apps):
         return "Playing video " + m[1], [{"play": m[1]}]
     if m := re.fullmatch(r"(?:play|watch|open)(?: the)?(?: video| song)? (.+?) (?:on youtube|video|video on youtube)", t):
         return "Playing " + m[1], [{"open_url": YT_SEARCH + urllib.parse.quote(m[1])}, {"wait": "4.5"}, {"play": "1"}]
-    if m := re.fullmatch(r"(?:search|find|look for)(?: for)? (.+?) on youtube", t):
-        return "Searching YouTube", [{"open_url": YT_SEARCH + urllib.parse.quote(m[1])}]
     if m := re.fullmatch(r"(?:click|select|focus|go to|open|use|put the cursor in)(?: on| in)?(?: the)? "
                          r"(search|type|text|message|chat|address|url|comment|input|reply|prompt)(?: bar| box| field| area| input)?", t):
         return "Text box", [{"focus_input": m[1]}]
@@ -2046,12 +2178,17 @@ def _quick_one(t, text, apps):
         return "Playing " + m[1], [{"play": m[1]}]  # on the page, else found on YouTube
     if m := re.fullmatch(r"(?:switch|go|jump|change|move) (?:back )?to (?:the )?tab (\d)", t):
         return "Tab " + m[1], [{"press": "ctrl+" + m[1]}]
-    if m := re.fullmatch(r"(?:(?:switch|go|jump|change|move)(?: back)? to|(?:open|show|select|find|focus))(?: the)? (.+?) tab", t):
+    if m := re.fullmatch(r"(?:(?:switch|go|jump|change|move)(?: back)? to|(?:open|show(?: me)?|select|find|focus))(?: the| my)? (.+?) tab", t):
         return "Switching to the " + m[1] + " tab", [{"tab": m[1]}]
     if m := re.fullmatch(r"(?:switch|jump|change|move|alt tab)(?: back)? to (?:the )?(.+?)(?: window| app)?", t):
         return "Switching to " + m[1], [{"switch": m[1]}]
     if m := re.fullmatch(r"(?:open|show|go to)(?: me)?(?: my| the)? (desktop|downloads|documents|pictures|music|videos)(?: folder)?", t):
         return "Opening " + m[1], [{"open_folder": m[1]}]
+    if got := office_command(t, apps):
+        return got
+    if (m := re.fullmatch(r"(?:open |show |go to |launch |take me to |show me |change )?(?:the |my )?(?:windows )?(.+?) "
+                          r"(?:settings?|options|preferences)(?: page)?", t)) and m[1] in SETTINGS_PAGES:
+        return f"Opening {m[1]} settings", [{"open_url": "ms-settings:" + SETTINGS_PAGES[m[1]]}]
     if m := re.fullmatch(r"(?:open|launch|start|run|go to|visit)(?: the)?(?: website| site)? (.+?)(?: website| site)?", t):
         name = m[1].replace(" dot ", ".")
         exact = next((a for a in apps if fold(a[0]) == fold(name)), None)
@@ -2119,8 +2256,8 @@ def quick_command(text, apps):
             got = _quick_one(near[0], near[0], apps) if near and near[0] != t else None
         return got
     got = one(text)
-    if got and got[1] and next(iter(got[1][0])) in ("type", "search_web"):
-        return got  # "type cats and dogs", "search for salt and pepper": the "and" belongs to what you said
+    if got and got[1] and (next(iter(got[1][0])) in ("type", "search_web") or got[0].startswith("Searching")):
+        return got  # "type cats and dogs", "search youtube for salt and pepper": the "and" belongs to what you said
     parts = [p for p in re.split(r"\s*,\s*|\s+and then\s+|\s+then\s+|\s+and\s+", text.strip(" .")) if p.strip()]
     steps = [one(p) for p in parts] if len(parts) > 1 else []
     if not (steps and all(steps)):
@@ -2155,6 +2292,21 @@ def chat(cfg, messages, note=lambda s, frac=None: None):
     if not ep:
         return _chat_local(messages, note)
     url, model, key = ep
+    seer = VISION_MODELS.get(provider_of(key, cfg.get("llm", {})))
+    if seer and seer != model and _has_image(messages):  # a screenshot: the model that can see it reads it
+        try:
+            req = urllib.request.Request(url.rstrip("/") + "/chat/completions", json.dumps(
+                {"model": seer, "temperature": 0.1, "max_tokens": 1200, "reasoning_effort": "none",
+                 "messages": messages}).encode(),
+                {"Content-Type": "application/json", "Authorization": "Bearer " + key, "User-Agent": "ZEHEN"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                text = re.sub(r"<think>.*?</think>", "", json.load(r)["choices"][0]["message"].get("content") or "",
+                              flags=re.S).strip()
+            if text:
+                return text
+        except Exception:
+            pass  # busy (a free minute holds about 8 screenshots), or retired: the words still go to the main model
+        messages = _text_only(messages)
     body = {"model": model, "temperature": 0.1, "max_tokens": 1200, "messages": messages}
     if url not in _NO_EFFORT:
         body["reasoning_effort"] = "low"
@@ -2908,12 +3060,21 @@ def selected_text():
     return ""
 
 
+VISION_MODELS = {"Groq": "qwen/qwen3.8-27b"}  # the service's own picture model, when its main one can't see
+
+
 def vision_ok(cfg):
-    """True when the saved key's service can look at pictures. Groq's free model can't; Gemini and OpenAI can."""
+    """True when the saved key's service can look at pictures: Gemini and OpenAI, and Groq through its picture model."""
     ep = llm_endpoint(cfg)
     if not ep or not cfg.get("vision", True):
         return False
-    return cfg.get("llm", {}).get("vision", provider_of(ep[2], cfg.get("llm", {})) in ("Gemini", "OpenAI"))
+    who = provider_of(ep[2], cfg.get("llm", {}))
+    return cfg.get("llm", {}).get("vision", who in ("Gemini", "OpenAI") or who in VISION_MODELS)
+
+
+def _has_image(messages):
+    return any(isinstance(m.get("content"), list) and any(p.get("type") == "image_url" for p in m["content"])
+               for m in messages)
 
 
 def jpeg_data_url(img, width=1280):
@@ -3040,7 +3201,7 @@ def save_workflows(wfs, path=WORKFLOWS_FILE):
 
 ORDINALS = {"first": 1, "1st": 1, "top": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
             "fifth": 5, "5th": 5}
-YT_SEARCH = "https://www.youtube.com/results?search_query="
+YT_SEARCH = SEARCH_SITES["youtube"]
 
 
 def video_links(top=None):
@@ -3227,6 +3388,12 @@ WEB_JS = r"""var __z = (() => {
     document.body.appendChild(tmp); const t = tmp.innerText; tmp.remove();
     return t.split('\n').filter(l => !/can make mistakes|you agree to our|privacy policy/i.test(l)).join('\n');
   };
+  const seen = e => {  // the words a reader sees: no hidden labels ("Opens in a new window"), buttons or citations
+    const tmp = document.createElement('div'); tmp.style.cssText = 'position:fixed;left:-99999px;top:0;width:800px';
+    tmp.appendChild(e.cloneNode(true));
+    tmp.querySelectorAll('button,[role="button"],svg,[aria-hidden="true"],.sr-only,.cdk-visually-hidden,' +
+      '[class*="visually-hidden"],script,style,sup,source-footnote,sources-carousel-inline').forEach(x => x.remove());
+    document.body.appendChild(tmp); const t = tmp.innerText; tmp.remove(); return t; };
   const at = e => { if (!e || off(e)) return null; const q = e.getBoundingClientRect();
     return {x: q.left + q.width / 2, y: q.top + q.height / 2}; };
   return {
@@ -3256,7 +3423,7 @@ WEB_JS = r"""var __z = (() => {
       const rs = [...document.querySelectorAll(sel)].filter(e => !(e.parentElement && e.parentElement.closest(sel)));
       let text = '';
       if (rs.length > before) { const r = rs[rs.length - 1], t = textSel ? [...r.querySelectorAll(textSel)] : [];
-        text = t.length ? t.map(x => x.innerText).join('\n') : r.innerText; }
+        text = t.length ? t.map(seen).join('\n') : seen(r); }
       else if (probe) text = after(probe);
       const last = rs[rs.length - 1];
       return {n: rs.length, text, busy: !!near(STOP, box()),
@@ -3499,6 +3666,7 @@ CONNECT_BROWSER = re.compile(r"(?:please |zehen |hey zehen )*(?:connect|link|hoo
 
 WEB_FAIL = re.compile(r"\b(?:having a hard time fulfilling|encounter(?:ed|ing)? an error|something went wrong|"
                       r"an error (?:occurred|has occurred)|error generating|seems to have gone wrong)\b", re.I)  # the site's own stock error, not an answer
+WEB_LABEL = re.compile(r"[ \t]*\(?opens? in a new (?:window|tab)\)?", re.I)  # a link's hidden label, not words
 WEB_EMPTY = "\x00empty"  # what web_wait returns when the site finished with no words: it refused this one
 
 
@@ -3992,7 +4160,8 @@ def web_wait(h, cancel=None, step=lambda s: None, timeout=600):
             if fails > 6:  # the tab or the browser was closed
                 return False, ""
             continue
-        text = "\n".join(" ".join(ln.split()) for ln in (r.get("text") or "").splitlines() if ln.strip())  # lines kept: a drawing is one shape a line
+        text = "\n".join(" ".join(ln.split()) for ln in WEB_LABEL.sub("", r.get("text") or "").splitlines()
+                         if ln.strip())  # lines kept: a drawing is one shape a line
         busy_seen = busy_seen or bool(r.get("busy") or r.get("complete"))  # the page says when it's done
         if r.get("complete") and not text and not r.get("busy"):
             empty_since = empty_since or time.monotonic()
@@ -5482,16 +5651,19 @@ def spoken_summary(answer, sent=""):
     return " ".join(keep[:3])[:500] or "Done."
 
 
+def cloud_ears(cfg):
+    """True when the key's service hears for her (Groq or OpenAI Whisper): the PC's own Whisper is only a spare."""
+    ep = llm_endpoint(cfg)
+    return bool(ep) and (ep[2].startswith("gsk_") or "groq.com" in ep[0] or "api.openai.com" in ep[0]
+                         or (ep[2].startswith("sk-") and not ep[2].startswith("sk-or-")))
+
+
 def whisper(cfg, pcm):
     """Accurate speech-to-text through Groq Whisper or OpenAI transcription when such a key is set; '' falls back locally."""
-    ep = llm_endpoint(cfg)
-    if not ep:
+    if not cloud_ears(cfg):
         return ""
-    url, _, key = ep
+    url, _, key = llm_endpoint(cfg)
     is_groq = key.startswith("gsk_") or "groq.com" in url
-    is_openai = (key.startswith("sk-") and not key.startswith("sk-or-")) or "api.openai.com" in url
-    if not (is_groq or is_openai):
-        return ""
     pcm = normalize_pcm(pcm)
     if len(pcm) < 3200:
         return ""
@@ -5514,7 +5686,8 @@ def whisper(cfg, pcm):
     try:
         with urllib.request.urlopen(req, timeout=8) as r:
             text = r.read().decode().strip()
-    except Exception:
+    except Exception as e:
+        trace("cloud ear failed, the PC's own hears it:", repr(e)[:120])
         return ""
     if lang == "en" and not latin_script(text) or lang == "auto" and not (latin_script(text) or devanagari(text)):
         return ""  # a wrong-script guess (Urdu, Arabic...): the PC's own ear decides instead
@@ -5612,7 +5785,7 @@ class Voice:
         self.follow, self.chain, self.chain_on = False, 0, False  # keep listening only after a question of hers
         self.follow_pending = False
         self.partial, self.heard, self.heard_at = "", "", -99.0  # your words as you speak them, and the last request
-        self.hearing_at = 0.0  # when she began turning your words into text (0: not doing that now)
+        self.hearing_at, self.rough = 0.0, ""  # when she began turning your words into text, and the quick ear's guess
         self.wake_score = 0.0  # how close the last wake word was; a borderline one is double-checked by Whisper
         set_wake(wake_phrase(cfg))
         self.tpl, self.thr = self._load_templates()  # your own wake phrase, learned from three samples (see enroll)
@@ -5717,15 +5890,16 @@ class Voice:
         threading.Thread(target=self.speak, args=(text,), daemon=True).start()
 
     def _prewarm(self):
-        for load in (lambda: stt_engine(self.cfg), tts_engine):
+        for load in ((tts_engine,) if cloud_ears(self.cfg) else (lambda: stt_engine(self.cfg), tts_engine)):
             try:
                 load()
             except Exception:
                 pass
 
     def _warm_ears(self):
-        try:
-            stt_engine(self.cfg, self.note)
+        try:  # with a cloud ear the PC's own stays on disk, unloaded (~1.1 GB), until the cloud one fails
+            fetch_whisper(self.cfg.get("stt_model", "base.en"), self.note) if cloud_ears(self.cfg) else \
+                stt_engine(self.cfg, self.note)
             self.note("")
         except Exception:
             pass  # the small model still hears; she tries again next launch
@@ -6336,7 +6510,7 @@ class Voice:
             print(f"[heard] cut {cut_s:.2f}s speech {speech_s:.2f}s words {[(w['word'], round(w['start'], 2)) for w in words]}",
                   flush=True)
 
-        self.state, self.hearing_at = "thinking", time.monotonic()  # turning your words into text: the pill says so
+        self.state, self.hearing_at, self.rough = "thinking", time.monotonic(), text  # you've finished: on to it
         small = text
         heard = whisper(self.cfg, pcm)
         if heard and (is_prompt_echo(heard, small) or is_hallucination(heard, speech_s)):
@@ -6634,6 +6808,9 @@ def ctrl_scroll(notches):
 
 
 def make_detector():
+    global mp  # hand tracking loads with the camera, not at start: ~0.8 s and a few hundred MB saved
+    import mediapipe as mp
+    from mediapipe.tasks.python import BaseOptions, vision
     if not MODEL.exists():
         urllib.request.urlretrieve(MODEL_URL, MODEL)
     return vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
@@ -7323,6 +7500,8 @@ class Tracker:
                       "stop it", "stop that", "cancel it") and not (t_stop == "cancel" and self.pending_action is not None):
             if self.voice:
                 self.voice.shush()
+            if auto_scroll("off") == "stopped scrolling":
+                return "Okay, stopped."
             if self.ai_job:
                 self._stop_ai_job()
                 return "Okay, stopped."
@@ -7416,7 +7595,7 @@ class Tracker:
             else:
                 return self._hand_off(*route[:2])
         alts = self.voice.alts if self.voice else []
-        quick = None
+        quick, missed = None, ""
         for heard in ([] if brain else [text, *alts]):  # the other ear may have caught it ("click" for "like")
             quick = quick_command(heard, self.apps)
             if quick:
@@ -7458,7 +7637,10 @@ class Tracker:
                 return "There's no skip button yet."
             if any("NOTFOUND" in o for o in out):
                 return "Jupyter isn't installed on this PC. Say: install Jupyter, and I'll add it."
-            return ("I can't find that here." if bad else "")
+            if not (bad and any(k in ("click", "move") for a in quick[1] for k in a)) or self.stop_now.is_set():
+                return ("I can't find that here." if bad else "")
+            self._say("Looking closer")  # not by its name, not by its words: the planner maps the screen and looks
+            missed = f"A plain click on '{bad.split(chr(39))[1]}' found nothing by that name: ui_map first, then click_id.\n"
         if route and not brain:  # a big job (code, an email, an essay): the app you picked does it, on your plan
             return self._hand_off(*route[:2])
         if not brain and self.cfg.get("ai_brain", "asked") == "always" and PC_JOB.search(fold(text)):
@@ -7475,7 +7657,7 @@ class Tracker:
             self._brain_look = bool(SCREEN_ASK.search(fold(text)) or LOOK_Q.search(fold(text)))  # about the screen
         else:
             ask = (f"Installed apps: {', '.join(n for n, _ in self.apps[:80])}\nOpen windows: {windows}\n{screen}{earlier}"
-                   + (f"Another transcript of the same audio: {alts[0]}\n" if alts else "")
+                   + (f"Another transcript of the same audio: {alts[0]}\n" if alts else "") + missed
                    + f"Request (from speech recognition): {text}")
         msgs = [{"role": "system", "content": ASK_SYSTEM},
                 {"role": "user", "content": [{"type": "text", "text": ask},
@@ -7535,12 +7717,12 @@ class Tracker:
                     failed.clear()
                     done = False
                     out.append("Hint: element missed. Call ui_map or click_text to locate it accurately.")
-                if done or (not out and not brain) or self.paused or self.stop_now.is_set() or any(o.startswith("choose:") for o in out):
+                if done or not acts or self.paused or self.stop_now.is_set() or any(o.startswith("choose:") for o in out):
                     break  # (several videos found: you choose, not the model)
                 state_note = ""
                 if before is not None and after is not None:
                     state_note = f"\nScreen state: window='{after[1]}', focus='{after[2]}' ({'changed' if after != before else 'unchanged'})"
-                next_txt = "Output:\n" + "\n".join(out) + state_note
+                next_txt = "Output:\n" + ("\n".join(out) or "(those ran; nothing printed)") + state_note
                 if self._som_img is not None and vision_ok(self.cfg):
                     som_url = jpeg_data_url(self._som_img)
                     self._som_img = None
@@ -8313,9 +8495,9 @@ class Tracker:
         new_chat = self.cfg.get("ai_chat", "continue") == "new" or not has_thread
         # Inject ZEHEN's recent persistent Q&A memory whenever starting a fresh thread or referencing earlier context
         ref_earlier = bool(re.search(r"\b(?:that|it|this|same|also|earlier|previous|before|compare|like that|those)\b", fold(request)))
-        if self.memory and (new_chat or ref_earlier):
+        if self.memory and ref_earlier:  # never in front of the request: it answered the memory once, not you
             hist = "\n".join(f"- {m}" for m in self.memory[-4:])
-            prompt = f"Recent conversation memory with me:\n{hist}\n\nCurrent request: {prompt}"
+            prompt += f"\n\n(Earlier with me, in case this refers to it:\n{hist})"
         recent = time.monotonic() - getattr(self, "_drew_at", -1e9) < 900  # "make the sun bigger", just after one
         draw = bool(DRAW_JOB.search(fold(request)) or (recent and DRAW_EDIT.search(fold(request))))
         briefed = self.__dict__.setdefault("_draw_briefed", set())
@@ -8738,6 +8920,8 @@ class Tracker:
             return out
         elif kind == "click_text":
             return click_text(v)
+        elif kind == "autoscroll":
+            return auto_scroll(v)
         elif kind == "read_screen":
             return screen_text(2500) or "(no text found on screen)"
         elif kind == "system_info":
@@ -13492,7 +13676,7 @@ class HUD:
             i = next((k for k, x in enumerate(st) if x["state"] == "doing"), st.index(live[0]))
             return f"STEP {i + 1}/{len(st)}", fit(st[i]["text"], 24), AMBER
         if mode == "working" and v and v.state == "thinking" and getattr(v, "hearing_at", 0.0):
-            return "HEARING", fit(v.partial or "getting your words…", 24), GREEN  # not working yet: still listening
+            return "THINKING", fit(v.rough or "on it…", 24), AMBER  # you've stopped talking: she's on it
         if mode == "working":  # never blank: short news big, longer news on the line below, cut at a word
             msg = (self.t.reply or "").strip()
             if not msg and v and v.state == "thinking":
@@ -14970,6 +15154,42 @@ def selftest():
     assert qc("open youtube and click on trending")[1] == [{"open_url": "https://www.youtube.com"}, {"wait": "3.5"},
                                                          {"click": "trending"}]
     assert qc("snap left")[1] == [{"press": "win+left"}]
+    assert qc("keep scrolling")[1] == [{"autoscroll": "down"}] and qc("Keep scrolling up.")[1] == [{"autoscroll": "up"}]
+    assert qc("stop scrolling")[1] == [{"autoscroll": "off"}] and qc("skip scrolling")[1] == [{"autoscroll": "off"}]
+    assert auto_scroll("off") == "not scrolling"
+    yt = lambda q: [{"open_url": YT_SEARCH + urllib.parse.quote(q)}]
+    for said in ("search on the youtube about how jarvis works", "Search on YouTube about how Jarvis works.",
+                 "search youtube for how jarvis works", "youtube search how jarvis works", "on youtube how jarvis works",
+                 "open youtube and search for how jarvis works", "open youtube about how jarvis works",
+                 "go to youtube and search how jarvis works", "find how jarvis works on youtube",
+                 "search how jarvis works on youtube", "look up how jarvis works on you tube",
+                 "show me videos about how jarvis works on youtube", "search for how jarvis works in youtube"):
+        assert qc(said)[1] == yt("how jarvis works"), (said, qc(said))
+    assert qc("search youtube for salt and pepper")[1] == yt("salt and pepper")  # its "and" is part of the search
+    assert qc("play arijit singh on youtube")[1][0] == yt("arijit singh")[0]  # still played, not just searched
+    assert qc("search amazon for running shoes")[1] == [{"open_url": SEARCH_SITES["amazon"] + "running%20shoes"}]
+    assert qc("find lofi music on spotify")[1][0]["open_url"] == "spotify:search:lofi%20music"  # the app is installed
+    assert qc("search for cats")[1] == [{"search_web": "cats"}] and qc("google cats on google")[1] == [{"search_web": "cats"}]
+    assert qc("what's the weather")[1] == [{"search_web": "weather"}]
+    assert qc("what is the weather in delhi tomorrow")[1] == [{"search_web": "weather in delhi tomorrow"}]
+    office = [("Excel", "x"), ("Word", "w"), ("PowerPoint", "p")]
+    assert quick_command("open the spreadsheet", office)[1] == [{"open_app": "Excel"}]
+    assert quick_command("open excel", office)[1] == [{"open_app": "Excel"}]
+    for said in ("open a blank spreadsheet", "Open a new blank spreadsheet.", "create a spreadsheet", "new excel sheet",
+                 "blank spreadsheet", "make a new excel file", "i need a new workbook"):
+        got = quick_command(said, office)[1]
+        assert "Workbooks.Add()" in got[0]["powershell"] and got[1] == {"switch": "Excel"}, (said, got)
+    assert "Documents.Add()" in quick_command("create a new word document", office)[1][0]["powershell"]
+    assert "Presentations.Add()" in quick_command("make a presentation", office)[1][0]["powershell"]
+    assert quick_command("open a blank spreadsheet", [])[1] == [{"open_url": "https://docs.google.com/spreadsheets/create"}]
+    assert quick_command("open the spreadsheet", [])[1] == [{"open_url": "https://docs.google.com/spreadsheets/"}]
+    assert quick_command("new google doc", office)[1] == [{"open_url": "https://docs.google.com/document/create"}]
+    assert quick_command("open a blank spreadsheet and type hello", office)[1][-1] == {"type": "hello"}
+    assert qc("deck") is None and qc("word") is None  # a stray word is not a command
+    assert qc("open bluetooth settings")[1] == [{"open_url": "ms-settings:bluetooth"}]
+    assert qc("wifi settings")[1] == [{"open_url": "ms-settings:network-wifi"}] and qc("open settings")[1] == [{"press": "win+i"}]
+    assert qc("open documents")[1] == [{"open_folder": "documents"}]  # the folder, not Word
+    assert qc("show me the youtube tab")[1] == [{"tab": "youtube"}]  # a tab to switch to, not a search
     assert qc("lock screen")[1] == [{"press": "win+l"}]
     assert qc("what is 25 plus 15")[0] == "It's 40." and qc("what is 25 plus 15")[1] == []
     assert qc("calculate 100 divided by 4")[0] == "It's 25."
@@ -15118,7 +15338,7 @@ def selftest():
     assert qc("click on the search bar")[1] == [{"focus_input": "search"}] and qc("click in the message box")[1] == [{"focus_input": "message"}]
     assert qc("start typing")[1] == [{"dictate": "on"}] and qc("click on trending")[1] == [{"click": "trending"}]
     assert qc("what time is it")[1] == [] and qc("what time is it")[0].startswith("It's ")
-    assert qc("what is the weather") is None and qc("move my downloads to d drive") is None  # these need the AI
+    assert qc("move my downloads to d drive") is None  # this needs the AI
     say, acts, done = parse_plan('Sure!\n```json\n{"say": "Opening Spotify", "do": [{"open_app": "Spotify"}, {"rm": "x"}, '
                                  '{"type": 5}, {"press": "ctrl+t", "x": "y"}, "junk"]}\n```')
     assert (say, acts, done) == ("Opening Spotify", [{"open_app": "Spotify"}], True), (say, acts)  # bad actions dropped
@@ -15566,7 +15786,11 @@ def selftest():
                                                      {"type": "image_url", "image_url": {"url": "x"}}]}]) == [
         {"role": "user", "content": "hi"}]
     gem, groq = {"llm": {"api_key": "AIza" + "x" * 30}}, {"llm": {"api_key": "gsk_" + "x" * 30}}
-    assert vision_ok(gem) and not vision_ok(groq) and not vision_ok({}) and not vision_ok({**gem, "vision": False})
+    assert vision_ok(gem) and vision_ok(groq) and not vision_ok({}) and not vision_ok({**gem, "vision": False})
+    assert cloud_ears(groq) and not cloud_ears(gem) and not cloud_ears({}) and cloud_ears({"llm": {"api_key": "sk-" + "x" * 40}})
+    assert not vision_ok({"llm": {**groq["llm"], "vision": False}}) and not vision_ok({**groq, "vision": False})
+    assert _has_image([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}])
+    assert not _has_image([{"role": "user", "content": "hi"}])
     fakes = {"screen_shot": lambda rect=None: (Image.new("RGB", (40, 30), "white"), (0, 0, 40, 30)),
              "ocr": lambda img, timeout=6.0: [("Error 404: page not found", (0, 0, 1, 1), [])],
              "selected_text": lambda: "the picked words"}
@@ -15578,7 +15802,10 @@ def selftest():
         assert "Error 404" in screen and "the picked words" in screen and image.startswith("data:image/jpeg;base64,")
         lt.cfg = groq
         screen, image = lt._look("summarise this page")
-        assert "Error 404" in screen and image is None  # Groq's free model can't see: words only, no picture
+        assert "Error 404" in screen and image.startswith("data:image/jpeg")  # Groq sees it through its picture model
+        lt.cfg = {"llm": {**groq["llm"], "vision": False}}
+        screen, image = lt._look("summarise this page")
+        assert "Error 404" in screen and image is None  # pictures kept local: words only
         screen, image = lt._look("open spotify")
         assert "Error 404" not in screen and image is None  # not about the screen: nothing is read or sent
     finally:
@@ -15795,6 +16022,16 @@ def selftest():
         brain_t._brain_chat = lambda key, msgs: (rounds.append((key, len(msgs))), next(replies))[1]
         assert brain_t._agent("Ask Claude to open Spotify") == "Spotify is open."
         assert rounds == [("claude", 2), ("claude", 4)] and brain_t.last_acts == [{"wait": "0"}]
+        g, plans = globals(), iter(['{"say": "On it", "do": [{"wait": "0"}], "done": false}',
+                                    '{"say": "Lined them up.", "do": [{"wait": "0"}], "done": true}'])
+        own_chat, g["chat"] = g["chat"], lambda cfg, msgs, note=None: (rounds.append(("zehen", len(msgs))), next(plans))[1]
+        try:  # her own planner: a round whose actions print nothing does not end a task it says isn't done
+            rounds.clear()
+            assert brain_t._agent("line up the open windows neatly side by side") == "Lined them up."
+            assert rounds == [("zehen", 2), ("zehen", 4)], rounds
+        finally:
+            g["chat"] = own_chat
+        assert WEB_LABEL.sub("", "Read the guide (opens in a new window) here.\nOpens in a new window") == "Read the guide here.\n"
         brain_t.cfg["ai_brain"] = "off"  # switched off: the same request is not planned by the app
         brain_t._hand_off = lambda key, req: f"handed {key}: {req}"
         assert brain_t._agent("Ask Claude to open Spotify") == "handed claude: open Spotify"

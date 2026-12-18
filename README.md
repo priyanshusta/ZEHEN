@@ -16,13 +16,13 @@
 ![Camera stays local](https://img.shields.io/badge/camera-never%20leaves%20PC-3dff9a?style=flat-square&labelColor=08121a)
 [![Featured on Medium](https://img.shields.io/badge/featured%20on-Medium-3dff9a?style=flat-square&labelColor=08121a)](https://medium.com/ai-decode/10-crazy-github-projects-that-turn-your-devices-into-computer-controllers-778b1c478d78)
 
-[Website](https://priyanshusta.github.io/ZEHEN/) &nbsp;|&nbsp; [Voice Commands](https://priyanshusta.github.io/ZEHEN/commands/) &nbsp;|&nbsp; [Quick Start](#quick-start) &nbsp;|&nbsp; [Why ZEHEN](#why-zehen) &nbsp;|&nbsp; [Voice Agent](#voice--ai-desktop-agent) &nbsp;|&nbsp; [Claude &amp; Antigravity](#use-your-claude-or-antigravity-subscription) &nbsp;|&nbsp; [Gestures](#hand-gestures-webcam-virtual-mouse) &nbsp;|&nbsp; [Architecture](#architecture) &nbsp;|&nbsp; [Privacy](#privacy--security) &nbsp;|&nbsp; [FAQ](#faq) &nbsp;|&nbsp; [Roadmap](ROADMAP.md)
+[Website](https://zehen.cloud/) &nbsp;|&nbsp; [Voice Commands](https://zehen.cloud/commands/) &nbsp;|&nbsp; [Quick Start](#quick-start) &nbsp;|&nbsp; [Why ZEHEN](#why-zehen) &nbsp;|&nbsp; [Voice Agent](#voice--ai-desktop-agent) &nbsp;|&nbsp; [Claude &amp; Antigravity](#use-your-claude-or-antigravity-subscription) &nbsp;|&nbsp; [Gestures](#hand-gestures-webcam-virtual-mouse) &nbsp;|&nbsp; [Architecture](#architecture) &nbsp;|&nbsp; [Privacy](#privacy--security) &nbsp;|&nbsp; [FAQ](#faq) &nbsp;|&nbsp; [Roadmap](ROADMAP.md)
 
 <br>
 
-<a href="https://priyanshusta.github.io/ZEHEN/#new"><img src="docs/media/zehen-film.jpg" alt="Meet ZEHEN: your PC, by voice. Say Hey Zehen, and ZEHEN fills in the spreadsheet, writes the email, attaches the file and sends it" width="100%"></a>
+<a href="https://zehen.cloud/#new"><img src="docs/media/zehen-film.jpg" alt="Meet ZEHEN: your PC, by voice. Say Hey Zehen, and ZEHEN fills in the spreadsheet, writes the email, attaches the file and sends it" width="100%"></a>
 
-<b><a href="https://priyanshusta.github.io/ZEHEN/#new">▶ Watch “Meet ZEHEN” (1 min)</a></b><br><sub>One spoken request: ZEHEN updates the invoice tracker, emails the total with the file attached, then moves on to the rest of the day’s work.</sub>
+<b><a href="https://zehen.cloud/#new">▶ Watch “Meet ZEHEN” (1 min)</a></b><br><sub>One spoken request: ZEHEN updates the invoice tracker, emails the total with the file attached, then moves on to the rest of the day’s work.</sub>
 
 <br><br>
 
@@ -34,16 +34,16 @@
 
 <table>
 <tr>
-<td width="50%" align="center"><a href="https://priyanshusta.github.io/ZEHEN/#demo"><img src="docs/media/zehen-paints.webp" alt="ZEHEN demo: one sentence, and ZEHEN paints a colourful outer-space scene across a whole Microsoft Paint page with the real mouse" width="100%"></a><br><sub><b>“Hey Zehen, paint an outer-space scene”</b><br>A whole page in Paint: real strokes, colours, fills.</sub></td>
-<td width="50%" align="center"><a href="https://priyanshusta.github.io/ZEHEN/#demo"><img src="docs/media/zehen-excalidraw.webp" alt="ZEHEN demo: ZEHEN keeps listening and draws a bar chart, a pie chart and a flowchart side by side in Excalidraw" width="100%"></a><br><sub><b>Keep talking. Keep drawing.</b><br>Bar chart, pie chart, flowchart: one board in Excalidraw.</sub></td>
+<td width="50%" align="center"><a href="https://zehen.cloud/#demo"><img src="docs/media/zehen-paints.webp" alt="ZEHEN demo: one sentence, and ZEHEN paints a colourful outer-space scene across a whole Microsoft Paint page with the real mouse" width="100%"></a><br><sub><b>“Hey Zehen, paint an outer-space scene”</b><br>A whole page in Paint: real strokes, colours, fills.</sub></td>
+<td width="50%" align="center"><a href="https://zehen.cloud/#demo"><img src="docs/media/zehen-excalidraw.webp" alt="ZEHEN demo: ZEHEN keeps listening and draws a bar chart, a pie chart and a flowchart side by side in Excalidraw" width="100%"></a><br><sub><b>Keep talking. Keep drawing.</b><br>Bar chart, pie chart, flowchart: one board in Excalidraw.</sub></td>
 </tr>
 </table>
 
-<sub>Real screen recordings of ZEHEN on Windows 11. Your own Claude plan thinks inside Antigravity, hidden in the background. <a href="https://priyanshusta.github.io/ZEHEN/#demo">Watch them in 1080p</a></sub>
+<sub>Real screen recordings of ZEHEN on Windows 11. Your own Claude plan thinks inside Antigravity, hidden in the background. <a href="https://zehen.cloud/#demo">Watch them in 1080p</a></sub>
 
 <br><br>
 
-<a href="https://priyanshusta.github.io/ZEHEN/#demo"><img src="docs/media/zehen-demo.gif" alt="ZEHEN bonus: hand-gesture mouse on Windows, moving the cursor, clicking, scrolling, zooming and writing in the air with a webcam" width="100%"></a>
+<a href="https://zehen.cloud/#demo"><img src="docs/media/zehen-demo.gif" alt="ZEHEN bonus: hand-gesture mouse on Windows, moving the cursor, clicking, scrolling, zooming and writing in the air with a webcam" width="100%"></a>
 
 <sub><b>Bonus: your webcam becomes a mouse.</b> Point, pinch to click, scroll, zoom with two hands, write in the air. Recorded live on a standard laptop webcam.</sub>
 

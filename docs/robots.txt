@@ -26,4 +26,4 @@ User-agent: MistralAI-User
 User-agent: CCBot
 Allow: /
 
-Sitemap: https://priyanshusta.github.io/ZEHEN/sitemap.xml
+Sitemap: https://zehen.cloud/sitemap.xml

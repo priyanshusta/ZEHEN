@@ -18,9 +18,9 @@ Key facts:
 
 ## Docs
 
-- [Website](https://priyanshusta.github.io/ZEHEN/): what ZEHEN does, demo videos, FAQ and download
-- [Voice commands](https://priyanshusta.github.io/ZEHEN/commands/): the everyday things you can say to ZEHEN, by category
-- [ZEHEN vs ChatGPT Skydive](https://priyanshusta.github.io/ZEHEN/chatgpt-skydive-alternative/): a factual comparison for Windows users
+- [Website](https://zehen.cloud/): what ZEHEN does, demo videos, FAQ and download
+- [Voice commands](https://zehen.cloud/commands/): the everyday things you can say to ZEHEN, by category
+- [ZEHEN vs ChatGPT Skydive](https://zehen.cloud/chatgpt-skydive-alternative/): a factual comparison for Windows users
 - [README](https://github.com/priyanshusta/ZEHEN#readme): full feature list, architecture, configuration and privacy
 - [Changelog](https://github.com/priyanshusta/ZEHEN/blob/main/CHANGELOG.md): what changed in each release
 - [Roadmap](https://github.com/priyanshusta/ZEHEN/blob/main/ROADMAP.md)
@@ -33,5 +33,5 @@ Key facts:
 
 ## More
 
-- [Full text for AI assistants](https://priyanshusta.github.io/ZEHEN/llms-full.txt): the FAQ and command list in plain text
+- [Full text for AI assistants](https://zehen.cloud/llms-full.txt): the FAQ and command list in plain text
 - [Featured on Medium](https://medium.com/ai-decode/10-crazy-github-projects-that-turn-your-devices-into-computer-controllers-778b1c478d78): #9 in "10 Crazy GitHub Projects That Turn Your Devices Into Computer Controllers"

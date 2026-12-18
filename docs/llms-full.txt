@@ -194,8 +194,8 @@ Yes, when you ask about it. ZEHEN reads the window in front of you with Windows 
 
 ## Links
 
-- Website: https://priyanshusta.github.io/ZEHEN/
-- Voice commands: https://priyanshusta.github.io/ZEHEN/commands/
-- ZEHEN vs ChatGPT Skydive: https://priyanshusta.github.io/ZEHEN/chatgpt-skydive-alternative/
+- Website: https://zehen.cloud/
+- Voice commands: https://zehen.cloud/commands/
+- ZEHEN vs ChatGPT Skydive: https://zehen.cloud/chatgpt-skydive-alternative/
 - Download: https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe
 - Source code: https://github.com/priyanshusta/ZEHEN

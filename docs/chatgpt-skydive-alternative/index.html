@@ -6,39 +6,68 @@
 <title>Free ChatGPT Skydive Alternative for Windows · ZEHEN</title>
 <meta name="description" content="Looking for ChatGPT Skydive on Windows? ZEHEN is a free, open-source AI agent that sees your screen and clicks, types and opens apps by voice on Windows 10 and 11 today. A factual comparison.">
 <meta name="robots" content="index, follow, max-image-preview:large">
-<link rel="canonical" href="https://priyanshusta.github.io/ZEHEN/chatgpt-skydive-alternative/">
+<link rel="canonical" href="https://zehen.cloud/chatgpt-skydive-alternative/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="ZEHEN">
-<meta property="og:url" content="https://priyanshusta.github.io/ZEHEN/chatgpt-skydive-alternative/">
+<meta property="og:url" content="https://zehen.cloud/chatgpt-skydive-alternative/">
 <meta property="og:title" content="Free ChatGPT Skydive Alternative for Windows · ZEHEN">
 <meta property="og:description" content="ZEHEN brings the Skydive idea to Windows today: speak, and it sees your screen, clicks, types and opens apps. Free, open source, works offline.">
-<meta property="og:image" content="https://priyanshusta.github.io/ZEHEN/media/og.png">
+<meta property="og:image" content="https://zehen.cloud/media/zehen-og.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="ZEHEN's furry cyan mascot above the ZEHEN wordmark: Free AI voice agent for Windows. Say Hey Zehen, open source, works offline">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://priyanshusta.github.io/ZEHEN/media/og.png">
+<meta name="twitter:image" content="https://zehen.cloud/media/zehen-og.jpg">
+<meta name="twitter:image:alt" content="ZEHEN's furry cyan mascot above the ZEHEN wordmark: Free AI voice agent for Windows. Say Hey Zehen, open source, works offline">
 <meta name="theme-color" content="#03070a">
-<link rel="icon" type="image/png" href="../media/buddy.png">
+<link rel="icon" type="image/png" sizes="96x96" href="../media/favicon.png">
+<link rel="apple-touch-icon" sizes="180x180" href="../media/apple-touch-icon.png">
+<script>
+// a slow or metered connection, a low-end device, or reduced motion: the page stays still and light ("lite")
+(() => {
+  const net = navigator.connection || {};
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches || net.saveData || /2g|3g/.test(net.effectiveType || "") ||
+      navigator.deviceMemory <= 2 || navigator.hardwareConcurrency <= 2) document.documentElement.classList.add("lite");
+})();
+// the tab icon is the buddy, alive: once the page has loaded, a strip of 48 frames of 32 px is cut into data URLs and shown
+// at 12 fps; a lite page keeps the still icon
+addEventListener("load", () => {
+  if (document.documentElement.classList.contains("lite")) return;
+  const strip = new Image();
+  strip.onload = () => {
+    const c = document.createElement("canvas"), g = c.getContext("2d"), frames = [];
+    c.width = c.height = 32;
+    for (let k = 0; k < strip.width / 32; k++) { g.clearRect(0, 0, 32, 32); g.drawImage(strip, -32 * k, 0); frames.push(c.toDataURL()); }
+    const link = document.querySelector('link[rel="icon"]');
+    let n = 0;
+    setInterval(() => { if (!document.hidden) link.href = frames[n = (n + 1) % frames.length]; }, 1000 / 12);
+  };
+  strip.src = "../media/favicon-frames.png";
+});
+</script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@graph": [
     {
       "@type": "WebPage",
-      "@id": "https://priyanshusta.github.io/ZEHEN/chatgpt-skydive-alternative/#page",
-      "url": "https://priyanshusta.github.io/ZEHEN/chatgpt-skydive-alternative/",
+      "@id": "https://zehen.cloud/chatgpt-skydive-alternative/#page",
+      "url": "https://zehen.cloud/chatgpt-skydive-alternative/",
       "name": "Free ChatGPT Skydive alternative for Windows: ZEHEN",
       "description": "A factual comparison of ZEHEN, a free open-source AI voice agent for Windows, and OpenAI's ChatGPT Skydive.",
       "inLanguage": "en",
       "dateModified": "2026-12-18",
-      "isPartOf": {"@id": "https://priyanshusta.github.io/ZEHEN/#website"},
-      "about": {"@id": "https://priyanshusta.github.io/ZEHEN/#app"},
-      "breadcrumb": {"@id": "https://priyanshusta.github.io/ZEHEN/chatgpt-skydive-alternative/#crumbs"}
+      "isPartOf": {"@id": "https://zehen.cloud/#website"},
+      "about": {"@id": "https://zehen.cloud/#app"},
+      "breadcrumb": {"@id": "https://zehen.cloud/chatgpt-skydive-alternative/#crumbs"}
     },
     {
       "@type": "BreadcrumbList",
-      "@id": "https://priyanshusta.github.io/ZEHEN/chatgpt-skydive-alternative/#crumbs",
+      "@id": "https://zehen.cloud/chatgpt-skydive-alternative/#crumbs",
       "itemListElement": [
-        {"@type": "ListItem", "position": 1, "name": "ZEHEN", "item": "https://priyanshusta.github.io/ZEHEN/"},
-        {"@type": "ListItem", "position": 2, "name": "ChatGPT Skydive alternative", "item": "https://priyanshusta.github.io/ZEHEN/chatgpt-skydive-alternative/"}
+        {"@type": "ListItem", "position": 1, "name": "ZEHEN", "item": "https://zehen.cloud/"},
+        {"@type": "ListItem", "position": 2, "name": "ChatGPT Skydive alternative", "item": "https://zehen.cloud/chatgpt-skydive-alternative/"}
       ]
     },
     {

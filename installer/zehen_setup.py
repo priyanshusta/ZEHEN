@@ -149,7 +149,41 @@ def find_python():
     on_path = shutil.which("python")
     if on_path and "WindowsApps" not in on_path:  # not the stub that only opens the Microsoft Store
         found.append(Path(on_path))
-    return next(((p, v) for p in found if p.exists() and (v := python_ok(p))), (None, ""))
+    want = PY_VER.rsplit(".", 1)[0] + "."  # 3.13: every pinned library is built and tested for it; another
+    return next(((p, v) for p in found if p.exists() and (v := python_ok(p)).startswith(want)), (None, ""))  # one gets 3.13 beside it
+
+
+def dll_version(path):
+    """A DLL's file version, (major, minor, build, revision), or None when it isn't there."""
+    try:
+        v, n = ctypes.windll.version, ctypes.windll.version.GetFileVersionInfoSizeW(str(path), None)
+        buf, p, size = ctypes.create_string_buffer(max(n, 1)), ctypes.c_void_p(), ctypes.c_uint()
+        if n and v.GetFileVersionInfoW(str(path), 0, n, buf) and v.VerQueryValueW(buf, "\\", ctypes.byref(p),
+                                                                               ctypes.byref(size)):
+            ms, ls = (int.from_bytes(ctypes.string_at(p.value + o, 4), "little") for o in (8, 12))
+            return ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
+MSVCP = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "msvcp140.dll"  # Windows' C++ runtime
+VC_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"  # Microsoft's own link to the newest one
+
+
+def runtime_ok():
+    """Windows' C++ runtime is new enough for ZEHEN's voice (onnxruntime needs 14.40 or newer)."""
+    return (dll_version(MSVCP) or (0,)) >= (14, 40)
+
+
+def install_runtime(note):
+    """Microsoft's Visual C++ runtime, from Microsoft. Windows asks you to allow it (it's for the whole PC)."""
+    exe = Path(tempfile.gettempdir()) / "vc_redist.x64.exe"
+    exe.write_bytes(get(VC_URL, lambda d, t: note(f"Downloading the Microsoft C++ runtime · {mb(d, t)}")))
+    note("Installing the Microsoft C++ runtime: allow it when Windows asks…")
+    subprocess.run([str(exe), "/install", "/quiet", "/norestart"])
+    exe.unlink(missing_ok=True)
+    return runtime_ok()
 
 
 def install_python(note, progress=lambda v: None):
@@ -204,6 +238,14 @@ def install(note, progress, want_desktop=True, step=lambda i, state, text: None)
     else:
         py = install_python(note, progress)
         step(0, "done", f"{PY_VER} installed")
+    if not runtime_ok():  # her voice needs a newer Microsoft C++ runtime than this PC has
+        step(0, "work", "adding the C++ runtime…")
+        try:
+            got = install_runtime(note)
+        except Exception:
+            got = False
+        step(0, "done" if got else "skip", "Python and C++ runtime ready" if got else
+             "C++ runtime not added: her voice may not start (run Setup again)")
     progress(0.12)
 
     step(1, "work", "checking…")

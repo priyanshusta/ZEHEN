@@ -141,7 +141,7 @@ Models are stored locally in `%USERPROFILE%\.zehen`:
 | MediaPipe Hand Landmarker | 8 MB | 21-point two-hand tracking on CPU | Apache-2.0 |
 | Vosk small English (`en-us`) | 40 MB | Offline wake word &amp; backup speech recognition | Apache-2.0 |
 | Whisper `base.en` (`faster-whisper`) | 145 MB | Local English speech-to-text (~0.4 s on CPU, accent-tolerant) | MIT |
-| Whisper `small` (`faster-whisper`, background download) | 480 MB | Hindi &amp; Hinglish: used only when the English ear can't make sense of what you said (~2 s on CPU) | MIT |
+| Whisper `small` (`faster-whisper`, downloaded only when you turn on Settings › Hindi hearing) | 480 MB | Hindi &amp; Hinglish: used only when the English ear can't make sense of what you said (~2 s on CPU) | MIT |
 | Silero VAD v6.3 (`16k` ONNX) | 1.3 MB | Knows when you start and stop talking (near-zero end-of-speech delay) | MIT |
 | openWakeWord feature models + your `hey_zehen.onnx` (optional) | 2.4 MB + 0.2 MB | Trained "Hey Zehen" detector: [train it in Colab](tools/train_hey_zehen.md) | Apache-2.0 |
 | Kokoro 82M (`int8` ONNX) | 120 MB | Offline neural text-to-speech voice | Apache-2.0 |
@@ -246,7 +246,7 @@ ZEHEN's mascot is a small furry drop with a point. It is ZEHEN's own cursor: it 
 - **Voice dictation:** Say `"click on the search bar"` (or `"message box"`, `"address bar"`). ZEHEN focuses the field, says `"Ready to type."`, and dictates with punctuation and capitalization until you say `"send"` or `"stop typing"`.
 - **Instant zero-AI commands:** `"scroll down"`, `"scroll up a lot"`, `"click"`, `"double click"`, `"right click"`, `"go back"`, `"new tab"`, `"copy"`, `"paste"`, `"zoom in"`, `"volume down"`, `"pause"`, `"close window"`, `"type hello"`, `"search for flights"`, `"open YouTube"`, and chains joined by `"and"` or `"then"` execute locally in milliseconds without calling an LLM.
 - **Everyday tasks, in your own words:** `"search on YouTube about how Jarvis works"`, `"open YouTube and search for lo-fi"`, `"search Amazon for running shoes"`, `"find lo-fi music on Spotify"`, `"open the spreadsheet"` (Excel), `"open a blank spreadsheet"`, `"create a new Word document"`, `"make a presentation"` (a new, empty one, ready to type in; Google Sheets, Docs or Slides when Office isn't installed), `"open bluetooth settings"`, `"what's the weather tomorrow"`, and `"keep scrolling"` (hands-free, at a reading pace, until you say `"stop"`).
-- **Voice-only mode:** Say `"turn off the camera"` or click `CAM` on the HUD panel to shut down the camera completely while keeping voice control active. Say `"learn my voice"` anytime to re-enroll the wake word.
+- **Voice first, camera when you want it:** ZEHEN starts voice only and never touches the camera. Turn hand gestures on with `CAM` in the panel or say `"turn on the camera"`; the first time, it asks your permission. `"turn off the camera"` shuts the webcam off completely. Say `"learn my voice"` anytime to re-enroll the wake word.
 - **UI Automation first, OCR when needed:** Clicking inside apps reads Windows UI Automation control trees (buttons, tabs, text fields, list items) as text. When a control has no accessible name, ZEHEN finds the words on screen with on-device OCR and clicks them. No local vision model is loaded, so memory stays low.
 
 ### Use Your Claude or Antigravity Subscription
@@ -388,13 +388,13 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 | `camera` | Auto | Camera index; ZEHEN automatically skips virtual cameras (OBS, PRISM) |
 | `tutorial_done` | `false` | Set to `false` to replay the guided onboarding tutorial |
 | `voice` | `true` | Set to `false` to disable the microphone and voice assistant entirely |
-| `camera_on` | `true` | `false` activates voice-only mode (`CAM` button or `"turn off the camera"`) |
+| `camera_on` | `false` | `true` turns hand gestures on (`CAM` button or `"turn on the camera"`; asks your permission the first time) |
 | `tutorial_voice` | `true` | Set to `false` to mute voice narration during the tutorial |
 | `brain_setup` | `true` | Set to `false` to skip downloading the offline Qwen3 model on first run |
 | `no_follow_up` | `false` | Set to `true` to require `"Zehen"` before every follow-up reply |
 | `greeting` | `true` | Set to `false` to disable the startup voice greeting |
 | `speak_back` | `"smart"` | When she talks back: `"smart"` answers questions and speaks up when something needs you, but does tasks quietly; `"always"`; or `"off"` (still asks before risky actions). Also in Settings, or say "talk less" / "always talk back" / "work silently" |
-| `language` | `"auto"` | `"auto"` hears English at full speed and Hindi or Hinglish with the multilingual model; `"en"` English only (skips the 480 MB download); `"hi"` always Hindi |
+| `language` | `"auto"` | `"auto"` hears English at full speed and Hindi or Hinglish with the multilingual model; `"en"` English only; `"hi"` always Hindi. Hindi hearing (480 MB) downloads only after you turn it on in Settings › Controls (`hindi: true`) |
 | `wake_threshold` | `0.5` | How sure the trained "Hey Zehen" detector must be (raise to `0.6`–`0.7` for fewer false wakes) |
 | `wake_phrase` | `"Hey Zehen"` | Your own wake phrase: set it in **Settings › Wake word › CHANGE**, then say it three times |
 | `wake` | `["zane"]` | Fallback wake spellings used before voice enrollment completes |

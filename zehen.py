@@ -42,6 +42,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import traceback
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -54,7 +55,7 @@ from pathlib import Path
 from tkinter import messagebox
 from types import SimpleNamespace
 sys.coinit_flags = 0  # COM threads join the shared apartment (comtypes reads this when first imported): see uia_thread
-VERSION = "0.5.10"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.11"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 
 # --- MCP bridge (python zehen.py --mcp). Claude Desktop, Claude Code, Antigravity, Cursor and VS Code start it and talk
 # JSON-RPC to it over stdin/stdout. It is plain standard library, so it idles at a few MB: it carries each job to the
@@ -292,9 +293,41 @@ _MCP_LEFT = mcp_bridge() if __name__ == "__main__" and sys.argv[1:2] == ["--mcp"
 
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")  # else camera open takes ~20 s on Windows
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")  # numpy reserved ~30 MB per CPU thread (364 MB on 12) for maths she never does
-import cv2
-import numpy as np
-import pyautogui  # import before tk: it makes the process DPI-aware so tk and pyautogui agree on pixels
+def dll_version(path):
+    """A DLL's file version, (major, minor, build, revision), or None when it isn't there."""
+    try:
+        v, n = ctypes.windll.version, ctypes.windll.version.GetFileVersionInfoSizeW(str(path), None)
+        buf, p, size = ctypes.create_string_buffer(max(n, 1)), ctypes.c_void_p(), ctypes.c_uint()
+        if n and v.GetFileVersionInfoW(str(path), 0, n, buf) and v.VerQueryValueW(buf, "\\", ctypes.byref(p),
+                                                                               ctypes.byref(size)):
+            ms, ls = (int.from_bytes(ctypes.string_at(p.value + o, 4), "little") for o in (8, 12))
+            return ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
+MSVCP = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "msvcp140.dll"  # Windows' C++ runtime
+
+
+if sys.platform == "win32":
+    # Windows' own C++ runtime goes in first: winrt (OCR, handwriting) ships an old copy (14.29), and onnxruntime (her
+    # voice) crashes the whole process on anything older than 14.40 once that copy is loaded. Too old or missing here
+    # (ZEHEN-Setup installs a new one): her voice reports it instead, and she stays up.
+    if (dll_version(MSVCP) or (0,)) >= (14, 40):
+        ctypes.WinDLL(str(MSVCP))
+    else:
+        sys.modules["onnxruntime"] = None
+try:
+    import cv2
+    import numpy as np
+    import pyautogui  # import before tk: it makes the process DPI-aware so tk and pyautogui agree on pixels
+except ImportError as _e:  # a half-finished install: say so (pythonw has no console, so it would just vanish)
+    if __name__ == "__main__" and sys.platform == "win32":
+        ctypes.windll.user32.MessageBoxW(None, f"ZEHEN can't start: {_e}.\n\nRun ZEHEN-Setup again to repair it "
+                                         f"(Settings › Apps › ZEHEN › Uninstall offers Repair too).", "ZEHEN", 0x10)
+    raise
+CRASH_LOG = None  # ~/.zehen/crash.log once she runs: native crashes, and the stacks if her window ever stalls
 
 # --- tuning knobs: every camera, hand and screen is different ---
 MARGIN = 0.18                      # frame edge ignored when mapping to screen (smaller = more hand travel)
@@ -315,10 +348,12 @@ TUTORIAL_SPEECH = [
     "With your other hand, wave sideways, open palm, quickly. That jumps to your last app.",
     "Open your palm and hold it still for a moment. The launcher appears.",
     "Show three fingers and hold. The writing pad opens. Pinch and write in the air, and I'll type it for you.",
-    "Now let me learn your voice, so I wake only for you. Say Zehen, three times, with a short pause between each.",
+    "Now let me learn your voice, so I wake only for you. Want to call me something else? Tap Choose my name. "
+    "Otherwise, say Zehen, three times, with a short pause between each.",
     "Now the fun part. Say Zehen, then ask me something. Try: open Notepad.",
 ]
-TUTORIAL_END = "That's everything. Point at the little pill to open this panel again. Say Zehen whenever you need me."
+TUTORIAL_END = ("That's everything. One more thing makes me much smarter: open the AI apps tab and connect Claude, "
+                "Antigravity or Codex, or add a ChatGPT or Gemini key in Settings. Say Zehen whenever you need me.")
 PRAISE = ["Nice.", "Perfect.", "Smooth.", "There you go.", "Well done."]
 CLOSE_S = 5.0                      # the open panel (Home tab) folds back after this long unused
 SCROLL_SPEED = 400 if sys.platform == "win32" else 10  # Windows wheel units are 120 per notch
@@ -1962,7 +1997,7 @@ def hear_local(cfg, pcm, hints=()):
         return join(stt_hindi().transcribe(x, language="hi", initial_prompt="ज़ेहेन, यूट्यूब खोलो। " + names, **opts)[0])
     segs = list(stt_engine(cfg).transcribe(x, language="en", initial_prompt=prompt, **opts)[0])
     worst = min((g.avg_logprob for g in segs), default=0.0)
-    if lang != "auto" or worst >= HINDI_DOUBT or not hindi_ready():
+    if lang != "auto" or worst >= HINDI_DOUBT or not hindi_ready() or not cfg.get("hindi", True):
         return join(segs)
     hm = stt_hindi()  # the multilingual model decides English or Hindi first: unclear English stays English
     d = dict(hm.detect_language(audio=x)[2])
@@ -6362,7 +6397,7 @@ class Voice:
             fetch_silero()  # 1.3 MB: used from the next start (the current one keeps the bundled v6)
         except Exception:
             pass
-        if self.cfg.get("language", "auto") != "en":
+        if self.cfg.get("hindi") or self.cfg.get("language") == "hi":  # only when you asked for it (Settings)
             fetch_hindi_ear(self.note)  # 480 MB once, in the background: Hindi and Hinglish heard properly
 
     def _warm_voice(self):
@@ -7457,7 +7492,8 @@ class Tracker:
             threading.Thread(target=self._mcp_serve, daemon=True).start()
         if start:
             threading.Thread(target=memory_keeper, daemon=True).start()
-        self.memory, self.camera_on = self._load_memory() if start else [], cfg.get("camera_on", True)
+        self.memory, self.camera_on = self._load_memory() if start else [], cfg.get("camera_on", bool(cfg.get("camera_ok")))
+        self.camera_ask = False  # turned on for the first time: the HUD asks for permission (camera_consent)
         self.last_acts, self._som_img = [], None
         self.ai_job = None  # the job Claude or Antigravity is doing for her right now
         self.ai_syncing = False
@@ -7533,10 +7569,18 @@ class Tracker:
             pass  # launcher still has windows, controls and the writing pad
 
     def _run(self):
+        """The hand loop. Whatever goes wrong with the camera or hand tracking, she stays up, voice only, and says so."""
         try:
-            self._loop()
-        except Exception as e:
-            self.error = str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}"
+            while self.running:
+                try:
+                    return self._loop()
+                except Exception:
+                    traceback.print_exc()  # to ~/.zehen/zehen.log
+                    with contextlib.suppress(Exception):
+                        self.cam.release()
+                    self.cam = None
+                    self.set_camera(False)
+                    self._say("The camera stopped working, so I'm voice only. Turn it on again in Settings.")
         finally:
             self.running = False
             if self.mouse_down:
@@ -7551,9 +7595,7 @@ class Tracker:
         self.flash, self.flash_until = text, time.monotonic() + secs
 
     def _loop(self):
-        if self.setup is not None:
-            self.setup.item("hands")["finished"].wait(180)  # its file may still be arriving on a first run
-        det = make_detector()  # released while the camera is off, loaded again when it is back
+        det = None  # hand tracking loads when the camera goes on, and is released when it goes off
         sw, sh = pyautogui.size()
         fx, fy = OneEuro(), OneEuro()
         pfx, pfy = OneEuro(INK_MIN_CUTOFF, INK_BETA), OneEuro(INK_MIN_CUTOFF, INK_BETA)
@@ -7580,13 +7622,16 @@ class Tracker:
                     time.sleep(0.1)
                     continue
                 if det is None:
+                    if self.setup is not None:
+                        self.setup.item("hands")["finished"].wait(180)  # its file may still be arriving on a first run
                     det = make_detector()
                 if self.cam is None:
-                    self.cam = open_camera(self.cfg.get("camera", 0))
+                    self.cam = find_camera(self.cfg)  # here, off the UI thread: a slow camera never freezes her
                     if self.cam is None:
-                        self.camera_on = False  # couldn't reopen it: stay voice only rather than crash
-                        self._say("Camera won't open. Staying voice only.")
+                        self.set_camera(False)  # no live camera: stay voice only rather than crash
+                        self._say("I couldn't open a camera, so I'm voice only. Check Windows Settings, Privacy, Camera.")
                         continue
+                    save_config(self.cfg)  # remembers which camera worked
                 ok, frame = self.cam.read()
                 if not ok:
                     raise RuntimeError(CAMERA_HELP)
@@ -7907,7 +7952,8 @@ class Tracker:
         if m := re.search(r"\b(?:(?:turn|switch) (on|off) (?:the )?camera|camera (on|off)|(voice only|no camera))\b",
                           fold(text)):
             on = (m[1] or m[2]) == "on"
-            self.set_camera(on)
+            if not self.set_camera(on):
+                return "Allow the camera in the window I opened, and your hands are on."
             return "Camera on. Hands are back." if on else "Camera off. Voice only, as requested."
         if self.voice and re.search(r"\b(?:learn|train|teach|retrain|calibrate|recalibrate)\b.*\bvoice\b", fold(text)):
             self.voice.enroll(timeout=90)
@@ -9312,10 +9358,15 @@ class Tracker:
         return (then if past else now).format(host[:40])
 
     def set_camera(self, on):
-        """Camera off = voice only: the sensor really stops (its light goes out) and hands are ignored."""
+        """Camera off = voice only: the sensor really stops (its light goes out) and hands are ignored. The first time
+        it goes on, nothing happens yet: the HUD asks for permission, and Allow turns it on. -> True if it changed."""
+        if on and not self.cfg.get("camera_ok"):
+            self.camera_ask = True
+            return False
         self.camera_on = on
         self.cfg["camera_on"] = on
         save_config(self.cfg)
+        return True
 
     def _do(self, kind, v, confirmed=False, timeout=30):
         """Run one model-chosen action; powershell returns its output so the model can see it."""
@@ -13352,6 +13403,7 @@ class HUD:
         self.s = root.winfo_fpixels("1i") / 96  # Windows display scaling (125% -> 1.25)
         self.W, self.H = root.winfo_screenwidth(), root.winfo_screenheight()
         self.tut = None if cfg.get("tutorial_done") else 0
+        self._welcome_at = time.monotonic() + 1.3  # first run: the pill drops in, then the panel blooms out of its gear
         self.great_until = self.step_start = 0.0
         self.open, self.left_at = False, None  # side panel: pill or full
         self.tab = "home"  # home | ai | settings | workflows
@@ -13412,6 +13464,7 @@ class HUD:
             ("set_wake", self.open_wake_dialog),
             ("set_screen", self._toggle_screen),
             ("set_followup", self._toggle_followup),
+            ("set_hindi", self._toggle_hindi),
             ("tab_ai", lambda: self.set_tab("ai")),
             ("set_talkover", lambda: self._set_cfg("talk_over", not self.cfg.get("talk_over", False))),
             *[(f"set_speed_{i}", lambda v=v: self._set_cfg("voice_speed", v)) for i, v in enumerate(SPEED_PRESETS)],
@@ -13634,6 +13687,16 @@ class HUD:
         self.cfg["screen"] = not self.cfg.get("screen", True)
         save_config(self.cfg)
 
+    def _toggle_hindi(self):
+        """Settings › Hindi hearing: Hindi and Hinglish understood. Its 480 MB come down only when you turn it on."""
+        on = not self.cfg.get("hindi", hindi_ready())
+        self.cfg["hindi"] = on
+        save_config(self.cfg)
+        if on and not hindi_ready():
+            v = self.t.voice
+            threading.Thread(target=fetch_hindi_ear, args=(v.note,) if v else (), daemon=True).start()
+            self.t._say("Getting Hindi hearing: 480 MB, in the background. I'll understand Hindi once it's in.")
+
     def _toggle_followup(self):
         self.cfg["no_follow_up"] = not self.cfg.get("no_follow_up", False)
         save_config(self.cfg)
@@ -13822,6 +13885,17 @@ class HUD:
 
     # --- frame loop ---
     def tick(self):
+        """One frame. A bug in a frame is logged once and the next frame still comes: she never freezes."""
+        try:
+            self._tick()
+        except Exception as e:
+            if repr(e) != getattr(self, "_tick_err", None):
+                self._tick_err = repr(e)
+                traceback.print_exc()
+            self.next_frame = time.perf_counter() + 0.1
+            self.root.after(100, self.tick)
+
+    def _tick(self):
         if self.t.error:
             messagebox.showerror("ZEHEN", self.t.error)
             return self.quit()
@@ -13830,6 +13904,11 @@ class HUD:
             self._gc_n += 1
             gc.collect(2 if self._gc_n % 120 == 0 else 1 if self._gc_n % 10 == 0 else 0)
             self._gc_at = now
+            if CRASH_LOG:  # if this thread ever stalls 20 s, every thread's stack goes to crash.log
+                faulthandler.dump_traceback_later(20, file=CRASH_LOG)
+        if self.t.camera_ask:  # the camera was turned on for the first time: ask, then Allow turns it on
+            self.t.camera_ask = False
+            camera_consent(self.root, self.t.cfg, lambda: self.t.set_camera(True))
         if self.show_ev and k32.WaitForSingleObject(ctypes.c_void_p(self.show_ev), 0) == 0:
             self.open_panel()  # you started her again: here she is
         if self.tut is not None and now > self.great_until:
@@ -13841,8 +13920,8 @@ class HUD:
                 g, hold = TUTORIAL[self.tut][:2]
                 # the gesture must start after the step appeared, so one long pinch can't pass two steps
                 voice = self.t.voice
-                if g in ("voice", "enroll") and not voice:
-                    self.tut += 1  # no voice on this PC: nothing to try
+                if not (voice if g in ("voice", "enroll") else self.t.camera_on):
+                    self.tut += 1  # nothing to try: no voice on this PC, or the camera is off (gestures need it)
                 elif (voice and voice.enrolled_now if g == "enroll" else
                       voice and voice.state in ("listening", "thinking", "speaking") if g == "voice" else
                         s.active == g and s.since >= self.step_start and now - s.since >= hold):
@@ -14751,7 +14830,8 @@ class HUD:
         st = self.t.setup
         if mode == "working" and st is not None and st.running and not (v and v.state == "thinking"):
             done, total, cur = st.progress()
-            return "SETTING UP", f"{done}/{total}  {cur['name'] if cur else ''}"[:30], AMBER
+            say = self.SETUP_SAY.get(cur["key"], (cur["name"],) * 2)[1].lower() if cur else "almost there"
+            return "SETTING UP", fit(f"{int(100 * done / max(1, total))}% · {say}", 30), AMBER  # plain words
         m = self.t.mcp
         if mode == "working" and m and self.t.mcp_active(now) and not (v and v.state == "thinking"):
             return (fit(f"MCP · {m['client'].upper()}", 18),
@@ -14961,7 +15041,7 @@ class HUD:
         every frame. Resizing a see-through window costs ~40 ms, so the open panel takes its size at once and fades in."""
         c, px = self.pc, self.px
         calm = reduce_motion()
-        want = self.tut is not None or (self.open and not s.mode)
+        want = (self.tut is not None and now >= self._welcome_at) or (self.open and not s.mode)
         bl = getattr(self, "_bloom", None)
         if want and bl and not bl[1]:  # opened again: it blooms out of the gear (also if it was still folding)
             bl = self._bloom = (now, True) if now - bl[0] < self.FOLD_S else None
@@ -15002,7 +15082,7 @@ class HUD:
                None if t.cfg is self.cfg else repr(t.cfg), t.camera_on, t.paused, bool(s.hands), s.mode,
                None if t.dl is None else round(t.dl, 2), t.reply, getattr(self, "_scanning", False),
                getattr(self, "_brain_busy", None), id(getattr(self, "_found_models", None)), self._mics is None,
-               getattr(v, "error", None))
+               getattr(v, "error", None), None if t.setup is None else tuple(i["state"] for i in t.setup.items))
         if (sig != self._sig or self._dirty or self._live_full or self._content_moving or pop > 0
                 or now - self._built_at > 1.0 or not self._hover_same()):  # a second at most: news from elsewhere shows
             self._build_panel(c, s, now, full, label, detail, col, mode, pop, calm, sig)
@@ -15069,6 +15149,8 @@ class HUD:
         mx, my = self.mouse
         R = 15 * self.s
         self.dock = (x0 - px(64), y0 + px(2))  # its own place, just left of the pill
+        if full and not low and getattr(self, "_setup_on", False):  # first run: it plays just under the setup card
+            self.dock = (x0 + w // 2 - px(30), y0 + h + px(14))
         if self.held is not None:  # in your hand: the tip follows your pointer, kept on screen
             AGENT["home"] = rest_spot((mx - self.held[0], my - self.held[1]), (-1e9, -1e9), self.W, self.H, R)
         else:
@@ -15271,7 +15353,7 @@ class HUD:
                 return self.draw_ai(c, y, w, now)
             if self.tab == "workflows":
                 return self.draw_workflows(c, y, w, now)
-        if cam or self.tut is not None:  # wireframe hands when camera is active (or during tutorial)
+        if cam:  # wireframe hands while the camera is on (voice only: no empty box)
             bx, by, bw, bh = m, y, w - 2 * m, px(78)
             self.chip(bx, by, bx + bw, by + bh, px(12), fill=BG, outline=HAIR)
             fw = bh * 4 / 3  # camera is 4:3
@@ -15375,7 +15457,7 @@ class HUD:
         y += px(188)
 
         # 04 · CONTROLS
-        self.card(c, y, px(150), w, "04", "CONTROLS", GREEN)
+        self.card(c, y, px(180), w, "04", "CONTROLS", GREEN)
         tov_ok = bool(self.t.voice and self.t.voice.aec)
         ry = y + px(26)
         for tag, label, hint, on, ok in (
@@ -15383,12 +15465,14 @@ class HUD:
                 ("set_screen", "Screen reading", "she reads the window for \"this\"", self.cfg.get("screen", True), True),
                 ("set_followup", "Follow-up listening", "keeps listening after her questions",
                  not self.cfg.get("no_follow_up", False), True),
+                ("set_hindi", "Hindi hearing", "Hindi & Hinglish · 480 MB, only if on" if not hindi_ready() else
+                 "Hindi & Hinglish understood", self.cfg.get("hindi", hindi_ready()), True),
                 ("set_talkover", "Talk over her", "any speech interrupts; off: only \"Hey Zehen\"" if tov_ok else "needs the livekit package",
                  self.cfg.get("talk_over", False), tov_ok)):
             hov = self.row(c, ry, w, label, hint, tag)
             self.switch(c, x1, ry + px(15), on, tag, ok, hov)
             ry += px(30)
-        return y + px(160)
+        return y + px(190)
 
     def draw_ai(self, c, y, w, now):
         """AI APPS: 01 live background connection, user plan, active model & quota limits · 02 routing · 03 memory & replies.
@@ -15700,30 +15784,96 @@ class HUD:
         c.create_text(w / 2, y + h + px(14), text='after any task: "save that as <name>"', fill=DIM, font=self.mono(7))
         return y + h + px(28)
 
+    SETUP_SAY = {"packages": ("Toolbox", "Unpacking her toolbox"), "hands": ("Hand sight", "Learning to see hands"),
+                 "wake": ("Her name", "Learning her name"), "voice": ("Her voice", "Finding her voice"),
+                 "vad": ("Sharp ears", "Tuning her ears"), "hearing": ("Listening", "Learning to listen"),
+                 "brain": ("Offline brain", "Packing a brain for offline days")}
+
     def draw_setup(self, c, y, w):
-        """The first-run checklist: each thing ZEHEN needs, whether it was already here, and how far along it is."""
-        st = self.t.setup
-        if st is None or not (st.running or any(i["state"] == "failed" for i in st.items)):
+        """The first run: one friendly card while ZEHEN gets ready, in plain words (no engine names). One overall %
+        on a bar that glides every frame, each step ticking off as it lands, then "All set" for a moment. A launch
+        where everything is already here shows nothing."""
+        st, now = self.t.setup, time.monotonic()
+        if st is None:
+            return 0
+        items = st.items
+        fetched = any(i["state"] == "done" for i in items)  # something really came down this launch
+        failed = [i for i in items if i["state"] == "failed"]
+        if st.running:
+            self._setup_end = None
+            show = fetched or now - self._born > 1.5
+        else:
+            if fetched and getattr(self, "_setup_end", None) is None:
+                self._setup_end = now
+            end = getattr(self, "_setup_end", None)
+            show = bool(failed) or (end is not None and now - end < 4.0)
+        self._setup_on = show
+        if not show:
             return 0
         px, m = self.px, self.px(14)
-        rows = st.items
-        h = px(32) + len(rows) * px(20)
-        self.chip(m, y, w - m, y + h, px(12), fill=CHIP, outline=AMBER if st.running else "#ff6b6b")
-        done, total, _ = st.progress()
-        c.create_text(m + px(12), y + px(15), text=f"SETUP  {done}/{total}", anchor="w", fill=AMBER, font=self.mono(9, True))
-        c.create_text(w - m - px(12), y + px(15), text="what's here is skipped" if st.running else "retries next launch",
-                      anchor="e", fill=SUB, font=self.mono(8))
-        for i, it in enumerate(rows):
-            ry = y + px(32) + i * px(20) + px(9)
-            text, col = {"found": ("ready", GREEN), "done": ("ready", GREEN), "skipped": ("skipped", SUB),
-                         "pending": ("waiting", SUB), "failed": ((it["msg"] or "failed")[:24], "#ff6b6b"),
-                         "working": (f"{int(it['frac'] * 100)}%" if it["frac"] is not None else "...", AMBER)}[it["state"]]
-            c.create_text(m + px(12), ry, text=it["name"], anchor="w", fill=TEXT if it["state"] == "working" else SUB,
-                          font=self.mono(9))
-            c.create_text(w - m - px(12), ry, text=text, anchor="e", fill=col, font=self.mono(9, True))
-            if it["state"] == "working" and it["frac"] is not None:
-                c.create_rectangle(m + px(12), ry + px(8), m + px(12) + (w - 2 * m - px(24)) * it["frac"], ry + px(10),
-                                   fill=AMBER, outline="")
+        x0, x1, h = m, w - m, px(150)
+        tone = "#ff6b6b" if failed and not st.running else GREEN if not st.running else CYAN
+        self.chip(x0, y, x1, y + h, px(12), fill=CHIP, outline=tone)
+        c.create_text(x0 + px(12), y + px(16), anchor="w", fill=tone, font=self.mono(9, True),
+                      text="SETTING UP" if st.running else "ALMOST SET" if failed else "ALL SET ✨")
+        bx0, bx1, by = x0 + px(12), x1 - px(12), y + px(58)
+        self.chip(bx0, by, bx1, by + px(8), px(4), fill="#06161d", outline="")  # the bar's track
+        col_w = (bx1 - bx0) / 2
+        rows = []
+        for k, it in enumerate(items):  # two columns of steps, each with its mark
+            rx, ry = bx0 + (k // 4) * col_w, y + px(84) + (k % 4) * px(17)
+            short = self.SETUP_SAY.get(it["key"], (it["name"], it["name"]))[0]
+            stt = it["state"]
+            if stt in ("found", "done", "skipped"):
+                c.create_text(rx + px(6), ry, text="✓", fill=GREEN if stt != "skipped" else SUB, font=self.mono(10, True))
+            elif stt == "failed":
+                c.create_text(rx + px(6), ry, text="↻", fill="#ff6b6b", font=self.mono(10, True))
+            elif stt == "pending":
+                c.create_oval(rx + px(4), ry - px(2), rx + px(8), ry + px(2), fill=HAIR, outline="")
+            else:
+                rows.append((rx + px(6), ry, it))  # its spinner and % move every frame
+            c.create_text(rx + px(16), ry, text=short, anchor="w", font=self.mono(9),
+                          fill=TEXT if stt == "working" else "#ff9a9a" if stt == "failed" else SUB)
+
+        def overall():
+            n = len(items) or 1
+            return sum(1.0 if i["state"] in ("found", "done", "skipped", "failed") else
+                       0.95 * (i["frac"] or 0.0) if i["state"] == "working" else 0.0 for i in items) / n
+
+        def live(now):
+            last = getattr(self, "_setup_t", now)
+            self._setup_t = now
+            cur = getattr(self, "_setup_shown", 0.0)
+            want = 1.0 if not st.running else overall()
+            cur = max(cur, cur + (want - cur) * min(1.0, 5.0 * max(0.0, now - last)))  # glides, never goes back
+            self._setup_shown = cur
+            fw = (bx1 - bx0) * cur
+            n = max(1, int(fw // px(6)))
+            for j in range(n):  # aurora: teal into violet into pink, a soft shine sweeping along it
+                f = j / max(1, (bx1 - bx0) // px(6))
+                shine = max(0.0, 1 - abs(((now * 0.6) % 1.4 - 0.2) - f) * 6)
+                base = mix(CYAN, VIOLET, f * 1.6) if f < 0.62 else mix(VIOLET, PINK, (f - 0.62) * 2.6)
+                c.create_rectangle(bx0 + j * px(6), by + px(1), min(bx0 + fw, bx0 + (j + 1) * px(6)), by + px(7),
+                                   fill=mix(base, "#ffffff", 0.45 * shine), outline="", tags="live", state="disabled")
+            c.create_text(x1 - px(12), y + px(17), text=f"{int(round(cur * 100))}%", anchor="e", tags="live",
+                          fill=tone, font=self.font(15, True), state="disabled")
+            work = [i for i in items if i["state"] == "working"]
+            if st.running and work:  # what she's doing, in words; several at once take turns
+                it = work[int(now / 1.6) % len(work)]
+                say = self.SETUP_SAY.get(it["key"], (it["name"], it["name"]))[1] + "." * (1 + int(now * 2.5) % 3)
+            else:
+                say = ("Some parts will retry next time you start me" if failed else
+                       f"Ready! Say “{wake_phrase(self.cfg)}” to talk")
+            c.create_text(x0 + px(12), y + px(38), text=say, anchor="w", fill=TEXT, font=self.font(12, True),
+                          tags="live", state="disabled")
+            for sx, sy, it in rows:  # a little spinner per step on its way
+                ang = (now * 360) % 360
+                c.create_arc(sx - px(5), sy - px(5), sx + px(5), sy + px(5), start=-ang, extent=270, style="arc",
+                             outline=CYAN, width=max(1, px(1.6)), tags="live", state="disabled")
+                if it["frac"] is not None:
+                    c.create_text(sx - px(6) + col_w - px(4), sy, text=f"{int(it['frac'] * 100)}%", anchor="e",
+                                  fill=AMBER, font=self.mono(8, True), tags="live", state="disabled")
+        self._live_parts.append(live)
         return h + px(8)
 
     def draw_voice(self, c, y, w, now, mode):
@@ -15737,6 +15887,8 @@ class HUD:
         line = ("go ahead" if mode == "listening" else f"{4 - v.enroll_left} of 3" if mode == "enrolling" else
                 (v.error if v and mode == "off" else "")
                 or ("or tap here" if mode == "idle" else ""))
+        if mode in ("loading", "working") and not self.t.reply and self.t.setup is not None and self.t.setup.running:
+            label, col, line = "Getting ready", CYAN, "a minute or two, the first time"
         h = px(50)
         self.cut(m, y, w - m, y + h, px(10), fill="#0a2e38", outline=col, tags="btn_voice")
         self._live_parts.append(lambda now, x=m + px(16), cy=y + h / 2: self.draw_wave(  # moves every frame
@@ -15769,20 +15921,26 @@ class HUD:
     def draw_tutorial(self, c, y, w, now):
         px, great, m = self.px, now < self.great_until, self.px(14)
         if self.tut == len(TUTORIAL):
-            title, hint = "You're all set 🚀", "Point at the pill to open this panel again."
+            title, hint = "You're all set 🚀", "Next: AI APPS tab › Connect, for Claude, Antigravity or Codex. Or Settings › Brain for ChatGPT / Gemini."
         else:
-            _, _, title, hint = (say_wake(x, self.cfg) for x in TUTORIAL[self.tut])
+            name = self.t.voice.enroll_name() if self.t.voice else wake_phrase(self.cfg)  # a name being taught shows
+            title, hint = (x.replace("Zehen", name) for x in TUTORIAL[self.tut][2:])
+        steps = [i for i, x in enumerate(TUTORIAL)  # the steps this PC can do (voice only: no gestures)
+                 if (self.t.voice if x[0] in ("voice", "enroll") else self.t.camera_on)]
+        done = sum(i < self.tut for i in steps)
         self.chip(m, y, w - m, y + px(124), px(12), fill=CHIP, outline=GREEN if great else HAIR)
-        c.create_text(m + px(12), y + px(14), text=f"TUTORIAL {min(self.tut + 1, len(TUTORIAL))}/{len(TUTORIAL)}",
-                      anchor="w", fill=SUB, font=self.mono(9, True))
+        c.create_text(m + px(12), y + px(14), text=f"TUTORIAL {min(done + 1, len(steps))}/{len(steps)}"
+                      if steps else "TUTORIAL", anchor="w", fill=SUB, font=self.mono(9, True))
         c.create_text(w - m - px(12), y + px(14), text="skip ›", anchor="e", fill=CYAN, font=self.mono(10, True),
                       tags="btn_skip")
         c.create_text(m + px(12), y + px(30), text="✓ GREAT!" if great and self.tut < len(TUTORIAL) else title,
                       anchor="nw", fill=GREEN if great else CYAN, font=self.font(15, True), width=w - 2 * m - px(24))
         c.create_text(m + px(12), y + px(58), text=hint, anchor="nw", fill="#9fdce6", font=self.font(11),
                       width=w - 2 * m - px(24))
-        for i in range(len(TUTORIAL)):  # progress dots
-            cx = m + px(16) + i * px(15)
+        if self.tut < len(TUTORIAL) and TUTORIAL[self.tut][0] == "enroll" and self.t.voice:  # your own name for her
+            self.button(c, w - m - px(140), y + px(97), w - m - px(12), y + px(119), "✎ CHOOSE MY NAME", "set_wake")
+        for k, i in enumerate(steps):  # progress dots
+            cx = m + px(16) + k * px(15)
             c.create_oval(cx - 4, y + px(108) - 4, cx + 4, y + px(108) + 4, outline=CYAN,
                           fill=CYAN if i < self.tut else "")
         return y + px(138)
@@ -15993,23 +16151,18 @@ def find_camera(cfg, forced=None):
     return None
 
 
-def camera_setup(root, cfg, forced=None):
-    """Permission screen on first run, or when no live camera is found. Returns an open camera or None."""
-    if cfg.get("camera_ok") and (cam := find_camera(cfg, forced)):
-        save_config(cfg)
-        return cam  # already allowed and working: straight in, no screen
-    got = {}
+def camera_consent(root, cfg, allowed):
+    """Asked the first time the camera is turned on (Settings › Camera, or "camera on"), never at start: ZEHEN starts
+    voice only. It doesn't wait or touch the camera: Allow calls allowed(), Not now closes it."""
     win = tk.Toplevel(root, bg=BG, padx=28, pady=24)
     win.title("ZEHEN")
     win.resizable(False, False)
     win.attributes("-topmost", True)
-    if (BASE / "zehen.ico").exists():
-        win.iconbitmap(BASE / "zehen.ico")
     tk.Label(win, text="◉ ZEHEN", fg=CYAN, bg=BG, font=("Segoe UI", 24, "bold")).pack(anchor="w")
-    tk.Label(win, text="Camera permission (optional: voice works without it)", fg=DIM, bg=BG,
+    tk.Label(win, text="Turn on the camera? (optional: voice works without it)", fg=DIM, bg=BG,
              font=("Segoe UI", 11, "bold")).pack(anchor="w")
-    body = tk.Label(win, text=CONSENT, fg=TEXT, bg=BG, font=("Segoe UI", 11), wraplength=460, justify="left")
-    body.pack(anchor="w", pady=(16, 22))
+    tk.Label(win, text=CONSENT, fg=TEXT, bg=BG, font=("Segoe UI", 11), wraplength=460,
+             justify="left").pack(anchor="w", pady=(16, 22))
     row = tk.Frame(win, bg=BG)
     row.pack(fill="x")
     button = lambda text, cmd, primary=False: tk.Button(
@@ -16017,44 +16170,18 @@ def camera_setup(root, cfg, forced=None):
         font=("Segoe UI", 11, "bold"), bg=CYAN if primary else DARK, fg=BG if primary else CYAN,
         activebackground="#7ff2ff" if primary else DIM, activeforeground=BG)
 
-    def blocked():
-        body.config(text=CAMERA_HELP, fg=AMBER)
-        allow.config(text="Try again")
-        if sys.platform == "win32":
-            settings.pack(side="left", padx=(10, 0))
-
-    def try_camera():
-        body.config(text="Looking for your camera…", fg=CYAN)
-        win.update()
-        if cam := find_camera(cfg, forced):
-            cfg["camera_ok"] = True
-            save_config(cfg)
-            got["cam"] = cam
-            win.destroy()
-        else:
-            blocked()
-
-    allow = button("Allow camera", try_camera, primary=True)
-    allow.pack(side="left")
-    settings = button("Open camera settings", lambda: os.startfile("ms-settings:privacy-webcam"))
-    def voice_only():  # the camera is optional: everything but the hand gestures works by voice
-        cfg["camera_on"] = False
-        save_config(cfg)
+    def allow():
+        cfg["camera_ok"] = True
         win.destroy()
+        allowed()
 
-    voice_btn = button("Voice only", voice_only)
-    voice_btn.pack(side="left", padx=(10, 0))
-    quit_btn = button("Quit", win.destroy)
-    quit_btn.config(bg=BG, fg=DIM)  # plain text link, so it doesn't merge with the settings button
-    quit_btn.pack(side="right", padx=(12, 0))
-    if cfg.get("camera_ok"):
-        blocked()  # they allowed before, so the camera itself is the problem: say what to fix
+    button("Allow camera", allow, primary=True).pack(side="left")
+    button("Not now", win.destroy).pack(side="left", padx=(10, 0))
     win.update_idletasks()
     win.geometry(f"+{(win.winfo_screenwidth() - win.winfo_width()) // 2}"
                  f"+{(win.winfo_screenheight() - win.winfo_height()) // 3}")
     win.focus_force()
-    win.wait_window()
-    return got.get("cam")
+    return win
 
 
 def version_tuple(tag):
@@ -16154,14 +16281,10 @@ def main(forced_camera=None):
         root.iconbitmap(default=str(BASE / "zehen.ico"))  # her icon on every window she opens
     root.withdraw()
     cfg = load_config()
-    if cfg.get("camera_on", True) or forced_camera is not None:
-        cam = camera_setup(root, cfg, forced_camera)
-        if cam is None and cfg.get("camera_on", True):
-            return root.destroy()  # they chose Quit
-    else:
-        cam = None  # voice only: the camera is never touched, so its light never comes on
+    if forced_camera is not None:  # python zehen.py 1: that camera, on
+        cfg.update(camera=forced_camera, camera_on=True, camera_ok=True)
     root.deiconify()
-    t = Tracker(cam, cfg)
+    t = Tracker(None, cfg)  # the camera, if you turned it on, opens on the hand loop's thread, never here
     _hud = HUD(root, t, cfg)  # kept alive on main's frame for the life of mainloop
     watch_escape(t.escape, _hud.flow_key)  # Esc stops whatever she's doing; a tap of Ctrl opens an AI app's live view
 
@@ -16756,6 +16879,8 @@ def selftest():
     globals()["save_config"] = lambda c: None  # the test must not touch your real settings
     try:
         assert t._agent("turn off the camera").startswith("Camera off") and not t.camera_on
+        assert t._agent("camera on").startswith("Allow the camera") and not t.camera_on and t.camera_ask
+        t.cfg["camera_ok"] = True  # what Allow in the permission window does
         assert t._agent("camera on").startswith("Camera on") and t.camera_on
         assert audit_action_safety("empty_recycle_bin", "") == ("needs_confirmation", "empty the recycle bin")
         assert audit_action_safety("powershell", "Remove-Item log.txt") == ("needs_confirmation", "delete files or directories")
@@ -17636,6 +17761,7 @@ def selftest():
     assert [x["text"] for x in mt.steps] == ["Open Paint", "Draw"]
     mt.escape()  # Esc: she stops, and the AI app is told to ask you
     assert not mt.mcp_active(time.monotonic()) and "Esc" in mt._mcp_job({"tool": "nope"})["content"][0]["text"]
+    assert dll_version(Path("C:/nope/none.dll")) is None and (dll_version(MSVCP) is None or len(dll_version(MSVCP)) == 4)
     make_detector()  # model + mediapipe binaries load (catches broken .exe bundles)
     print("selftest ok")
 
@@ -17670,7 +17796,16 @@ if __name__ == "__main__":
             crash_log = open(DATA / "crash.log", "a", buffering=1)  # a hard crash in native code leaves its stacks here,
             crash_log.write(f"--- ZEHEN {VERSION} started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")  # kept across restarts
             faulthandler.enable(crash_log, all_threads=True)
-            main(int(arg) if arg else None)
+            CRASH_LOG = crash_log
+            try:
+                main(int(arg) if arg else None)
+            except Exception as e:  # never a frozen window: say what went wrong, then really end
+                traceback.print_exc()
+                with contextlib.suppress(Exception):
+                    ctypes.windll.user32.MessageBoxW(None, f"ZEHEN hit a problem and had to close:\n\n{e!r}\n\n"
+                                                     f"Details: {DATA / 'zehen.log'}\nPlease report it: "
+                                                     f"github.com/{REPO}/issues", "ZEHEN", 0x10)
+                os._exit(1)
         elif not show_running():
             box = tk.Tk()
             box.tk.call("tk", "appname", "ZEHEN")

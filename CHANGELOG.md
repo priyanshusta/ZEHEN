@@ -2,6 +2,28 @@
 
 All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.com), versions: [SemVer](https://semver.org).
 
+## [0.5.11] - 2026-12-19
+
+### Fixed
+- A new user's first launch froze the whole screen ("Python is not responding"): the welcome tutorial crashed while
+  drawing its first step, so her window stopped while the app kept running. Fixed, and her window can no longer
+  freeze: a bad frame is logged and the next one still comes, and a startup problem shows a message and closes.
+- A new user's ZEHEN closed by itself about a minute in, once her voice was downloaded: Windows' OCR library brings an
+  old Microsoft C++ runtime that crashes the voice engine. ZEHEN now loads Windows' own newer runtime first, and the
+  installer adds Microsoft's runtime when a PC's is too old.
+- Fresh installs got two copies of OpenCV and newer, untested versions of the voice libraries: they now get one
+  OpenCV and exactly the versions ZEHEN is tested with. The installer uses Python 3.13 (what they are built for).
+- A camera problem no longer closes ZEHEN: she switches to voice only and says so.
+
+### Changed
+- The camera is off until you turn it on (Settings › Camera, or "turn on the camera"); it asks your permission then,
+  never at start, and opens off her window's thread. Hand tracking loads only with the camera.
+- First run: the pill drops in, then the panel opens out of it, with one friendly setup card (what she's doing in
+  plain words, one overall % that fills smoothly, steps ticking off) while her buddy plays just below it.
+- The voice step of the tutorial has Choose my name, to wake her with your own name; voice-only users get only the
+  voice steps; the last card says what to set up next (connect an AI app, or a ChatGPT / Gemini key).
+- Hindi hearing (480 MB) downloads only when you turn it on in Settings › Controls.
+
 ## [0.5.10] - 2026-12-19
 
 ### Fixed

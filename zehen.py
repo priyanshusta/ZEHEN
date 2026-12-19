@@ -3,7 +3,8 @@ r"""ZEHEN: control your PC with hand gestures. Camera runs hidden; a see-through
 Install:  python -m pip install -r requirements.txt
 Run:      python zehen.py            (finds your real camera; python zehen.py 1 forces camera #1)
 Test:     python zehen.py --test
-MCP:      python zehen.py --mcp-config   (prints the block that lets Claude, Antigravity, Cursor use ZEHEN)
+MCP:      python zehen.py --connect      (lets Claude, Antigravity, Codex, Cursor, Kiro, VS Code use ZEHEN; adds her skill)
+          python zehen.py --mcp-config   (just prints the block, to paste in by hand)
 Build:    double-click build.bat  ->  dist\ZEHEN.exe  (needs ~3 GB free disk space while building)
 Quit:     the X on the guide panel. Touch the real mouse/touchpad and ZEHEN lets go of the cursor.
 Settings: %USERPROFILE%\.zehen.json  ("main_hand": "Left" for left-handers, "apps": [names for the launcher])
@@ -53,6 +54,241 @@ from pathlib import Path
 from tkinter import messagebox
 from types import SimpleNamespace
 sys.coinit_flags = 0  # COM threads join the shared apartment (comtypes reads this when first imported): see uia_thread
+VERSION = "0.5.9"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+
+# --- MCP bridge (python zehen.py --mcp). Claude Desktop, Claude Code, Antigravity, Cursor and VS Code start it and talk
+# JSON-RPC to it over stdin/stdout. It is plain standard library, so it idles at a few MB: it carries each job to the
+# running ZEHEN app (her glow, buddy and task list show what the AI is doing) and opens ZEHEN if she isn't running.
+# Only if she can't be reached at all does the rest of this file load and do the jobs itself (run_mcp).
+MCP_TOOLS = [  # (tool, ZEHEN action or None, its argument, what the AI is told: short, it is sent with every chat)
+    ("show_plan", None, "steps", "Show your plan as ZEHEN's live task list (2-12 short steps); call again with done "
+                                 "= steps finished."),
+    ("open_app", "open_app", "name", "Open an installed app by name (Spotify, Excel, Paint...)."),
+    ("open_url", "open_url", "url", "Open a web page in the default browser."),
+    ("search_web", "search_web", "query", "Search the web in the browser."),
+    ("read_screen", "read_screen", None, "Text of the front window (on-device OCR). Cheaper than screenshot."),
+    ("ui_map", "ui_map", None, "Numbered [id] controls and fields of the front window, for click_element, fill_field "
+                               "and fill_form."),
+    ("ui_list", "ui_list", None, "Names of what can be clicked in the front window, for click_name."),
+    ("click_element", "click_id", "id", "Click a ui_map element by id."),
+    ("click_name", "click", "name", "Click a control by its ui_list name."),
+    ("click_text", "click_text", "text", "Click words seen on screen (OCR): pictures, canvases, apps without names."),
+    ("fill_field", "fill_id", "id", "Type 'text' into a ui_map field by id."),
+    ("fill_form", "fill_form", "fields", "Fill fields: 'id_or_label=value | ...'. Never submits payments or logins."),
+    ("type_text", "type", "text", "Type into whatever has focus (replaces a selection)."),
+    ("press_keys", "press", "keys", "Press a key or shortcut: enter, ctrl+n, alt+tab, win+d..."),
+    ("focus_input", "focus_input", "box", "Put the cursor in the window's search, message or address box."),
+    ("send", "send", None, "Send what was typed in a chat or mail app."),
+    ("focus_window", "focus_window", "title", "Bring a window to the front by part of its title."),
+    ("switch_to", "switch", "title", "Switch to a window or browser tab by words from its title."),
+    ("window", "window", "action", "Maximise, minimise or close the front window."),
+    ("scroll", "scroll", "amount", "Scroll the front window: 'down 6', 'up 6', 'top' or 'bottom'."),
+    ("zoom", "zoom", "direction", "Zoom the front window."),
+    ("move_to", "move", "text", "Hover the mouse over words on screen (no click)."),
+    ("wait", "wait", "seconds", "Wait up to 5 s for something to load."),
+    ("extract", "extract", "what", "Pull a table or data from the front window; add csv, json or clipboard to save "
+                                   "or copy it."),
+    ("play_video", "play", "which", "Play a video on the page (first, a number or title words), else find it on "
+                                    "YouTube."),
+    ("media", "media", "action", "Media keys."),
+    ("volume", "volume", "direction", "System volume."),
+    ("open_folder", "open_folder", "folder", "Open one of the user's folders."),
+    ("open_download", "open_download", None, "Open the newest download (a program needs confirm)."),
+    ("clipboard", "clipboard", "action", "Read or clear the clipboard."),
+    ("system_info", "system_info", "what", "Battery, memory, or the front window's title."),
+    ("network", "network", None, "Local IP and whether the PC is online."),
+    ("timer", "timer", "action", "'start <seconds>', 'status' or 'cancel'."),
+    ("workflow", "workflow", "action", "The user's saved ZEHEN routines: 'list' or 'run:<name>'."),
+    ("draw", "draw", "script", "Draw live in Paint (or an Excalidraw tab) on a 1600x900 canvas, one shape a line: "
+                               "circle cx cy r | ellipse cx cy rx ry | line or arrow x1 y1 x2 y2 | rect x y w h | "
+                               "poly or polygon x1 y1 ... | text x y words. Add color=<name|#hex> fill=<name|#hex>."),
+    ("write_file", "file", "path", "Create a file with 'text': code, an HTML game, SVG, a script, CSV, notes. "
+                                   "Relative paths go in ZEHEN-Projects. Replacing a file needs confirm."),
+    ("read_file", "file", "path", "Read a text file."),
+    ("list_folder", "file", "path", "List a folder (default: ZEHEN-Projects)."),
+    ("open_file", "file", "path", "Open a file or folder in its own app (HTML in the browser, .blend in Blender...)."),
+    ("run_powershell", "powershell", "command", "Run PowerShell hidden, as the user; returns its output (python, "
+                                                "node, git, blender --background...). Deleting, killing or shutting "
+                                                "down needs confirm. timeout: up to 600 s."),
+    ("speak", None, "text", "Say a short line out loud in ZEHEN's voice."),
+]
+MCP_ENUMS = {"window": ["max", "min", "close"], "zoom": ["in", "out"], "media": ["playpause", "nexttrack", "prevtrack"],
+             "volume": ["up", "down", "mute"], "clipboard": ["read", "clear"],
+             "system_info": ["battery", "memory", "window"],
+             "open_folder": ["desktop", "downloads", "documents", "pictures", "music", "videos"]}
+MCP_SKILL = """ZEHEN is the user's Windows assistant: its tools act on the real PC while the user watches. You are the
+brain and ZEHEN the hands: think the result through like a pro (structure, colours, layout, wording), then use the
+surest tools.
+
+1. Plan: for two or more steps, show_plan first (3-6 words a step); call it again with done as you go.
+2. Prefer files to clicking. Code and apps: write_file (relative paths go in ZEHEN-Projects), run them with
+   run_powershell, check the output. Games and demos: one HTML file, then open_file. Art: an SVG or canvas page with
+   a real palette (draw paints live in Paint). 3D: a Blender script, blender --background --python. Documents and
+   data: .md, .html, .csv. Sites and apps without files: open_url or open_app, then ui_map, click_element,
+   fill_field, press_keys; in a file dialog type the full path.
+3. Look cheaply: read_screen for text, ui_map for controls; screenshot only when the layout matters. Prefer
+   shortcuts and ui_map ids to click_text, and wait for loads.
+4. Check important steps; if one fails, try another way rather than repeating it.
+5. The user's work is theirs: new files and documents (ctrl+n) for yours; never select-all, delete or overwrite
+   theirs, and leave what you made open for them to keep or not. Replacing a file, clicking Don't save, Discard or
+   Delete, and risky commands need confirm: true, set only after the user agreed.
+6. Never type passwords or payment details or pay; ask before posting, sending or uploading. Long jobs: give
+   run_powershell a timeout up to 600. If a tool says the user pressed Esc, stop and ask them.
+7. Finish: mark the plan done, open the result, then speak one short line (what you made and where) so ZEHEN
+   tells the user out loud, and say it in your reply too."""
+MCP_PIPE = "\\\\.\\pipe\\zehen-mcp-" + (re.sub(r"\W", "", os.environ.get("USERNAME", "")) or "me")
+MCP_KEY = Path.home() / ".zehen" / "mcp.key"  # a fresh secret each time ZEHEN starts: only this user's apps get in
+
+
+def mcp_tool_list():
+    out = []
+    for name, _, arg, desc in MCP_TOOLS + [("screenshot", None, None, "A picture of the front window, for layout "
+                                                                       "(read_screen is cheaper for text).")]:
+        props, req = {}, []
+        if arg:
+            props[arg], req = {"type": "string", **({"enum": MCP_ENUMS[name]} if name in MCP_ENUMS else {})}, [arg]
+        if name == "fill_field":
+            props["text"], req = {"type": "string"}, [arg, "text"]
+        if name in ("run_powershell", "write_file", "open_download", "click_name", "click_text", "click_element"):
+            props["confirm"] = {"type": "boolean", "description": "only after the user agreed"}
+        if name == "run_powershell":
+            props["timeout"] = {"type": "integer", "description": "seconds (30 by default, 600 at most)"}
+        if name == "write_file":
+            props["text"], req = {"type": "string"}, [arg, "text"]
+        if name == "list_folder":
+            req = []
+        if name == "show_plan":
+            props["steps"] = {"type": "array", "items": {"type": "string"}}
+            props["done"] = {"type": "integer"}
+        out.append({"name": name, "description": desc,
+                    "inputSchema": {"type": "object", "properties": props, "required": req}})
+    return out
+
+
+def mcp_client_name(info):
+    """"claude-ai" -> "Claude": what the pill calls the app that is using her."""
+    raw = str((info or {}).get("name") or "")
+    for k, v in (("claude", "Claude"), ("antigravity", "Antigravity"), ("cursor", "Cursor"), ("windsurf", "Windsurf"),
+                 ("codex", "Codex"), ("kiro", "Kiro"), ("gemini", "Gemini"), ("chatgpt", "ChatGPT"), ("openai", "ChatGPT"),
+                 ("code", "VS Code")):
+        if k in raw.lower():
+            return v
+    return raw[:14] or "AI app"
+
+
+def mcp_reply(msg, call):
+    """One JSON-RPC message -> its reply, or None for a notification. call(tool, args) -> (content, is_error)."""
+    mid, method, params = msg.get("id"), msg.get("method", ""), msg.get("params") or {}
+    if mid is None:
+        return None  # notifications/initialized and friends need no answer
+    if method == "initialize":
+        res = {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
+               "serverInfo": {"name": "zehen", "version": VERSION},
+               "instructions": MCP_SKILL}
+    elif method == "ping":
+        res = {}
+    elif method == "tools/list":
+        res = {"tools": mcp_tool_list()}
+    elif method == "tools/call":
+        content, err = call(params.get("name", ""), params.get("arguments") or {})
+        res = {"content": content, "isError": err}
+    else:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
+    return {"jsonrpc": "2.0", "id": mid, "result": res}
+
+
+def mcp_send(tx, reply):
+    tx.write(json.dumps(reply, ensure_ascii=False).encode("utf-8") + b"\n")
+    tx.flush()
+
+
+def mcp_via_app(name, args, client, wait=0.0):
+    """Hand one tool call to the running ZEHEN app and return its result, or None when she can't be reached
+    (then nothing was done, so it is safe to try another way)."""
+    from multiprocessing.connection import Client
+    end = time.monotonic() + wait
+    while True:
+        try:
+            conn = Client(MCP_PIPE, family="AF_PIPE", authkey=MCP_KEY.read_bytes())
+            break
+        except Exception:  # not running, still starting, or an older ZEHEN without MCP
+            if time.monotonic() >= end:
+                return None
+            time.sleep(0.25)
+    with conn:
+        try:
+            conn.send_bytes(json.dumps({"tool": name, "args": args, "client": client, "pid": os.getpid()}).encode("utf-8"))
+            return json.loads(conn.recv_bytes())
+        except Exception as e:  # she went away mid-job: it may be half done, so say so rather than redo it
+            return {"content": [{"type": "text", "text": f"ZEHEN closed before finishing ({type(e).__name__}): "
+                                                         f"check the screen before trying again."}], "isError": True}
+
+
+def zehen_running():
+    if sys.platform != "win32":
+        return False
+    k = ctypes.WinDLL("kernel32")
+    k.OpenMutexW.restype = ctypes.c_void_p
+    h = k.OpenMutexW(0x00100000, False, "Local\\ZEHEN-running")  # SYNCHRONIZE: only_one's mutex
+    if h:
+        k.CloseHandle(ctypes.c_void_p(h))
+    return bool(h)
+
+
+def zehen_start():
+    """Open the ZEHEN app (her pill, glow and buddy) unless she is already running. True when she was started."""
+    if zehen_running():
+        return False
+    exe = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        cmd = [str(exe)]
+    else:
+        w = exe.with_name("pythonw.exe")
+        cmd = [str(w if w.exists() else exe), str(Path(__file__).resolve())]
+    for away in (0x01000000, 0):  # CREATE_BREAKAWAY_FROM_JOB: she stays open when the AI app closes (not every job lets her)
+        try:
+            subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                             creationflags=0x00000008 | 0x00000200 | away)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            return True
+        except OSError:
+            if not away:
+                raise
+
+
+def mcp_bridge():
+    """Answer the AI app; each tool call goes to the ZEHEN app. Returns (message, client, stdout) only when she
+    can't be reached, so the rest of ZEHEN loads and does it (run_mcp)."""
+    if sys.stdin is None or sys.stdout is None:
+        sys.exit("ZEHEN's MCP server runs from the Python version of ZEHEN (ZEHEN-Setup.exe or source).")
+    rx, tx = sys.stdin.buffer, sys.stdout.buffer
+    sys.stdout = sys.stderr  # only JSON-RPC may reach the AI app on stdout
+    client, launched = "AI app", False
+    while line := rx.readline():
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if msg.get("method") == "initialize":
+            client = mcp_client_name((msg.get("params") or {}).get("clientInfo"))
+        if msg.get("method") == "tools/call" and msg.get("id") is not None:
+            p = msg.get("params") or {}
+            name, args = p.get("name", ""), p.get("arguments") or {}
+            res = mcp_via_app(name, args, client)
+            if res is None and not launched:  # open her once; a ZEHEN that is still starting gets a moment
+                launched = True
+                res = mcp_via_app(name, args, client, wait=40 if zehen_start() else 8)
+            if res is None:
+                return msg, client, tx
+            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": res}
+        else:
+            reply = mcp_reply(msg, None)
+        if reply is not None:
+            mcp_send(tx, reply)
+    sys.exit(0)
+
+
+_MCP_LEFT = mcp_bridge() if __name__ == "__main__" and sys.argv[1:2] == ["--mcp"] else None
 
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")  # else camera open takes ~20 s on Windows
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")  # numpy reserved ~30 MB per CPU thread (364 MB on 12) for maths she never does
@@ -103,8 +339,8 @@ MODEL = BASE / "hand_landmarker.task"
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
              "hand_landmarker/float16/latest/hand_landmarker.task")
 CONFIG = Path.home() / ".zehen.json"
-VERSION = "0.5.8"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 REPO = "priyanshusta/ZEHEN"
+MCP_GUIDE = "https://zehen.cloud/#mcp"  # how to let Claude, Antigravity, Codex... use her, step by step
 APP_FILES = ("zehen.py", "requirements.txt", "hand_landmarker.task", "zehen.ico", "ZEHEN.bat")  # what an install holds
 INSTALLED = BASE / "installed.json"  # written by ZEHEN-Setup.exe: only installed copies update themselves
 CAMERA_HELP = ("Can't reach the camera.\n\n"
@@ -627,16 +863,22 @@ def system_network():
     return "No active internet connection detected."
 
 
+def latest_download():
+    """The newest finished file in Downloads, or None."""
+    dl = Path.home() / "Downloads"
+    files = [f for f in dl.iterdir() if f.is_file() and not f.name.endswith((".tmp", ".crdownload", ".part", ".download"))
+             ] if dl.is_dir() else []
+    return max(files, key=lambda f: f.stat().st_mtime) if files else None
+
+
 def open_latest_download():
     """Open the most recently modified non-temporary file in the user's Downloads folder."""
-    dl = Path.home() / "Downloads"
-    if not dl.exists() or not dl.is_dir():
+    if not (Path.home() / "Downloads").is_dir():
         return "Downloads folder not found."
     try:
-        files = [f for f in dl.iterdir() if f.is_file() and not f.name.endswith((".tmp", ".crdownload", ".part", ".download"))]
-        if not files:
+        newest = latest_download()
+        if newest is None:
             return "No downloaded files found."
-        newest = max(files, key=lambda f: f.stat().st_mtime)
         if sys.platform == "win32":
             os.startfile(str(newest))
         else:
@@ -952,6 +1194,7 @@ WAKE_WORDS = ["zane", "zain", "zayn", "zen", "hey zane", "hey zain", "hey zayn",
               "ok zane", "ok zen", "okay zane", "okay zen", "wake up", "hey wake up"]
 # her name, written so the voice says it right (in Hindi script); the English spelling stays out of the source
 HER_NAME = "नूर"
+HER_NAME_EN = "Noor"  # in English letters: an AI app's open MCP card says "Claude × Noor"
 GREETINGS = ["Good {part}. " + HER_NAME + " online, running on electricity and mild sarcasm. Say Zehen, and I'll handle the rest.",
              "Good {part}. Systems nominal, ego slightly inflated. I'm " + HER_NAME + ". Say Zehen whenever you need me.",
              "Good {part}. I'm " + HER_NAME + ". I do the clicking, you take the credit. Just say Zehen.",
@@ -2404,11 +2647,36 @@ def uia_thread():
 
 
 def _uia_top(auto, top=None):
+    """The window in front (or top) as a UI Automation control, its web page awake (page_doc)."""
+    if top is None:
+        try:
+            c = auto.GetForegroundControl()
+            top = c.GetTopLevelControl() if c else None
+        except Exception:
+            return None
     if top is not None:
-        return top
+        page_doc(auto, top)
+    return top
+
+
+def page_doc(auto, top):
+    """The web page in a browser or Electron window (its named document on screen), awake, or None. A Chromium
+    browser turns a page's accessibility on only when first asked (and newer ones turn it off after a quiet while),
+    then fills it in a moment later: until then only its own tabs and buttons show. Chromium windows only (Chrome,
+    Edge, Brave, Opera, and Electron apps such as Claude or VS Code): others cost nothing."""
     try:
-        c = auto.GetForegroundControl()
-        return c.GetTopLevelControl() if c else None
+        if not (top.ClassName or "").startswith("Chrome_WidgetWin"):
+            return None
+        host = top.PaneControl(searchDepth=12, ClassName="Chrome_RenderWidgetHostHWND",
+                               Compare=lambda c, _: not c.IsOffscreen)  # the page's own window: there asleep or not
+        if not host.Exists(0, 0):
+            return None
+        for _ in range(8):
+            doc = host.GetFirstChildControl()
+            if doc and doc.GetFirstChildControl():
+                return doc
+            time.sleep(0.2)
+        return doc
     except Exception:
         return None
 
@@ -2494,7 +2762,8 @@ def pick_match(query, names, order=None, need=0.6):
         k = order - 1 if order > 0 else len(good) + order
         return good[k] if 0 <= k < len(good) else None
     exact = [i for i in good if fold(names[i]) == fold(query)]
-    return exact[0] if exact else max(good, key=lambda i: (scores[i], -i))
+    whole = lambda i: sum(w in _toks(names[i]) for w in q)  # words said exactly beat look-alikes: "green", not "screen"
+    return exact[0] if exact else max(good, key=lambda i: (scores[i], whole(i), -i))
 
 
 def ui_tabs(top=None):
@@ -2596,7 +2865,7 @@ def switch_to(query):
 
 
 def ui_list():
-    return "\n".join(f"{k}: {n[:50]}" for k, n, _ in ui_controls(60)) or "(nothing clickable found)"
+    return "\n".join(dict.fromkeys(f"{k}: {n[:40]}" for k, n, _ in ui_controls(150))) or "(nothing clickable found)"  # a browser's own bar alone is ~60; repeats once
 
 
 def ui_click(name):
@@ -2617,7 +2886,9 @@ _SOM_UNLABELED = {"ButtonControl", "EditControl", "ComboBoxControl", "CheckBoxCo
 
 def ui_elements(limit=60, top=None):
     """Walk visible interactive controls (including unlabeled icon buttons), assign Set-of-Marks IDs 1..N,
-    and cache them in _SOM_MAP. Returns (elems, win_rect) where each elem is dict(id, kind, name, rect, cx, cy)."""
+    and cache them in _SOM_MAP. Returns (elems, win_rect) where each elem is dict(id, kind, name, rect, cx, cy).
+    A web page (or an app's document) comes first: a browser's own tabs, bookmarks and buttons can fill the list on
+    their own."""
     import uiautomation as auto
     global _SOM_MAP, _SOM_RECT
     rect = front_window_rect()
@@ -2625,7 +2896,10 @@ def ui_elements(limit=60, top=None):
     try:
         with uia_thread():
             root_c = _uia_top(auto, top)
-            for c, _ in auto.WalkControl(root_c, maxDepth=45) if root_c else []:
+            doc = page_doc(auto, root_c) if root_c else None
+            roots = [(0, doc), (1, root_c)] if doc else [(1, root_c)]
+            walk = ((k, c) for k, r in roots if r for c, _ in auto.WalkControl(r, maxDepth=45))
+            for page_last, c in walk:
                 if time.monotonic() - t0 > 4 or len(raw) >= limit * 2:
                     break
                 try:
@@ -2645,15 +2919,15 @@ def ui_elements(limit=60, top=None):
                     if any(abs(cx - px) < 10 and abs(cy - py) < 10 for px, py in seen_pts):
                         continue
                     seen_pts.append((cx, cy))
-                    raw.append((r.top // 24, r.left, UI_KINDS[ct], name[:50], (r.left, r.top, r.right, r.bottom), cx, cy))
+                    raw.append((page_last, r.top // 24, r.left, UI_KINDS[ct], name[:50], (r.left, r.top, r.right, r.bottom), cx, cy))
                 except Exception:
                     continue
     except Exception:
         pass
-    raw.sort(key=lambda e: (e[0], e[1]))
+    raw.sort(key=lambda e: e[:3])  # the page first, then top to bottom, left to right
     elems = []
     new_map = {}
-    for idx, (_, _, kind, name, rbox, cx, cy) in enumerate(raw[:limit], 1):
+    for idx, (_, _, _, kind, name, rbox, cx, cy) in enumerate(raw[:limit], 1):
         el = {"id": idx, "kind": kind, "name": name, "rect": rbox, "cx": cx, "cy": cy}
         elems.append(el)
         new_map[idx] = el
@@ -2727,6 +3001,8 @@ def ui_fill_id(spec, type_fn=type_text):
     time.sleep(0.05)
     pyautogui.hotkey("ctrl", "a")
     type_fn(val)
+    time.sleep(0.3)
+    close_suggestions(el["rect"])  # the browser's dropdown would eat the next click
     return f"filled [#{idx}] {el['kind']}: {el['name']}"
 
 
@@ -2744,6 +3020,29 @@ def parse_form_pairs(spec):
         if k.strip():
             out.append((k.strip(), v.strip()))
     return out
+
+
+def close_suggestions(rect):
+    """After typing into a field (x0, y0, x1, y1): a dropdown the browser opened right under it (saved addresses,
+    a datalist, search suggestions) would swallow the next click, so it is closed with Esc. While it shows, it keeps
+    that Esc to itself: the page and its dialogs never see it."""
+    if sys.platform != "win32":
+        return False
+    fg, x0, x1, y1, found = u32.GetForegroundWindow(), rect[0], rect[2], rect[3], []
+
+    def check(h, _):
+        r = wintypes.RECT()
+        if (u32.IsWindowVisible(h) and u32.GetWindow(h, 4) == fg and u32.GetWindowLongW(h, -20) & 0x08000000
+                and u32.GetWindowRect(wintypes.HWND(h), ctypes.byref(r)) and abs(r.top - y1) < 40
+                and r.left < x1 and r.right > x0):  # owned by the browser, never active, hanging from this field
+            found.append(h)
+        return True
+    if fg:
+        u32.EnumWindows(WNDENUMPROC(check), 0)
+    if found:
+        pyautogui.press("esc")
+        time.sleep(0.1)
+    return bool(found)
 
 
 def ui_fill_form(spec, type_fn=type_text):
@@ -2777,7 +3076,8 @@ def ui_fill_form(spec, type_fn=type_text):
         time.sleep(0.05)
         pyautogui.hotkey("ctrl", "a")
         type_fn(val)
-        time.sleep(0.08)
+        time.sleep(0.3)  # a browser opens its suggestions a moment after the typing
+        close_suggestions(el["rect"])
         filled.append(el["name"][:24])
     if not filled:
         return "no matching form fields found (" + ", ".join(missed) + ")"
@@ -2851,6 +3151,7 @@ def agent_pos(now):
     return a["fx"] + (a["x"] - a["fx"]) * e, a["fy"] + (a["y"] - a["fy"]) * e
 
 
+AGENT_STILL = [False]  # an AI app is driving her through MCP: the buddy stays home, its live view shows the steps
 ACTIVE_S, HOME_S = 2.2, 0.3  # how long it stays at a spot after acting; how long the trip home takes
 
 
@@ -2891,7 +3192,9 @@ def rest_spot(pin, dock, W, H, R):
 def agent_point(x, y, label="", icon="click", click=True, glide=True):
     """Show ZEHEN's cursor gliding to (x, y) with what it is about to do, and a ripple if it clicks. It waits for the
     glide, so the real action happens the moment the cursor arrives. A new target mid-glide starts from wherever the
-    cursor is, never from where it was heading."""
+    cursor is, never from where it was heading. Not while an AI app drives her (AGENT_STILL): the buddy stays home."""
+    if AGENT_STILL[0]:
+        return
     now, a = time.monotonic(), AGENT
     fx, fy = agent_where(now) or pyautogui.position()  # it sets off from wherever it is, usually home by the pill
     far = math.hypot(x - fx, y - fy)
@@ -3219,7 +3522,8 @@ def video_links(top=None):
                 try:
                     if c.ControlTypeName == "HyperlinkControl":
                         n = c.Name.strip()
-                        if re.search(r"\b\d+\s+(?:second|minute|hour)s?\b", n) and not re.search(r"sponsored|\bad\b", n, re.I) \
+                        if re.search(r"\b\d+\s+(?:second|minute|hour)s?\b|\bwatching\b", n) and \
+                                not re.search(r"sponsored|\bad\b", n, re.I) \
                                 and not c.IsOffscreen and c.BoundingRectangle.width() >= 120:
                             r = c.BoundingRectangle
                             found.append((r.top // 40, r.left, n, c))  # rows of 40 px, then left to right
@@ -3276,8 +3580,8 @@ def play_video(query, top=None):
         return "playing " + re.sub(r" \d+ (?:second|minute|hour).*$", "", vids[i][0])[:60]
     before = window_text(u32.GetForegroundWindow())
     go_url(YT_SEARCH + urllib.parse.quote(query))  # not on this page: search YouTube, in the same tab
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < 14:
+    t0, lower = time.monotonic(), False
+    while time.monotonic() - t0 < 20:  # a first visit to YouTube can take a while
         time.sleep(1.0)
         if window_text(u32.GetForegroundWindow()) == before and time.monotonic() - t0 < 4:
             continue  # still the old page: its videos aren't the results
@@ -3287,6 +3591,10 @@ def play_video(query, top=None):
                 vids[0][1].Click()
                 return "playing " + video_title(vids[0][0])
             return "choose:" + "|".join(n for n, _ in vids[:3])
+        if not lower and time.monotonic() - t0 > 6:  # an ad or a channel's card above the fold: the videos are lower
+            x0, y0, x1, y1 = front_window_rect()
+            pyautogui.scroll(-6 * (120 if sys.platform == "win32" else 1), x=(x0 + x1) // 2, y=(y0 + y1) // 2)
+            lower = True
     return f"no video like '{query}' found"
 
 
@@ -4276,18 +4584,140 @@ def fit(text, n):
     return (text[:n - 1].rsplit(" ", 1)[0].rstrip(",;:-") or text[:n - 1]) + "…"
 
 
-def process_exe(h):
-    """'claude.exe': the program a window belongs to, lowercase."""
-    pid = wintypes.DWORD()
-    u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
-    hp = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION: no admin needed
+def proc_path(pid):
+    """The full path of a running program by its process id, or ""."""
+    hp = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION: no admin needed
     if not hp:
         return ""
     try:
         buf, n = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
-        return Path(buf.value).name.lower() if k32.QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(n)) else ""
+        return buf.value if k32.QueryFullProcessImageNameW(hp, 0, buf, ctypes.byref(n)) else ""
     finally:
         k32.CloseHandle(hp)
+
+
+def process_exe(h):
+    """'claude.exe': the program a window belongs to, lowercase."""
+    pid = wintypes.DWORD()
+    u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+    return Path(proc_path(pid.value)).name.lower()
+
+
+def proc_parents():
+    """{pid: (parent pid, program name)} for every process, from one Toolhelp snapshot."""
+    class PE(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("use", wintypes.DWORD), ("pid", wintypes.DWORD),
+                    ("heap", ctypes.c_size_t), ("mod", wintypes.DWORD), ("threads", wintypes.DWORD),
+                    ("ppid", wintypes.DWORD), ("pri", ctypes.c_long), ("flags", wintypes.DWORD),
+                    ("exe", ctypes.c_wchar * 260)]
+    k = ctypes.WinDLL("kernel32")  # its own handle: these declarations touch no one else's
+    k.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PE)]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    snap, out = k.CreateToolhelp32Snapshot(2, 0), {}  # TH32CS_SNAPPROCESS
+    if not snap or snap == ctypes.c_void_p(-1).value:
+        return out
+    try:
+        e = PE(size=ctypes.sizeof(PE))
+        ok = k.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            out[e.pid] = (e.ppid, e.exe)
+            ok = k.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k.CloseHandle(snap)
+    return out
+
+
+def exe_icon(path, size=96):
+    """A program's own icon, read from its file: RGBA, size x size, or None."""
+    class ICONINFO(ctypes.Structure):
+        _fields_ = [("icon", wintypes.BOOL), ("x", wintypes.DWORD), ("y", wintypes.DWORD),
+                    ("mask", wintypes.HBITMAP), ("color", wintypes.HBITMAP)]
+    sh, u, g = ctypes.WinDLL("shell32"), ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    sh.SHDefExtractIconW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.UINT, ctypes.POINTER(wintypes.HICON),
+                                     ctypes.POINTER(wintypes.HICON), wintypes.UINT]
+    u.GetIconInfo.argtypes, u.DestroyIcon.argtypes = [wintypes.HICON, ctypes.POINTER(ICONINFO)], [wintypes.HICON]
+    u.GetDC.restype, u.GetDC.argtypes, u.ReleaseDC.argtypes = wintypes.HDC, [wintypes.HWND], [wintypes.HWND, wintypes.HDC]
+    g.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, ctypes.c_void_p,
+                            ctypes.c_void_p, wintypes.UINT]
+    g.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    h, ii = wintypes.HICON(), ICONINFO()
+    if sh.SHDefExtractIconW(str(path), 0, 0, ctypes.byref(h), None, size) != 0 or not h:
+        return None
+    try:
+        if not u.GetIconInfo(h, ctypes.byref(ii)) or not ii.color:
+            return None
+        head = (ctypes.c_uint32 * 10)(40, size, (-size) & 0xFFFFFFFF, 1 | (32 << 16), 0, 0, 0, 0, 0, 0)  # 32-bit, top down
+
+        def bits(bmp):
+            buf, dc = np.zeros((size, size, 4), np.uint8), u.GetDC(None)
+            ok = g.GetDIBits(dc, bmp, 0, size, buf.ctypes.data, ctypes.addressof(head), 0)
+            u.ReleaseDC(None, dc)
+            return buf if ok else None
+
+        c = bits(ii.color)
+        if c is None:
+            return None
+        if not c[..., 3].any():  # an old icon without alpha: its mask says what is see-through
+            m = bits(ii.mask) if ii.mask else None
+            c[..., 3] = 255 if m is None else np.where(m[..., 0] > 127, 0, 255)
+        return c[..., [2, 1, 0, 3]].copy()
+    finally:
+        for b in (ii.mask, ii.color):
+            if b:
+                g.DeleteObject(b)
+        u.DestroyIcon(h)
+
+
+def icon_tint(icon):
+    """The colour an icon mostly is (its most colourful solid pixels), lit up for a dark card: RGB 0..255, or None
+    for a grey one."""
+    px = icon[icon[..., 3] > 200][:, :3].astype(np.float32)
+    if len(px) < 20:
+        return None
+    sat = px.max(1) - px.min(1)
+    c = px[sat >= np.percentile(sat, 70)].mean(0)
+    return None if c.max() - c.min() < 30 else tuple(int(v) for v in np.clip(c * 235 / max(c.max(), 1), 0, 255))
+
+
+MCP_RUNTIMES = {"python.exe", "pythonw.exe", "py.exe", "cmd.exe", "conhost.exe", "openconsole.exe", "node.exe",
+                "npx.exe", "uv.exe", "uvx.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe", "wsl.exe"}
+_FACES = {}
+
+
+def mcp_app_face(pid, client=None):
+    """(program, icon, colour) of the AI app using her through MCP: the first program up the bridge's family tree that
+    isn't a runtime or a shell (Claude.exe, Antigravity.exe, Cursor.exe...), with its own icon. When that tree is
+    cut (a launcher that has exited), the running program named like the app (client): the copy with the most
+    processes, so Claude's desktop app over a Claude command line. Nones if unknown."""
+    if not pid or sys.platform != "win32":
+        return None, None, None
+    key = (pid, client)
+    if key not in _FACES:
+        face, tree = (None, None, None), proc_parents()
+        p = tree.get(int(pid), (0, ""))[0]
+        for _ in range(8):
+            ppid, name = tree.get(p, (0, ""))
+            if not name:
+                break
+            if name.lower() not in MCP_RUNTIMES:
+                exe = proc_path(p)
+                icon = exe_icon(exe) if exe else None
+                face = (exe or None, icon, icon_tint(icon) if icon is not None else None)
+                break
+            p = ppid
+        if face[0] is None and client:
+            want = {"VS Code": "code"}.get(client, client).lower().replace(" ", "") + ".exe"
+            paths = collections.Counter(proc_path(q) for q, (_, n) in tree.items() if n.lower() == want)
+            for exe, _ in paths.most_common():
+                icon = exe_icon(exe) if exe else None
+                if icon is not None:
+                    face = (exe, icon, icon_tint(icon))
+                    break
+        if len(_FACES) > 32:
+            _FACES.clear()
+        _FACES[key] = face
+    return _FACES[key]
 
 
 def app_windows(exe):
@@ -4660,8 +5090,21 @@ def real_escape(vk, flags):
     return vk == 0x1B and not flags & 0x10  # LLKHF_INJECTED
 
 
-def watch_escape(on_escape):
-    """Call on_escape() whenever you press Esc on your keyboard (her own Esc presses don't count)."""
+def key_tap(tap, vk, down, t, keys=(0xA2, 0xA3), quick=0.3):
+    """A lone quick tap of one of `keys` (left or right Ctrl: pressed and let go within `quick` s, nothing between),
+    True on its release. tap is [vk, when], carried from call to call; a held key's repeats keep its first time."""
+    if down:
+        if vk != tap[0]:
+            tap[:] = [vk, t]
+        return False
+    hit = vk == tap[0] and vk in keys and t - tap[1] < quick
+    tap[0] = 0
+    return hit
+
+
+def watch_escape(on_escape, on_tap=None):
+    """Call on_escape() whenever you press Esc on your keyboard (her own Esc presses don't count), and on_tap() when
+    you tap Ctrl by itself. Every key still reaches your apps."""
     if sys.platform != "win32":
         return
     def run():
@@ -4676,12 +5119,15 @@ def watch_escape(on_escape):
         user.SetWindowsHookExW.restype = wintypes.HHOOK
         user.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
         user.CallNextHookEx.restype = lresult
+        tap = [0, 0.0]
 
         def proc(code, wparam, lparam):
-            if code == 0 and wparam in (0x100, 0x104):  # WM_KEYDOWN, WM_SYSKEYDOWN
-                k = ctypes.cast(lparam, ctypes.POINTER(KBD)).contents
-                if real_escape(k.vk, k.flags):
+            if code == 0 and wparam in (0x100, 0x104, 0x101, 0x105):  # WM_(SYS)KEYDOWN, WM_(SYS)KEYUP
+                k, down = ctypes.cast(lparam, ctypes.POINTER(KBD)).contents, wparam in (0x100, 0x104)
+                if down and real_escape(k.vk, k.flags):
                     threading.Thread(target=on_escape, daemon=True).start()  # the hook returns at once
+                if key_tap(tap, 0 if k.flags & 0x10 else k.vk, down, time.monotonic()) and on_tap:  # sent keys (a touchpad's pinch, a remapper, hers) never tap
+                    on_tap()  # ponytail: a very quick Ctrl+click also counts (the hook sees no mouse); harmless
             return user.CallNextHookEx(None, code, wparam, lparam)
         cb = proc_t(proc)
         if not user.SetWindowsHookExW(13, cb, None, 0):  # WH_KEYBOARD_LL; Esc still reaches your app as usual
@@ -7006,6 +7452,9 @@ class Tracker:
         self.ui, self.aspect = panel(), 16 / 9
         self._publish(0.0, [], None, None, 0.0, None, 0.0, False)
         self.setup = Setup(cfg) if start else None  # first run: fetch whatever is missing, skip what is here
+        self.mcp, self.mcp_stop_at = None, -99.0  # an AI app (Claude, Antigravity...) using her through MCP
+        if start:
+            threading.Thread(target=self._mcp_serve, daemon=True).start()
         if start:
             threading.Thread(target=memory_keeper, daemon=True).start()
         self.memory, self.camera_on = self._load_memory() if start else [], cfg.get("camera_on", True)
@@ -7813,11 +8262,108 @@ class Tracker:
     def escape(self):
         """You pressed Esc: whatever she's doing stops (a drawing at its next stroke, a job in the app at once)."""
         busy = bool(self.ai_job or getattr(self, "_drawing", False) or (self.voice and self.voice.state == "thinking"))
+        if self.mcp_active(time.monotonic()):  # an AI app was using her: it is told to stop and ask you
+            self.mcp_stop_at, self.mcp, busy = time.monotonic(), None, True
         self.stop_now.set()
         if self.ai_job:
             threading.Thread(target=self._stop_ai_job, daemon=True).start()
         if busy:
             self._say("Stopped.")
+
+    def mcp_active(self, now):
+        """An AI app is using her through MCP: busy on a job, or thinking between two (MCP_LINGER)."""
+        m = self.mcp
+        return bool(m) and (m["busy"] or now - m["last"] < MCP_LINGER)
+
+    def _mcp_serve(self):
+        """ZEHEN's end of the MCP pipe: the bridge (python zehen.py --mcp) brings each job from the AI app, and it is
+        done here, one at a time, so you see it: the edge glow, the buddy at work, and the steps under the pill."""
+        from multiprocessing.connection import Listener
+        try:
+            key = os.urandom(32)  # new each start: a stale bridge can't get in, only this user's apps can read it
+            MCP_KEY.parent.mkdir(exist_ok=True)
+            MCP_KEY.write_bytes(key)
+            lst = Listener(MCP_PIPE, family="AF_PIPE", authkey=key)
+        except Exception as e:
+            print("MCP: no pipe:", e, file=sys.stderr)
+            return
+        while self.running:
+            try:
+                with lst.accept() as conn:  # blocks: no CPU while no AI app is calling
+                    job = json.loads(conn.recv_bytes())
+                    conn.send_bytes(json.dumps(self._mcp_job(job), ensure_ascii=False).encode("utf-8"))
+            except Exception as e:  # a wrong key or a caller that went away never stops the next one
+                print("MCP:", type(e).__name__, e, file=sys.stderr)
+
+    def _mcp_job(self, job):
+        """One tool call from an AI app: shown as a step under the pill while it runs, then its result."""
+        now, tool = time.monotonic(), str(job.get("tool", ""))
+        args = job.get("args") if isinstance(job.get("args"), dict) else {}
+        if now - self.mcp_stop_at < MCP_STOP_S:
+            return {"content": [{"type": "text", "text": "The user pressed Esc to stop ZEHEN. Stop here and ask them "
+                                                         "before doing anything more."}], "isError": True}
+        t = next((x for x in MCP_TOOLS if x[0] == tool), None)
+        where = Path(str(args.get("path") or "ZEHEN")).name or "a folder"
+        desc = {"screenshot": "Looking at the screen", "show_plan": "Planning", "speak": "Speaking",
+                "write_file": f"Writing {where}", "read_file": f"Reading {where}", "list_folder": f"Looking in {where}",
+                "open_file": f"Opening {where}"}.get(tool) or (
+            self._describe(t[1], str(args.get(t[2], "")) if t[2] else "") if t else tool[:30] or "Working")
+        client = str(job.get("client") or "AI app")[:14]
+        try:
+            app, icon, tint = mcp_app_face(job.get("pid"), client)
+        except Exception:
+            app = icon = tint = None
+        if client == "AI app" and app:  # an app that didn't say its name: its program's name
+            client = Path(app).stem[:14]
+        face = dict(app=app, icon=icon, tint=FLOW_TINT.get(client) or tint)
+        if self.mcp_active(now):
+            self.mcp.update(client=client, busy=True, last=now, phase=desc, **face)
+        else:  # a new piece of work: a fresh task list in its live view
+            self.steps = []
+            self.mcp = {"t0": now, "client": client, "busy": True, "last": now, "phase": desc, "plan": False, **face}
+        m = self.mcp
+        if tool == "show_plan":  # the AI's plan becomes the task list; later calls tick it off
+            steps = [str(x).strip()[:60] for x in (args.get("steps") or []) if str(x).strip()][:12]
+            try:
+                done = max(0, min(int(args.get("done") or 0), len(steps)))
+            except (TypeError, ValueError):
+                done = 0
+            self.steps = [{"text": x, "state": "done" if i < done else "doing" if i == done else "todo"}
+                          for i, x in enumerate(steps)]
+            m.update(plan=bool(steps), busy=False, last=time.monotonic(),
+                     phase="All done" if steps and done == len(steps) else "")
+            self.steps_at = m["last"]
+            return {"content": [{"type": "text", "text": f"Plan shown: {done}/{len(steps)} done."}], "isError": False}
+        step = None
+        if not m.get("plan"):  # no plan: each call is a row of its own
+            step = {"text": desc, "state": "doing"}
+            self.steps.append(step)
+            del self.steps[:-6]
+        self.steps_at = now
+        try:
+            if tool == "speak":
+                text = str(args.get("text", "")).strip()[:400]
+                if not (self.voice and text):
+                    raise RuntimeError("ZEHEN's voice is off" if text else "nothing to say")
+                self.voice.say(text)
+                content, err = [{"type": "text", "text": "said it"}], False
+            else:
+                AGENT_STILL[0] = True  # an AI app drives: the buddy stays home at its own work, where you can see it
+                try:
+                    content, err = mcp_call(self, tool, args)
+                finally:
+                    AGENT_STILL[0] = False
+        except Exception as e:
+            content, err = [{"type": "text", "text": f"{type(e).__name__}: {e}"}], True
+        m["busy"], m["last"] = False, time.monotonic()
+        if self.dl is not None and self.reply_at >= now:  # a progress note of this job ("Drawing 8/8"): over now
+            self.reply, self.dl = "", None
+        if step:
+            step["state"] = "fail" if err else "done"
+        elif err:
+            m["phase"] = fit("Retrying: " + desc, 40)
+        self.steps_at = m["last"]
+        return {"content": content, "isError": err}
 
     def _stop_ai_job(self):
         """Stop the job she handed off: the app stops thinking, and she stops waiting for it."""
@@ -8771,7 +9317,7 @@ class Tracker:
         self.cfg["camera_on"] = on
         save_config(self.cfg)
 
-    def _do(self, kind, v, confirmed=False):
+    def _do(self, kind, v, confirmed=False, timeout=30):
         """Run one model-chosen action; powershell returns its output so the model can see it."""
         safety, reason = audit_action_safety(kind, v)
         if safety == "blocked":
@@ -8846,7 +9392,7 @@ class Tracker:
         elif kind == "media" and v in ("playpause", "nexttrack", "prevtrack"):
             pyautogui.press(v)
         elif kind == "powershell":
-            return run_powershell(v)
+            return run_powershell(v, timeout)
         elif kind == "scroll":
             x, y = pyautogui.position()
             agent_point(x, y, "Scrolling", icon="scroll", click=False, glide=False)
@@ -8854,6 +9400,7 @@ class Tracker:
             d = parts[0] if parts else "down"
             if d in ("top", "bottom"):
                 pyautogui.press("home" if d == "top" else "end")
+                time.sleep(0.4)  # pages glide there: what's read next is what is there
             elif d in ("up", "down"):
                 amt_str = " ".join(parts[1:])
                 digits = re.search(r"\d+", amt_str)
@@ -9205,6 +9752,10 @@ def compute_aura_frame(small, mask, de_m, dc_m, ang_m, t, mode="working", intens
         r = 16.0 + 160.0 * g2
         g = 215.0 * (1.0 - 0.45 * g2) + 55.0 * g1
         b = 245.0 + 10.0 * g1
+    elif mode == "mcp":  # an AI app at work through her: ZEHEN's aurora, cyan to violet to pink
+        r = 167.0 - 51.0 * g1 + 46.0 * g2
+        g = 139.0 + 66.0 * g1 - 15.0 * g2
+        b = 250.0 - 27.0 * g1 - 41.0 * g2
     else:  # working / active agent
         r = 22.0 + 165.0 * g2
         g = 175.0 * (1.0 - 0.42 * g2) + 65.0 * g1
@@ -9352,16 +9903,62 @@ class EdgeAura:
 
 
 class Sprite(EdgeAura):
-    """A small click-through window with true per-pixel alpha (soft glow, smooth edges, real shadows), moved
-    anywhere on screen each frame: the buddy's body. Same Win32 plumbing as the edge aura."""
+    """A small window with true per-pixel alpha (soft glow, smooth edges, real shadows), moved anywhere on screen each
+    frame: the buddy's body, an AI app's live view. Same Win32 plumbing as the edge aura. Click-through, unless it is
+    given on_click: then its visible pixels take a click (a hand pointer, and it never takes focus from your app) while
+    the see-through ones still let clicks fall through."""
+
+    def __init__(self, root, W, H, on_click=None):
+        self.on_click = on_click
+        super().__init__(root, W, H)
 
     def _init_frame(self):
         self._raised = 0.0
+        if self.on_click:
+            self._take_clicks()
+
+    def _take_clicks(self):
+        u = ctypes.WinDLL("user32")  # its own handle: these declarations touch no one else's
+        LRESULT = ctypes.c_ssize_t
+        PROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        u.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u.CallWindowProcW.restype = LRESULT
+        u.SetWindowLongPtrW.argtypes, u.SetWindowLongPtrW.restype = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p], \
+            ctypes.c_void_p
+        u.GetWindowLongW.argtypes, u.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int], \
+            [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+        u.LoadCursorW.argtypes, u.LoadCursorW.restype = [wintypes.HINSTANCE, ctypes.c_void_p], wintypes.HANDLE
+        u.SetCursor.argtypes = [wintypes.HANDLE]
+        hand = u.LoadCursorW(None, 32649)  # IDC_HAND
+
+        def proc(h, msg, wp, lp):
+            if msg == 0x0084:  # WM_NCHITTEST: "here" (a static control would pass it on)
+                return 1
+            if msg == 0x0021:  # WM_MOUSEACTIVATE: a click never takes focus from your app
+                return 3
+            if msg == 0x0020:  # WM_SETCURSOR: a hand, so you can tell it opens
+                u.SetCursor(hand)
+                return 1
+            if msg == 0x0201:
+                return 0
+            if msg == 0x0202:  # WM_LBUTTONUP
+                try:
+                    self.on_click()
+                except Exception:
+                    pass
+                return 0
+            return u.CallWindowProcW(self._old_proc, h, msg, wp, lp)
+
+        self._proc = PROC(proc)  # kept: Windows calls it for as long as the window lives
+        self._old_proc = u.SetWindowLongPtrW(self.hwnd, -4, ctypes.cast(self._proc, ctypes.c_void_p))
+        u.SetWindowLongW(self.hwnd, -20, u.GetWindowLongW(self.hwnd, -20) & ~0x20)  # not TRANSPARENT: it takes clicks
 
     def show(self, img, x, y, now):
         if not self.enabled:
             return
-        self._dib[...] = img
+        h, w = min(img.shape[0], self.H), min(img.shape[1], self.W)  # a smaller picture: a smaller window
+        self._dib[:h, :w] = img[:h, :w]
+        self._sz.cx, self._sz.cy = w, h
         self._pt_dst.x, self._pt_dst.y = int(round(x)), int(round(y))
         if not self.visible:
             u32.ShowWindow(self.hwnd, 8)  # SW_SHOWNA: shown without taking focus
@@ -9377,6 +9974,391 @@ class Sprite(EdgeAura):
         if self.enabled and self.visible:
             u32.ShowWindow(self.hwnd, 0)
             self.visible = False
+
+
+FLOW_TINT = {"Claude": (255, 158, 107), "Antigravity": (122, 167, 255), "Cursor": (226, 228, 240),
+             "ChatGPT": (116, 214, 176), "Gemini": (138, 180, 255), "VS Code": (79, 166, 255),
+             "Windsurf": (94, 234, 212)}  # each AI app's own colour at its end of the beam
+_AUR = np.array([(94, 234, 212), (167, 139, 250), (244, 114, 182)], np.float32) / 255  # cyan, violet, pink
+
+
+def _aur(u):
+    """ZEHEN's aurora as a loop: u in [0, 1) (any shape) -> (..., 3) RGB 0..1, eased between the three colours."""
+    u = (np.asarray(u, np.float32) % 1.0) * 3
+    i = np.floor(u).astype(int) % 3
+    f = (u - np.floor(u))[..., None]
+    f = f * f * (3 - 2 * f)
+    return _AUR[i] * (1 - f) + _AUR[(i + 1) % 3] * f
+
+
+def _rrect(x0, y0, x1, y1, r, n=8):
+    """A rounded rectangle's outline, in cv2's quarter pixels (shift=2: smooth, anti-aliased edges)."""
+    pts = []
+    for cx, cy, a0 in ((x1 - r, y0 + r, -90), (x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90), (x0 + r, y0 + r, 180)):
+        pts += [(cx + r * math.cos(math.radians(a0 + 90 * k / n)), cy + r * math.sin(math.radians(a0 + 90 * k / n)))
+                for k in range(n + 1)]
+    return np.round(np.array(pts) * 4).astype(np.int32)
+
+
+def _over(D, x, y, m, col, a=1.0):
+    """Light the coverage `m` (h, w floats 0..1) at (x, y) in colour col (RGB 0..1, or an (h, w, 3) array the size
+    of m) over D, a premultiplied BGRA uint8 picture. Only that patch is touched."""
+    h, w = m.shape
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(D.shape[1], x + w), min(D.shape[0], y + h)
+    if x0 >= x1 or y0 >= y1 or a <= 0.004:
+        return
+    k = m[y0 - y:y1 - y, x0 - x:x1 - x] * a
+    c = np.asarray(col, np.float32)
+    c = (c[y0 - y:y1 - y, x0 - x:x1 - x] if c.ndim == 3 else c)[..., ::-1] * 255
+    d = D[y0:y1, x0:x1].astype(np.float32)
+    d[..., :3] = d[..., :3] * (1 - k[..., None]) + c * k[..., None]
+    d[..., 3] = d[..., 3] * (1 - k) + 255 * k
+    D[y0:y1, x0:x1] = d
+
+
+class FlowArt:
+    """An AI app at work through MCP, in true light beside the buddy. Folded (how it starts) it is a small, quiet chip:
+    the app's own icon, its name, a bar of the plan's steps and the time. A click opens it into the whole workflow
+    (what is happening now, every step on a lit rail, a progress bar); another click folds it. Still parts are
+    painted once per change; a frame moves a light or two."""
+    M, CW, ROW, HEAD = 14, 290, 24, 62  # shadow margin, the open card's width, a step's height, its header (scale 1)
+    CH = 40  # the chip's height
+
+    def __init__(self, s):
+        self.s = s
+        self.W, self.H = self.P(self.CW + 2 * self.M), self.P(self.HEAD + 8 + 6 * self.ROW + 30 + 2 * self.M)
+        self._fonts, self._texts, self._blobs, self._cache, self._icons = {}, {}, {}, {}, {}
+        self.fade, self.open_k, self.frac, self.done_at, self._was_done = 0.0, 0.0, 0.0, -9.0, False
+        self._key, self.opening = None, False
+
+    def P(self, v):
+        return int(round(v * self.s))
+
+    def font(self, size, weight):
+        f = self._fonts.get((size, weight))
+        if f is None:
+            from PIL import ImageFont
+            name = {"r": "segoeui.ttf", "s": "seguisb.ttf", "b": "segoeuib.ttf", "i": "segoeuii.ttf"}[weight]
+            try:
+                f = ImageFont.truetype(name, max(6, round(size * self.s)))
+            except OSError:
+                f = ImageFont.load_default(size=max(6, round(size * self.s)))
+            self._fonts[(size, weight)] = f
+        return f
+
+    def text(self, txt, size, weight="r", track=0.0):
+        """Words as an anti-aliased coverage mask, kept for next time (letter-spaced when track is set)."""
+        key = (txt, size, weight, track)
+        m = self._texts.get(key)
+        if m is None:
+            from PIL import Image, ImageDraw
+            if len(self._texts) > 400:
+                self._texts.clear()
+            f = self.font(size, weight)
+            asc, desc = f.getmetrics()
+            sp = track * self.s
+            img = Image.new("L", (int(math.ceil(f.getlength(txt) + sp * max(0, len(txt) - 1))) + 2, asc + desc))
+            d, x = ImageDraw.Draw(img), 0.0
+            for ch in (txt if sp else [txt]):
+                d.text((x, 0), ch, fill=255, font=f)
+                x += f.getlength(ch) + sp
+            m = self._texts[key] = np.asarray(img, np.float32) / 255
+        return m
+
+    def put(self, D, txt, x, y, size, col, weight="r", track=0.0, anchor="l", a=1.0):
+        m = self.text(txt, size, weight, track)
+        h, w = m.shape
+        _over(D, int(round(x - (w if anchor == "r" else w / 2 if anchor == "c" else 0))), int(round(y - h * 0.55)),
+              m, col, a)
+        return w
+
+    def glow(self, D, x, y, r, col, a):
+        """A soft round light, r pixels to its half glow."""
+        r = max(1, int(round(r)))
+        b = self._blobs.get(r)
+        if b is None:
+            yy, xx = np.mgrid[-2 * r:2 * r + 1, -2 * r:2 * r + 1].astype(np.float32)
+            b = self._blobs[r] = np.exp(-(xx * xx + yy * yy) / (2 * (0.62 * r) ** 2))
+        _over(D, int(round(x)) - b.shape[1] // 2, int(round(y)) - b.shape[0] // 2, b, col, a)
+
+    def disc(self, D, x, y, r, col, a=1.0, ring=0.0):
+        n = int(math.ceil(r + ring)) + 2
+        m = np.zeros((2 * n + 1, 2 * n + 1), np.uint8)
+        cv2.circle(m, (n * 4, n * 4), int(round(r * 4)), 255, max(1, round(ring)) if ring else -1, cv2.LINE_AA, 2)
+        _over(D, int(round(x)) - n, int(round(y)) - n, m.astype(np.float32) / 255, col, a)
+
+    def pill(self, D, x, y, w, h, col, a=1.0):
+        """A small rounded bar (w x h pixels) at (x, y)."""
+        if w < 1 or h < 1:
+            return
+        m = np.zeros((h, w), np.uint8)
+        cv2.fillPoly(m, [_rrect(0, 0, w - 1, h - 1, min(h, w) / 2, 4)], 255, cv2.LINE_AA, 2)
+        _over(D, int(x), int(y), m.astype(np.float32) / 255, col, a)
+
+    def chevron(self, D, x, y, down, col, a):
+        """A small mark: pointing down (click to open) or up (click to fold)."""
+        P = self.P
+        m = np.zeros((P(7), P(11)), np.uint8)
+        k = (P(1.5), P(5.5)) if down else (P(5.5), P(1.5))
+        cv2.polylines(m, [np.array([(P(1.5) * 4, k[0] * 4), (P(5.5) * 4, k[1] * 4), (P(9.5) * 4, k[0] * 4)],
+                                   np.int32)], False, 255, max(1, P(1.4)), cv2.LINE_AA, 2)
+        _over(D, int(x - P(5.5)), int(y - P(3.5)), m.astype(np.float32) / 255, col, a)
+
+    def panel(self, w, h, r):
+        """Dark glass w x h (corners r) on a soft shadow, with a hairline edge. Returns (picture, the edge's pixels in
+        order round it): painted once per size."""
+        key = (w, h, r)
+        if key in self._cache:
+            return self._cache[key]
+        P, M = self.P, self.P(self.M)
+        W, H = w + 2 * M, h + 2 * M
+        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+        ang = (np.arctan2(yy - H / 2, (xx - W / 2) * H / W) / (2 * math.pi)) % 1.0
+        D = np.zeros((H, W, 4), np.uint8)
+        body = np.zeros((H, W), np.uint8)
+        cv2.fillPoly(body, [_rrect(M, M, M + w, M + h, r)], 255, cv2.LINE_AA, 2)
+        bm = body.astype(np.float32) / 255
+        shadow = cv2.GaussianBlur(np.roll(body, P(3), 0), (0, 0), P(6)).astype(np.float32) / 255
+        _over(D, 0, 0, shadow * (1 - bm), (0, 0, 0), 0.5)  # lifts it off whatever is behind
+        _over(D, 0, 0, bm, (0.071, 0.08, 0.125), 0.97)  # the glass
+        _over(D, 0, 0, bm * np.clip(1 - (yy - M) / P(30), 0, 1) ** 2, (1, 1, 1), 0.05)  # light from above
+        rim = np.zeros_like(body)
+        cv2.polylines(rim, [_rrect(M, M, M + w, M + h, r)], True, 255, max(1, P(1)), cv2.LINE_AA, 2)
+        rm = rim.astype(np.float32) / 255
+        _over(D, 0, 0, rm, (1, 1, 1), 0.13)
+        iy, ix = np.nonzero(rm > 0.05)
+        u = ang[iy, ix]
+        o = np.argsort(u)
+        if len(self._cache) > 24:
+            self._cache.clear()
+        out = self._cache[key] = (D, (iy[o], ix[o], rm[iy, ix][o], u[o]))
+        return out
+
+    def edge_light(self, D, rim, now):
+        """While a call runs: a soft light gliding round the edge in ZEHEN's colours."""
+        if reduce_motion():
+            return
+        iy, ix, m, u = rim
+        h = (now * 0.3) % 1
+        for lo, hi in ((h - 0.2, h), (h - 1.2, h - 1.0), (h + 0.8, h + 1.0)):  # its tail, wrapped round
+            a, b = np.searchsorted(u, lo), np.searchsorted(u, hi)
+            if b > a:
+                d = (h - u[a:b]) % 1
+                k = (np.clip(1 - d / 0.2, 0, 1) ** 2 * m[a:b] * 0.75)[:, None]
+                col = (_aur(h - d * 1.5)[:, ::-1] * 255).astype(np.float32)
+                px_ = D[iy[a:b], ix[a:b]].astype(np.float32)
+                px_[:, :3] = px_[:, :3] * (1 - k) + col * k
+                px_[:, 3:] = px_[:, 3:] * (1 - k) + 255 * k
+                D[iy[a:b], ix[a:b]] = px_
+
+    def icon(self, app, pic, size, tint, letter):
+        """The AI app's own icon, size pixels square: its real picture when ZEHEN could read it from the program,
+        else its first letter on its colour. (RGB 0..1, coverage), kept per app and size."""
+        key = (app or letter, size)
+        got = self._icons.get(key)
+        if got is None:
+            if len(self._icons) > 16:
+                self._icons.clear()
+            if pic is not None:
+                im = cv2.resize(pic, (size, size), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+                got = (im[..., :3], im[..., 3])
+            else:
+                m = np.zeros((size, size), np.uint8)
+                cv2.fillPoly(m, [_rrect(0, 0, size - 1, size - 1, size * 0.28, 4)], 255, cv2.LINE_AA, 2)
+                rgb = np.ones((size, size, 3), np.float32) * np.asarray(tint, np.float32)
+                t = self.text(letter, size * 0.55 / self.s, "b")
+                th, tw = t.shape
+                y0, x0 = max(0, (size - th) // 2), max(0, (size - tw) // 2)
+                k = np.zeros((size, size), np.float32)
+                k[y0:y0 + th, x0:x0 + tw] = t[:size - y0, :size - x0]
+                rgb = rgb * (1 - k[..., None]) + np.array((0.04, 0.05, 0.1), np.float32) * k[..., None]
+                got = (rgb, m.astype(np.float32) / 255)
+            self._icons[key] = got
+        return got
+
+    def put_icon(self, D, job, x, y, size, tint):
+        rgb, cov = self.icon(job.get("app"), job.get("icon"), size, tint, (job["client"] or "A")[:1].upper())
+        _over(D, int(x), int(y), cov, rgb)
+
+    def steps_bar(self, D, x, y, w, now, job):
+        """The plan as a row of short bars: done ones lit, the one being done breathing, the rest faint. Without a
+        plan, a light sweeping along."""
+        P, moving = self.P, not reduce_motion()
+        (done, total), plan, k = job["tally"], job["plan"], job["k"]
+        h = max(2, P(3))
+        if not plan or not total:
+            self.pill(D, x, y, w, h, (1, 1, 1), 0.12)
+            if moving:
+                c = ((now * 0.6) % 1.4 - 0.2) * w
+                a, b = int(max(0, c - w * 0.18)), int(min(w, c + w * 0.18))
+                self.pill(D, x + a, y, b - a, h, _AUR[0], 0.9)
+            return
+        n = min(total, 12)
+        gap = max(1, P(2))
+        sw = (w - gap * (n - 1)) / n
+        for i in range(n):
+            j = i if total <= 12 else int(i * total / n)  # many steps: each bar stands for a few
+            st = "done" if j < done else "doing" if j == k else "todo"
+            col, a = ((_aur(0.0), 0.95) if st == "done" else
+                      (_aur(0.33), 0.55 + 0.45 * (0.5 + 0.5 * math.sin(now * 5)) if moving else 1.0) if st == "doing"
+                      else ((1, 1, 1), 0.14))
+            self.pill(D, x + int(i * (sw + gap)), y, max(1, int(sw)), h, col, a)
+
+    def view(self, job):
+        """The job as it is drawn: the six steps round the one being done, the tally of the whole plan."""
+        st = [(str(t), s) for t, s in job["rows"]]
+        k = next((i for i, (_, s) in enumerate(st) if s == "doing"), len(st))
+        i0 = max(0, min(k - 2, len(st) - 6))
+        done = sum(s == "done" for _, s in st)
+        return dict(job, rows=st[i0:i0 + 6], tally=(done, len(st)), k=k, kv=k - i0)
+
+    def clock(self, now, job):
+        el = int(max(0, now - job["t0"]))
+        return f"{el // 60}:{el % 60:02d}"
+
+    def chip(self, now, job, tint):
+        """The folded view: the app's icon, its name, the plan's steps as a bar, and the time."""
+        P, M = self.P, self.P(self.M)
+        name = fit(job["client"] or "AI app", 16)
+        bw = P(64)
+        tw = max(self.text(name, 10, "s").shape[1], bw + P(34))
+        h = P(self.CH)
+        w = P(12) + P(22) + P(10) + tw + P(26)
+        D, rim = self.panel(w, h, h // 2)
+        D = D.copy()
+        cy = M + h // 2
+        self.put_icon(D, job, M + P(12), cy - P(11), P(22), tint)
+        tx = M + P(44)
+        self.put(D, name, tx, cy - P(6.5), 10, (0.95, 0.96, 0.99), "s")
+        self.steps_bar(D, tx, cy + P(5.5), bw, now, job)
+        self.put(D, self.clock(now, job), tx + bw + P(8), cy + P(6), 8.5, (0.6, 0.64, 0.74))
+        self.chevron(D, M + w - P(15), cy, True, (0.6, 0.64, 0.74), 0.8)
+        if job["busy"]:
+            self.edge_light(D, rim, now)
+        return D
+
+    def still(self, job, tint):
+        """The open card's parts that change only with the job: header words, the steps, the bar's track."""
+        P, M, rows, n = self.P, self.P(self.M), job["rows"], len(job["rows"])
+        w, h = P(self.CW), P(self.HEAD + 8 + n * self.ROW + 30)
+        D, rim = self.panel(w, h, P(16))
+        D = D.copy()
+        x0, y0, x1, y1 = M, M, M + w, M + h
+        self.put_icon(D, job, x0 + P(16), y0 + P(16), P(30), tint)
+        tx = x0 + P(56)
+        x = tx + self.put(D, fit(job["client"] or "AI app", 16), tx, y0 + P(23), 11.5, (0.96, 0.97, 1.0), "s")
+        x += self.put(D, "  ×  ", x, y0 + P(23), 10, (0.5, 0.54, 0.64))
+        self.put(D, HER_NAME_EN, x, y0 + P(23), 11.5, _AUR[0], "s")  # the AI app and her, working together
+        self.put(D, fit(job["sub"], 38), tx, y0 + P(42), 10, (0.8, 0.83, 0.9) if job["busy"] else (0.6, 0.64, 0.74),
+                 "r" if job["busy"] else "i")
+        self.chevron(D, x1 - P(17), y0 + P(23), False, (0.6, 0.64, 0.74), 0.8)
+        _over(D, x0 + P(16), y0 + P(self.HEAD), np.ones((1, w - P(32)), np.float32), (1, 1, 1), 0.08)  # a hairline
+        cyan, kv, nx = _AUR[0], job["kv"], x0 + P(24)
+        for i, (txt, st) in enumerate(rows):
+            ry = y0 + P(self.HEAD + 8 + i * self.ROW + self.ROW / 2)
+            if i == kv:
+                hl = np.zeros((P(self.ROW - 2), w - P(16)), np.uint8)
+                cv2.fillPoly(hl, [_rrect(0, 0, hl.shape[1] - 1, hl.shape[0] - 1, P(8))], 255, cv2.LINE_AA, 2)
+                _over(D, x0 + P(8), ry - hl.shape[0] // 2, hl.astype(np.float32) / 255, (1, 1, 1), 0.04)
+            if i < n - 1:
+                lit = st == "done" and rows[i + 1][1] in ("done", "doing", "fail")
+                _over(D, nx, ry + P(7), np.ones((P(self.ROW) - P(14), 1), np.float32),
+                      cyan if lit else (1, 1, 1), 0.5 if lit else 0.12)
+            if st == "done":
+                self.disc(D, nx, ry, P(5.5), cyan, 0.95)
+                m = np.zeros((P(12), P(12)), np.uint8)
+                cv2.polylines(m, [np.array([(P(3.3) * 4, P(6.2) * 4), (P(5.2) * 4, P(8) * 4),
+                                            (P(8.7) * 4, P(4.2) * 4)], np.int32)], False, 255, max(1, P(1.4)),
+                              cv2.LINE_AA, 2)
+                _over(D, nx - P(6), ry - P(6), m.astype(np.float32) / 255, (0.05, 0.07, 0.12))
+            elif st == "fail":
+                self.disc(D, nx, ry, P(5.5), (0.98, 0.44, 0.52))
+                self.put(D, "×", nx, ry - P(0.5), 10, (0.05, 0.07, 0.12), "b", anchor="c")
+            elif st != "doing":
+                self.disc(D, nx, ry, P(4.5), (1, 1, 1), 0.22, ring=P(1.1))
+            col, wt = {"done": ((0.62, 0.66, 0.76), "r"), "doing": ((0.97, 0.98, 1.0), "s"),
+                       "fail": ((0.98, 0.55, 0.62), "r")}.get(st, ((0.46, 0.5, 0.6), "r"))
+            self.put(D, fit(txt, 40), x0 + P(40), ry, 10.5, col, wt)
+        fy, tx0, tx1 = y1 - P(18), x0 + P(84), x1 - P(74)
+        self.put(D, "Tap Ctrl", x0 + P(16), fy + P(1.5), 8, (0.45, 0.49, 0.58))  # its key: opens and folds it
+        tr = np.zeros((P(3), tx1 - tx0), np.uint8)
+        cv2.fillPoly(tr, [_rrect(0, 0, tr.shape[1] - 1, tr.shape[0] - 1, P(1.5), 4)], 255, cv2.LINE_AA, 2)
+        track = tr.astype(np.float32) / 255
+        _over(D, tx0, fy, track, (1, 1, 1), 0.1)
+        self.lay = dict(x0=x0, y0=y0, x1=x1, y1=y1, nx=nx, fy=fy, tx0=tx0, track=track, rim=rim,
+                        bar=_aur(np.linspace(0, 0.4, track.shape[1])[None, :].repeat(track.shape[0], 0)),
+                        rows=[y0 + P(self.HEAD + 8 + i * self.ROW + self.ROW / 2) for i in range(n)])
+        return D
+
+    def card(self, now, job, tint):
+        """The open view, as it is at `now`."""
+        key = (job["client"], job.get("app"), tuple(job["rows"]), job["sub"], job["busy"])
+        if key != self._key:
+            self._still, self._key = self.still(job, tint), key
+        D, g, P = self._still.copy(), self.lay, self.P
+        moving = not reduce_motion()
+        (done, total), plan, busy = job["tally"], job["plan"], job["busy"]
+        finished = bool(plan and total and done == total)
+        if busy:
+            self.edge_light(D, g["rim"], now)
+        live = "Done" if finished else "Live"
+        self.put(D, live, g["x1"] - P(32), g["y0"] + P(23), 8.5, _AUR[0], "s", anchor="r")
+        w = self.text(live, 8.5, "s").shape[1]
+        self.disc(D, g["x1"] - P(38) - w, g["y0"] + P(23.5), P(2.4), _AUR[0],
+                  1.0 if finished or not moving else 0.35 + 0.65 * abs(math.sin(now * 2.5)))
+        kv, n = job["kv"], len(job["rows"])
+        if 0 <= kv < n:  # the step being done: a small turning arc
+            ry, nx = g["rows"][kv], g["nx"]
+            m = np.zeros((P(16), P(16)), np.uint8)
+            cv2.circle(m, (P(8) * 4, P(8) * 4), P(5) * 4, 255, max(1, P(1.3)), cv2.LINE_AA, 2)
+            _over(D, nx - P(8), ry - P(8), m.astype(np.float32) / 255, (1, 1, 1), 0.15)
+            m[:] = 0
+            a0 = (now * 300) % 360 if moving else 0
+            cv2.ellipse(m, (P(8) * 4, P(8) * 4), (P(5) * 4, P(5) * 4), a0, 0, 100, 255, max(1, P(1.6)), cv2.LINE_AA, 2)
+            _over(D, nx - P(8), ry - P(8), m.astype(np.float32) / 255, _AUR[1])
+        tx0, fy, tw = g["tx0"], g["fy"], g["track"].shape[1]
+        if plan and total:  # the bar: the share done, easing along
+            ww = int(tw * self.frac)
+            if ww > P(3):
+                _over(D, tx0, fy, g["track"][:, :ww], g["bar"][:, :ww])
+        elif moving:
+            x = int(((now * 0.55) % 1.35 - 0.35) * tw)
+            a, b = max(0, x), min(tw, x + int(tw * 0.3))
+            if b > a:
+                _over(D, tx0 + a, fy, g["track"][:, a:b], g["bar"][:, a:b])
+        self.put(D, (f"{done}/{total} · " if plan else "") + self.clock(now, job), g["x1"] - P(16), fy + P(1.5), 8.5,
+                 (0.6, 0.64, 0.74), anchor="r")
+        return D
+
+    def frame(self, now, job, right=False):
+        """One picture (premultiplied BGRA) of the folded chip, the open card, or the step between them, as it is
+        at `now`. job: client, app (its program), icon (RGBA or None), tint, rows [(text, state)], sub, busy, plan,
+        t0. right: it hangs to the left of the buddy, so it grows from its right edge."""
+        job = self.view(job)
+        tint = np.asarray(job.get("tint") or (167, 139, 250), np.float32) / 255
+        done, total = job["tally"]
+        if job["plan"] and total:
+            self.frac += ((done / total) - self.frac) * 0.18
+        k = self.open_k  # ease-out both ways: quick to answer, soft to settle
+        e = 1 - (1 - k) ** 3 if self.opening else k ** 3
+        if e < 0.01:
+            return self.chip(now, job, tint)
+        C = self.card(now, job, tint)
+        if e > 0.99:
+            return C
+        return self.grow(C, self.chip(now, job, tint), e, right)
+
+    def grow(self, C, c, e, right):
+        """The step between chip and card: the card grows from the chip's corner (94% to full size) as it fades in,
+        and the chip fades out under it, gone in the first third. Folding runs it backwards."""
+        H, W, M = C.shape[0], max(C.shape[1], c.shape[1]), self.P(self.M)
+        ax = W - M if right else M  # the corner they share
+        s = 0.94 + 0.06 * e
+        D = cv2.warpAffine(C, np.float32([[s, 0, ax * (1 - s)], [0, s, M * (1 - s)]]), (W, H),
+                           flags=cv2.INTER_LINEAR).astype(np.float32) * e
+        x = W - c.shape[1] if right else 0
+        D[:c.shape[0], x:x + c.shape[1]] += c.astype(np.float32) * max(0.0, 1 - 3 * e)  # gone in the first third: one icon
+        return np.clip(D, 0, 255).astype(np.uint8)
 
 
 # --- the buddy's life: what it does by itself, alone or as two. Poses are in units of its radius R, from where it
@@ -12447,6 +13429,8 @@ class HUD:
                          (f"ai_open_{k}", lambda k=k: self._open_ai(k)),
                          (f"ai_get_{k}", lambda a=a: webbrowser.open(a["get"]))]
         bindings.append(("web_connect", self._connect_web))
+        bindings.append(("mcp_connect", self._mcp_connect))
+        bindings.append(("mcp_help", lambda: webbrowser.open(MCP_GUIDE)))
         bindings += [("brain_scan", lambda: self._scan_models(force=True)), ("brain_prev", lambda: self._brain_page(-1)),
                      ("brain_next", lambda: self._brain_page(1)),
                      *[(f"brain_conn_{i}", lambda i=i: self._brain_conn_pick(i)) for i in range(4)],
@@ -12470,6 +13454,9 @@ class HUD:
         self.aura = EdgeAura(root, self.W, self.H)
         self.buddy_art = BuddyArt(self.s)
         self.sprite = Sprite(root, self.buddy_art.N, self.buddy_art.N)  # the buddy, in true light
+        self.flow_art = FlowArt(self.s)
+        self.flow = Sprite(root, self.flow_art.W, self.flow_art.H, on_click=self._flow_click)  # an AI app's live view
+        self.flow_open = False  # folded into its chip; a click opens the whole workflow
         self.show_ev = None  # set by a second start of ZEHEN: open the panel
         self._gc_at, self._gc_n = 0.0, 0
         if sys.platform == "win32":
@@ -12543,6 +13530,23 @@ class HUD:
         self.tab, self.left_at = tab, None
         if tab == "workflows":
             self._wfs_at = 0.0
+
+    def _mcp_connect(self):
+        """05 · CONNECT: ZEHEN into Claude, Antigravity, Cursor…, and her skill; they load her after a restart."""
+        if getattr(self, "_mcp_note", "") == "Connecting…":
+            return
+        self._mcp_note = "Connecting…"
+
+        def go():
+            try:
+                apps, _ = mcp_connect()
+                self._mcp_linked = mcp_linked()
+                self._mcp_note = (f"added to {', '.join(apps)} · restart them" if apps else
+                                  "no AI app found: get Claude or Antigravity")
+            except Exception as e:
+                self._mcp_note = f"didn't work: {type(e).__name__}"
+            self._dirty = True
+        threading.Thread(target=go, daemon=True).start()
 
     def _toggle_glow(self):
         on = not self.cfg.get("edge_glow", True)
@@ -12786,6 +13790,8 @@ class HUD:
             self.aura.close()
         if getattr(self, "sprite", None):
             self.sprite.close()
+        if getattr(self, "flow", None):
+            self.flow.close()
         for sp, _ in getattr(self, "_far", []):
             sp.close()
         if sys.platform == "win32":
@@ -12860,6 +13866,8 @@ class HUD:
                 amode, aactive, aenergy = "working", False, 0.0
             elif vmode in ("listening", "enrolling"):
                 amode, aactive, aenergy = "listening", True, (v.level if v else 0.25)
+            elif vmode == "working" and self.t.mcp_active(now):
+                amode, aactive, aenergy = "mcp", True, 0.6
             elif vmode == "working" or (AGENT["x"] is not None and now - AGENT["seen"] < ACTIVE_S + 0.4):
                 amode, aactive, aenergy = "working", True, 0.55
             elif vmode == "speaking":
@@ -12867,6 +13875,8 @@ class HUD:
             else:
                 amode, aactive, aenergy = "working", False, 0.0
             self.aura.update(now, amode, aactive, aenergy)
+        if getattr(self, "flow", None) and self.flow.enabled and getattr(self, "dock", None):
+            self.draw_flow(now)
         # frames on a fixed clock, so a slow one doesn't push every later one back: 60 fps while things move
         step = 1 / 60 if self.animating(now, s) else 1 / 30
         self.next_frame = max(self.next_frame + step, time.perf_counter())
@@ -12929,16 +13939,69 @@ class HUD:
                 c.create_text(W - px(18) + dx, y + dy, text=self.t.reply, anchor="ne",
                               justify="right", fill=fg, font=self.font(13), width=px(300))
 
+    def _flow_click(self):
+        """A click on the AI app's live view: the chip opens into the whole workflow; the open card folds back."""
+        self.flow_open = not self.flow_open
+
+    def flow_key(self):
+        """A tap of Ctrl does what a click does, while the live view shows."""
+        if getattr(self, "flow", None) and self.flow.visible:
+            self._flow_click()
+
+    def draw_flow(self, now):
+        """An AI app at work through MCP: a small chip beside the buddy (the app's own icon, its name, its plan's steps)
+        that a click opens into the whole workflow. Painted at most 30 times a second while the job lasts and
+        while it fades; nothing at all otherwise."""
+        f, m = self.flow_art, (self.t.mcp if self.t.mcp_active(now) and not self.open else None)
+        if (not m and f.fade == 0.0) or now - getattr(self, "_flow_at", 0.0) < 1 / 30:
+            return
+        dt, self._flow_at = min(now - getattr(self, "_flow_at", now), 0.1), now
+        if m:
+            if m["t0"] != getattr(self, "_flow_t0", None):  # a new piece of work: folded, the bar from empty
+                self._flow_t0, f.frac, f.done_at, f._was_done = m["t0"], 0.0, -9.0, False
+                self.flow_open, f.open_k = False, 0.0
+            self._flow_job = dict(client=m["client"], app=m.get("app"), icon=m.get("icon"), tint=m.get("tint"),
+                                  rows=[(x["text"], x["state"]) for x in self.t.steps], busy=m["busy"],
+                                  plan=bool(m.get("plan")), t0=m["t0"], phase=m["phase"])  # kept to fade out with
+        calm, want = reduce_motion(), 1.0 if self.flow_open else 0.0
+        f.fade = (1.0 if m else 0.0) if calm else f.fade + ((1.0 if m else 0.0) - f.fade) * 0.25
+        f.opening, step = bool(want), dt / 0.22  # 0.22 s to open or fold: an answer, not a show
+        f.open_k = want if calm else min(want, f.open_k + step) if want else max(want, f.open_k - step)
+        if not m and f.fade < 0.02:
+            f.fade, self.flow_box = 0.0, None
+            return self.flow.hide()
+        j = self._flow_job
+        done = sum(x == "done" for _, x in j["rows"])
+        j["sub"] = ("All done" if j["plan"] and j["rows"] and done == len(j["rows"]) else
+                    j["phase"] if j["busy"] and j["phase"] else f"{j['client']} is thinking…")
+        hx, hy = AGENT["home"]  # beside the buddy, wherever it lives: right of it, or left near the screen's edge
+        R, M = 15 * self.s, f.P(f.M)
+        gap = self.px(22)  # clear of the buddy, so you see it at its own work
+        right = hx + 2.6 * R + gap + f.W - 2 * M > self.W - self.px(8)  # no room for the open card on its right
+        img = f.frame(now, j, right=right)
+        if f.fade < 0.995:  # comes in and goes out softly, sliding a little from above
+            img = (img * f.fade).astype(np.uint8)
+        h, w = img.shape[:2]
+        x = hx - gap - (w - M) if right else hx + 2.6 * R + gap - M
+        y = min(max(hy + 1.25 * R - f.P(f.CH) / 2 - M, self.px(4) - M), self.H - self.px(8) - h + M)  # chip level with it
+        y -= (1 - f.fade) * self.px(10)
+        self.flow_box = tuple(map(int, (x + M, y + M, x + w - M, y + h - M)))  # never read by her
+        self.flow.show(img, x, y, now)
+
     def draw_steps(self, c, y, now):
         """The task list under the pill for anything with two or more steps: a spinner on the step she's doing,
         a tick when it worked, a cross when it didn't. It stays 4 s after the last step, then goes."""
-        st, px = self.t.steps, self.px
+        st, px = list(self.t.steps), self.px
         running = any(x["state"] in ("todo", "doing") for x in st)
-        if len(st) < 2 or not (running or now - self.t.steps_at < 4.0):
+        ai_plan = self.t.mcp and self.t.steps_at <= self.t.mcp["last"]  # an AI app's: its own live view, gone with it
+        if self.t.mcp_active(now) or ai_plan or len(st) < 2 or not (running or now - self.t.steps_at < 4.0):
             return y
         x1 = getattr(self, "cap_x", self.W - px(16))
         x0, n, rh = x1 - px(270), px(9), px(24)
-        h = px(30) + len(st[:6]) * rh + px(8)
+        k = next((i for i, x in enumerate(st) if x["state"] == "doing"), len(st))
+        i0 = max(0, min(k - 2, len(st) - 6))  # six rows at most, round the one being done
+        rows = st[i0:i0 + 6]
+        h = px(30) + len(rows) * rh + px(8)
         c.create_polygon(round_pts(x0, y, x1, y + h, px(12)), fill=PAPER, outline=LINE_L)  # the panel's own card
         c.create_line(x0 + px(14), y + 1, x0 + px(44), y + 1, fill=L_CYAN, width=px(2), capstyle="round")
         done = sum(x["state"] == "done" for x in st)
@@ -12950,7 +14013,7 @@ class HUD:
         c.create_line(bar0, y + px(15), bar1, y + px(15), fill=LINE_L, width=px(3))
         if fill > 1:
             c.create_line(bar0, y + px(15), bar0 + fill, y + px(15), fill="#4ade80", width=px(3))
-        for i, x in enumerate(st[:6]):
+        for i, x in enumerate(rows):
             cy, cx, r = y + px(30) + i * rh + rh / 2, x0 + px(22), px(6)
             stt = x["state"]
             if stt == "doing":  # a turning arc: she's on it
@@ -12968,7 +14031,7 @@ class HUD:
                 c.create_line(cx - r * 0.4, cy + r * 0.4, cx + r * 0.4, cy - r * 0.4, fill="#fb7185", width=px(2))
             else:
                 c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=LINE_L, width=px(1.5))
-            if i < len(st[:6]) - 1:  # the thread between steps
+            if i < len(rows) - 1:  # the thread between steps
                 c.create_line(cx, cy + r + px(2), cx, cy + rh - r - px(2), fill="#4ade80" if stt == "done" else LINE_L)
             col = {"doing": INK, "done": SLATE, "fail": "#fb7185"}.get(stt, SLATE)
             c.create_text(cx + px(16), cy, text=fit(x["text"], 34), anchor="w", fill=col,
@@ -13674,6 +14737,8 @@ class HUD:
             return "working"
         if self.t.ai_job and state in ("idle", "off", "loading"):
             return "working"  # Claude or Antigravity is on it: the wave keeps rippling until she reads the answer
+        if self.t.mcp_active(now) and state in ("idle", "off", "loading"):
+            return "working"  # an AI app is using her through MCP: the glow, the wave and the buddy say so
         if self.t.setup is not None and self.t.setup.running and state in ("loading", "idle", "off"):
             return "working"  # fetching what's missing: the wave ripples
         return state
@@ -13687,6 +14752,10 @@ class HUD:
         if mode == "working" and st is not None and st.running and not (v and v.state == "thinking"):
             done, total, cur = st.progress()
             return "SETTING UP", f"{done}/{total}  {cur['name'] if cur else ''}"[:30], AMBER
+        m = self.t.mcp
+        if mode == "working" and m and self.t.mcp_active(now) and not (v and v.state == "thinking"):
+            return (fit(f"MCP · {m['client'].upper()}", 18),
+                    fit(m["phase"] if m["busy"] else f"{m['client']} is thinking…", 25), VIOLET)
         job = self.t.ai_job
         if mode == "working" and job and not (v and v.state == "thinking"):
             secs = int(now - job["t0"])
@@ -13967,7 +15036,13 @@ class HUD:
             k = min(1.0, (now - fade[0]) / fade[2])
             alpha = fade[1] + (1 - fade[1]) * (1 - (1 - k) ** 3)
             self._fade, self._easing = (None, self._easing) if k >= 1 else (fade, True)
-        alpha = round(alpha, 2)
+        hide = 0.0 if (not full and self.t.mcp_active(now)) else 1.0  # an AI app at work: glow, buddy, task list
+        f = getattr(self, "_mcp_fade", 1.0)
+        f = hide if calm or abs(hide - f) < 0.03 else f + (hide - f) * 0.25
+        self._mcp_fade = f
+        if f != hide:
+            self._easing = True
+        alpha = round(alpha * f, 2)  # see-through at 0: clicks pass through, and no window ever takes the focus
         if alpha != getattr(self, "_alpha", 1.0):  # costs nothing: no repaint
             self.panel.attributes("-alpha", alpha)
             self._alpha = alpha
@@ -14014,6 +15089,8 @@ class HUD:
                          (hx - px(26), hy - px(30), hx + px(76), hy + px(56))]  # pill, captions, the buddy's patch
         if self.steps_box:  # the task list too: she never reads her own screen furniture
             _hud_boxes.append(self.steps_box)
+        if getattr(self, "flow_box", None):  # and an AI app's live card
+            _hud_boxes.append(self.flow_box)
         self.dwell(now, w, h, x0, y0)
 
     def dwell(self, now, w, h, x0, y0):
@@ -14451,6 +15528,17 @@ class HUD:
             c.create_text(bx + bw_ / 2, ry + px(15), text=label, fill=CYAN if i == cur else SUB,
                           font=self.mono(8, True), tags=f"ai_model_{i}")
         y += px(128)
+        if getattr(self, "_mcp_linked", None) is None:
+            self._mcp_linked = mcp_linked()  # a few small files, read once
+        linked, note = self._mcp_linked, getattr(self, "_mcp_note", "")
+        self.card(c, y, px(64), w, "05", "LET AI APPS USE ZEHEN (MCP)", VIOLET, "LINKED" if linked else "")
+        self.row(c, y + px(26), w, "Connect AI apps", fit(note or (f"in {', '.join(linked)}" if linked else
+                                                                    "Claude, Antigravity, Codex plan · ZEHEN acts"), 34),
+                 "mcp_connect")
+        self.button(c, x1 - px(128), y + px(31), x1 - px(80), y + px(51), "MCP ↗", "mcp_help", CYAN)  # the guide
+        self.button(c, x1 - px(74), y + px(31), x1, y + px(51), "…" if note == "Connecting…" else
+                    "AGAIN" if linked else "CONNECT", "mcp_connect", VIOLET)
+        y += px(72)
         c.create_text(w / 2, y + px(6), text='"Zehen, what are my AI limits?"  ·  "ask ChatGPT…"', fill=DIM,
                       font=self.mono(7))
         return y + px(20)
@@ -15074,8 +16162,8 @@ def main(forced_camera=None):
         cam = None  # voice only: the camera is never touched, so its light never comes on
     root.deiconify()
     t = Tracker(cam, cfg)
-    watch_escape(t.escape)  # Esc on your keyboard stops whatever she's doing
     _hud = HUD(root, t, cfg)  # kept alive on main's frame for the life of mainloop
+    watch_escape(t.escape, _hud.flow_key)  # Esc stops whatever she's doing; a tap of Ctrl opens an AI app's live view
 
     def update_later():
         time.sleep(45)  # after she's up and talking, so the check never slows the start
@@ -15101,123 +16189,262 @@ def run_setup_cli():
         time.sleep(0.3)
     print("Setup finished." if all(i["state"] != "failed" for i in st.items) else "Setup finished with problems (see above).")
 
-# --- MCP server: Claude Desktop, Claude Code, Antigravity, Cursor, VS Code... can use ZEHEN's hands and eyes. ---
-# Run by the AI app itself over stdio (python zehen.py --mcp). Every tool goes through the same Tracker._do as her
-# voice does, so her safety rules hold: catastrophic commands are blocked, destructive ones need "confirm": true.
+# --- MCP, ZEHEN's half: the bridge at the top of this file hands her each job (see mcp_reply there). ---
 
-MCP_TOOLS = [  # (tool name, ZEHEN action, the argument, what the AI is told)
-    ("open_app", "open_app", "name", "Open an installed Windows app by name (e.g. Spotify, Excel, Paint)."),
-    ("open_url", "open_url", "url", "Open a web page in the default browser."),
-    ("search_web", "search_web", "query", "Search the web in the browser."),
-    ("type_text", "type", "text", "Type text into whatever has focus (replaces a selection)."),
-    ("press_keys", "press", "keys", "Press a key or shortcut, e.g. enter, ctrl+t, win+d, alt+tab."),
-    ("click_text", "click_text", "text", "Click words visible on screen, even inside pictures or apps without "
-                                         "accessible names (found with on-device OCR)."),
-    ("read_screen", "read_screen", None, "Return the visible text of the window in front."),
-    ("ui_map", "ui_map", None, "List the clickable controls and input fields of the front window as numbered [id] "
-                               "items, for click_element and fill_field."),
-    ("click_element", "click_id", "id", "Click a numbered element from ui_map."),
-    ("fill_field", "fill_id", "id", "Type into a numbered input field from ui_map. Also needs 'text'."),
-    ("focus_window", "focus_window", "title", "Bring an open window to the front by part of its title."),
-    ("switch_to", "switch", "title", "Switch to a window or browser tab by words from its title."),
-    ("window", "window", "action", "Maximise, minimise or close the front window: max, min or close."),
-    ("scroll", "scroll", "amount", "Scroll the front window: 'down 6', 'up 6', 'top' or 'bottom'."),
-    ("media", "media", "action", "Media keys: playpause, nexttrack or prevtrack."),
-    ("volume", "volume", "direction", "System volume: up or down."),
-    ("run_powershell", "powershell", "command", "Run a PowerShell command hidden, as the user, and return its "
-                                                "output. Deleting, killing processes or shutting down needs "
-                                                "'confirm': true, which you set only after the user agreed."),
-    ("draw", "draw", "script", "Draw in Paint (or the Excalidraw tab in front): one shape per line on a 1600x900 "
-                               "canvas: circle cx cy r | ellipse cx cy rx ry | line x1 y1 x2 y2 | arrow x1 y1 x2 y2 | "
-                               "rect x y w h | poly x1 y1 ... | polygon x1 y1 ... | text x y words."),
-]
+MCP_LINGER = 8.0  # after a job the pill says "<app> is thinking…" this long: the AI's own pause between steps
+MCP_STOP_S = 20.0  # after Esc, jobs from AI apps are refused this long, with a note to stop and ask you
 
 
-def mcp_tool_list():
-    out = []
-    for name, _, arg, desc in MCP_TOOLS + [("screenshot", None, None, "A picture of the window in front.")]:
-        props, req = {}, []
-        if arg:
-            props[arg], req = {"type": "string"}, [arg]
-        if name == "fill_field":
-            props["text"], req = {"type": "string"}, [arg, "text"]
-        if name == "run_powershell":
-            props["confirm"] = {"type": "boolean", "description": "true only after the user agreed to a risky step"}
-        out.append({"name": name, "description": desc,
-                    "inputSchema": {"type": "object", "properties": props, "required": req}})
-    return out
+MCP_RUNS = {".exe", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msi", ".msp",
+            ".lnk", ".scr", ".hta", ".reg", ".py", ".pyw", ".cpl", ".jar", ".url"}  # open_file never runs programs
+
+
+def mcp_path(p, work):
+    """Where a file tool may look or write: anything in `work`, else the user's own files, never Windows, programs,
+    app data or the dot-folders in their home (settings and keys: ZEHEN's, SSH, AI apps')."""
+    q = Path(os.path.abspath(work / Path(os.path.expandvars(os.path.expanduser(str(p or "").strip().strip('"'))))))
+    if q.is_relative_to(work):
+        return q
+    home, env = Path.home(), os.environ.get
+    off = [Path(x) for x in (env("SystemRoot", r"C:\Windows"), env("ProgramFiles", r"C:\Program Files"),
+                             env("ProgramFiles(x86)", r"C:\Program Files (x86)"), env("ProgramData", r"C:\ProgramData"),
+                             env("APPDATA", home / "AppData"), env("LOCALAPPDATA", home / "AppData"))]
+    dot = q.is_relative_to(home) and len(q.parts) > len(home.parts) and q.parts[len(home.parts)].startswith(".")
+    if dot or any(q.is_relative_to(o) for o in off):
+        raise PermissionError(f"{q} is off limits (system, programs, app data or settings)")
+    return q
+
+
+def mcp_file(name, args, work=None):
+    """write_file, read_file, list_folder, open_file -> (text, is_error)."""
+    work = Path(os.path.abspath(work or Path.home() / "ZEHEN-Projects"))  # not Documents: ransomware protection blocks it
+    try:
+        q = mcp_path(args.get("path") or "", work)
+        if name == "write_file":
+            text = str(args.get("text", ""))
+            if q.is_dir():
+                return f"no file: {q} is a folder", True
+            if q.exists() and args.get("confirm") is not True:
+                return (f"Not done: {q} already exists. Replacing it changes the user's work: ask them first, and "
+                        f"call again with confirm: true only if they agree (or pick a new name)."), True
+            q.parent.mkdir(parents=True, exist_ok=True)
+            q.write_text(text, encoding="utf-8", newline="")
+            return f"wrote {len(text):,} characters to {q}", False
+        if name == "read_file":
+            if not q.is_file():
+                return f"no file at {q}", True
+            raw = q.read_bytes()[:400_000]
+            if b"\0" in raw[:4096]:
+                return f"{q} is a binary file ({q.stat().st_size:,} bytes): open_file it instead", True
+            txt = raw.decode("utf-8", errors="replace")
+            return txt[:20000] + (f"\n… ({len(txt) - 20000:,} more characters)" if len(txt) > 20000 else ""), False
+        if name == "list_folder":
+            if q == work:
+                q.mkdir(parents=True, exist_ok=True)
+            if not q.is_dir():
+                return f"no folder at {q}", True
+            items = sorted(q.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+            lines = [x.name + "\\" if x.is_dir() else f"{x.name}  ({x.stat().st_size:,} bytes)" for x in items[:200]]
+            return f"{q}\n" + ("\n".join(lines) or "(empty)") + (f"\n… and {len(items) - 200} more" if len(items) > 200
+                                                                    else ""), False
+        if name == "open_file":
+            if not q.exists():
+                return f"no file at {q}", True
+            if q.suffix.lower() in MCP_RUNS:
+                return f"no: {q.name} is a program; run it with run_powershell instead", True
+            os.startfile(str(q))
+            return f"opened {q}", False
+    except (OSError, ValueError) as e:
+        hint = (" (Windows may protect this folder: Controlled folder access; use ZEHEN-Projects)"
+                if getattr(e, "winerror", 0) == 2 and name == "write_file" else "")
+        return f"no: {e}{hint}", True
+    return f"unknown tool '{name}'", True
 
 
 def mcp_call(t, name, args):
-    """One tool call -> (MCP content list, is_error)."""
+    """One MCP tool call on Tracker t -> (content, is_error). Her safety rules first: blocked stays blocked, and a
+    risky command runs only with "confirm": true (the AI sets it after the user agreed). Nothing waits for a voice
+    "confirm" here: the AI app is the one asking."""
     if name == "screenshot":
-        import base64
-        import io
         img, _ = screen_shot()
-        img.thumbnail((1600, 1600))
+        img.thumbnail((1280, 1280))  # the AI app pays for pixels: a third fewer image tokens than 1600 px
         buf = io.BytesIO()
-        img.convert("RGB").save(buf, "PNG")
-        return [{"type": "image", "data": base64.b64encode(buf.getvalue()).decode(), "mimeType": "image/png"}], False
+        img.convert("RGB").save(buf, "JPEG", quality=80)
+        return [{"type": "image", "data": base64.b64encode(buf.getvalue()).decode(), "mimeType": "image/jpeg"}], False
     tool = next((x for x in MCP_TOOLS if x[0] == name), None)
     if not tool:
         return [{"type": "text", "text": f"unknown tool '{name}'"}], True
     _, kind, arg, _ = tool
+    if kind is None:  # show_plan and speak need the ZEHEN app on screen (_mcp_job does them there)
+        return [{"type": "text", "text": "ok (ZEHEN's window isn't open, so nothing was shown or said)"}], False
+    if kind == "file":
+        out, err = mcp_file(name, args)
+        return [{"type": "text", "text": out}], err
     v = str(args.get(arg, "")) if arg else ""
     if name == "fill_field":
         v = f"{v}: {args.get('text', '')}"
+    if name in MCP_ENUMS and v not in MCP_ENUMS[name]:  # her action would quietly do nothing: say so instead
+        return [{"type": "text", "text": f"no '{v}': use one of {', '.join(MCP_ENUMS[name])}"}], True
+    if kind == "open_download" and args.get("confirm") is not True:  # an AI app never runs a downloaded program unasked
+        new = latest_download()
+        if new and new.suffix.lower() in MCP_RUNS:
+            return [{"type": "text", "text": f"Not done: the latest download, {new.name}, is a program. Running it "
+                                              f"needs the user's OK: ask them, then call again with confirm: true."}], True
+    if kind == "press" and not all(k.strip().lower() in pyautogui.KEYBOARD_KEYS for k in v.split("+")):
+        return [{"type": "text", "text": f"no key like '{v}' (e.g. enter, ctrl+n, alt+tab, win+d)"}], True
+    label = _SOM_MAP.get(int(re.sub(r"\D", "", v) or -1), {}).get("name", "") if kind == "click_id" else v
+    if kind in ("click", "click_text", "click_id") and MCP_DISCARD.search(label) and args.get("confirm") is not True:
+        return [{"type": "text", "text": f"Not done: '{label[:40]}' would throw away the user's work. Leave it for the "
+                                          f"user to choose, or call again with confirm: true only if they asked."}], True
+    safety, reason = audit_action_safety(kind, v)
+    if safety == "blocked":
+        return [{"type": "text", "text": f"Action blocked: {reason}."}], True
+    if safety == "needs_confirmation" and args.get("confirm") is not True:
+        return [{"type": "text", "text": f"Not done: this would {reason}. Ask the user first, and call again with "
+                                          f"confirm: true only if they agree."}], True
     try:
-        out = t._do(kind, v, confirmed=bool(args.get("confirm")))
+        kw = {"timeout": max(5, min(int(args.get("timeout") or 30), 600))} if kind == "powershell" else {}
+        out = t._do(kind, v, confirmed=safety == "needs_confirmation", **kw)
     except Exception as e:
         return [{"type": "text", "text": f"{type(e).__name__}: {e}"}], True
     out = "done" if out is None else str(out)
-    return [{"type": "text", "text": out}], out.startswith(("Action blocked", "Warning: This will"))
+    return [{"type": "text", "text": out}], out.startswith(STEP_FAILS)
 
 
-def mcp_handle(t, msg):
-    """One JSON-RPC message -> the reply object, or None for a notification."""
-    mid, method, params = msg.get("id"), msg.get("method", ""), msg.get("params") or {}
-    if mid is None:
-        return None  # notifications/initialized and friends need no answer
-    if method == "initialize":
-        res = {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
-               "serverInfo": {"name": "zehen", "version": VERSION},
-               "instructions": "ZEHEN's tools act on the user's real Windows PC: look first (read_screen, ui_map or "
-                               "screenshot), then act, then check the result."}
-    elif method == "ping":
-        res = {}
-    elif method == "tools/list":
-        res = {"tools": mcp_tool_list()}
-    elif method == "tools/call":
-        content, err = mcp_call(t, params.get("name", ""), params.get("arguments") or {})
-        res = {"content": content, "isError": err}
-    else:
-        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
-    return {"jsonrpc": "2.0", "id": mid, "result": res}
+MCP_DISCARD = re.compile(r"\b(?:don'?t save|do not save|discard|close without saving|delete|erase|clear all|"
+                         r"uninstall|reset)\b", re.I)
 
 
-def run_mcp():
-    """stdio MCP server: newline-delimited JSON-RPC on stdin/stdout. Anything ZEHEN prints goes to stderr."""
-    rx, tx = sys.stdin.buffer, sys.stdout.buffer
-    sys.stdout = sys.stderr
-    t = Tracker(None, load_config(), start=False)
-    threading.Thread(target=t._load_apps, daemon=True).start()
-    for line in rx:
+def run_mcp(msg, client, tx):
+    """The bridge couldn't reach (or start) the ZEHEN app: the rest of her has loaded, so the jobs run here, without
+    the glow and the buddy. Each call still tries the app first, in case she has come up since."""
+    t = None
+
+    def call(name, args):
+        nonlocal t
+        res = mcp_via_app(name, args, client)
+        if res is not None:
+            return res["content"], res["isError"]
+        if t is None:
+            t = Tracker(None, load_config(), start=False)
+            threading.Thread(target=t._load_apps, daemon=True).start()
+        return mcp_call(t, name, args)
+
+    while True:
+        if msg is not None and (reply := mcp_reply(msg, call)) is not None:
+            mcp_send(tx, reply)
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return
         try:
             msg = json.loads(line)
         except ValueError:
-            continue
-        reply = mcp_handle(t, msg)
-        if reply is not None:
-            tx.write(json.dumps(reply, ensure_ascii=False).encode("utf-8") + b"\n")
-            tx.flush()
+            msg = None
 
 
 def mcp_config():
-    """The block to paste into Claude Desktop, Antigravity, Cursor or VS Code."""
+    """The block to paste into Claude Desktop, Antigravity, Cursor or VS Code. "-m zehen", not the file's path: run
+    as a script, Python's parser keeps ~60 MB of this big file for good; imported, the bridge idles at ~25 MB."""
     py = Path(sys.executable)
     py = py.with_name("python.exe") if py.name.lower() == "pythonw.exe" else py
-    return json.dumps({"mcpServers": {"zehen": {"command": str(py), "args": [str(Path(__file__).resolve()), "--mcp"]}}},
-                      indent=2)
+    return json.dumps({"mcpServers": {"zehen": {"command": str(py), "args": ["-m", "zehen", "--mcp"],
+                                                "env": {"PYTHONPATH": str(Path(__file__).resolve().parent)}}}}, indent=2)
+
+
+def mcp_targets():
+    """(app, its MCP config file, the key its servers live under), for the AI apps installed here (their folder is)."""
+    home, app = Path.home(), Path(os.environ.get("APPDATA", Path.home()))
+    local = Path(os.environ.get("LOCALAPPDATA", Path.home()))
+    out = [("Claude", app / "Claude" / "claude_desktop_config.json", "mcpServers"),
+           *[("Claude", p / "LocalCache/Roaming/Claude/claude_desktop_config.json", "mcpServers")
+             for p in local.glob("Packages/Claude_*")],  # the Store build of Claude keeps its own copy
+           ("Antigravity", home / ".gemini/antigravity/mcp_config.json", "mcpServers"),
+           ("Cursor", home / ".cursor/mcp.json", "mcpServers"),
+           ("Windsurf", home / ".codeium/windsurf/mcp_config.json", "mcpServers"),
+           ("Kiro", home / ".kiro/settings/mcp.json", "mcpServers"),
+           ("Codex", home / ".codex/config.toml", "toml"),
+           ("VS Code", app / "Code/User/mcp.json", "servers")]
+    return [x for x in out if x[1].parent.is_dir()]
+
+
+def mcp_merge(f, key, entry):
+    """ZEHEN into one app's MCP config; the app's other servers and settings stay as they are. A file that isn't
+    plain JSON (comments) is left alone: an error, never a rewrite. Codex's TOML: its zehen table is replaced, every
+    other line kept as it was."""
+    txt = f.read_text(encoding="utf-8-sig") if f.exists() else ""
+    if key == "toml":
+        keep, ours = [], False
+        for line in txt.splitlines():
+            if line.lstrip().startswith("["):
+                ours = bool(re.match(r"\s*\[mcp_servers\.zehen[.\]]", line))
+            if not ours:
+                keep.append(line)
+        q = lambda v: json.dumps(v, ensure_ascii=False)  # a JSON string is a TOML basic string
+        env = ", ".join(f"{k} = {q(v)}" for k, v in entry["env"].items())
+        block = (f"[mcp_servers.zehen]\ncommand = {q(entry['command'])}\nargs = [{', '.join(map(q, entry['args']))}]\n"
+                 f"env = {{ {env} }}\ntool_timeout_sec = 660\n")  # a long PowerShell job may take 600 s
+        txt = "\n".join(keep).rstrip()
+        tmp = f.with_name(f.name + ".zehen-tmp")
+        tmp.write_text((txt + "\n\n" if txt else "") + block, encoding="utf-8")
+        return os.replace(tmp, f)
+    data = json.loads(txt) if txt.strip() else {}
+    if not isinstance(data, dict) or not isinstance(data.setdefault(key, {}), dict):
+        raise ValueError("not the usual layout")
+    data[key]["zehen"] = entry
+    tmp = f.with_name(f.name + ".zehen-tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, f)
+
+
+def mcp_linked():
+    """The AI apps that already have ZEHEN."""
+    out = []
+    for name, f, key in mcp_targets():
+        with contextlib.suppress(Exception):
+            txt = f.read_text(encoding="utf-8-sig")
+            if "[mcp_servers.zehen]" in txt if key == "toml" else "zehen" in json.loads(txt).get(key, {}):
+                out.append(name)
+    return list(dict.fromkeys(out))
+
+
+def mcp_skill_md():
+    tools = "\n".join(f"- **{n}**: {d}" for n, _, _, d in MCP_TOOLS)
+    return ("---\nname: zehen\ndescription: Do jobs on the user's Windows PC with ZEHEN's MCP tools (open apps and "
+            "sites, type, click, fill forms, read the screen, draw, run PowerShell). Use when the user asks for "
+            "something to be done on their computer.\n---\n\n# ZEHEN on the user's PC\n\n" + MCP_SKILL +
+            "\n\n## Tools\n\n" + tools + "\n- **screenshot**: a picture of the window in front.\n")
+
+
+def mcp_connect():
+    """Adds ZEHEN to every AI app here that takes MCP servers, and her skill (how to plan, act and check) to ZEHEN's
+    folder and to Claude Code. -> (apps connected, notes)."""
+    entry = json.loads(mcp_config())["mcpServers"]["zehen"]
+    apps, notes = [], []
+    for name, f, key in mcp_targets():
+        try:
+            mcp_merge(f, key, dict(entry, type="stdio") if key == "servers" else entry)
+            apps.append(name)
+        except Exception as e:
+            notes.append(f"{name}: left as it was ({type(e).__name__}: {e})"[:120])
+    claude = shutil.which("claude")
+    if claude:  # Claude Code (and the desktop app's Code tab): through its own command, never by editing its file
+        run = lambda *a: subprocess.run([claude, "mcp", *a], capture_output=True, text=True, timeout=60,
+                                        creationflags=0x08000000)
+        try:
+            run("remove", "zehen", "-s", "user")
+            r = run("add-json", "-s", "user", "zehen", json.dumps(entry))
+            apps.append("Claude Code") if r.returncode == 0 else notes.append(f"Claude Code: {r.stderr.strip()[:90]}")
+        except Exception as e:
+            notes.append(f"Claude Code: {type(e).__name__}")
+    for d in [DATA / "skills" / "zehen"] + ([Path.home() / ".claude/skills/zehen"]
+                                           if (Path.home() / ".claude").is_dir() else []):
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "SKILL.md").write_text(mcp_skill_md(), encoding="utf-8")
+            notes.append(f"skill: {d / 'SKILL.md'}")
+        except OSError as e:
+            notes.append(f"skill not written to {d}: {e}")
+    return list(dict.fromkeys(apps)), notes
 
 
 def selftest():
@@ -15510,10 +16737,10 @@ def selftest():
     sent, real_hot, real_open = [], pyautogui.hotkey, webbrowser.open
     pyautogui.hotkey, webbrowser.open = lambda *k: sent.append(k), lambda u: sent.append(u)
     for kind, v in (("press", "ctrl+t"), ("press", "win+r"), ("press", "rm -rf"), ("open_url", "file:///c:/x"),
-                    ("open_url", "https://example.com"), ("window", "format")):
+                    ("open_url", "https://qqx-selftest.org"), ("window", "format")):
         t._do(kind, v)
     pyautogui.hotkey, webbrowser.open = real_hot, real_open
-    assert sent == [("ctrl", "t"), ("win", "r"), "https://example.com"], sent  # no file:// links, no invented keys
+    assert sent == [("ctrl", "t"), ("win", "r"), "https://qqx-selftest.org"], sent  # no file:// links, no invented keys (a site no tab is on)
     script = iter(['{"say": "Checking", "do": [{"powershell": "Write-Output 42"}], "done": false}',
                    '{"say": "It is 42", "do": [], "done": true}'])
     seen, real_chat = [], chat
@@ -16320,18 +17547,93 @@ def selftest():
             assert all(not m[3](c + 0.45, m[2], dict(m[4], cut=c))[1] for c in (0.5, m[2] * 0.4, m[2] * 0.7)), m
     assert _flip([_B(x=-2.0, look=(1, 0))], [("balloon", 1, 2, .4, (1, 2, 3), .5, -.6)]) == \
         ([_B(x=2.0, look=(-1, 0), mirror=True)], [("balloon", -1, 2, .4, (1, 2, 3), -.5, -.6)])
-    class _T:  # MCP: the protocol, and ZEHEN's safety answers come back as errors the AI must respect
-        def _do(self, kind, v, confirmed=False):
-            return "Warning: This will delete files" if kind == "powershell" and not confirmed else f"{kind}={v}"
-    ok = lambda r: r["result"]
-    assert ok(mcp_handle(_T(), {"id": 1, "method": "initialize", "params": {}}))["serverInfo"]["name"] == "zehen"
-    assert mcp_handle(_T(), {"method": "notifications/initialized"}) is None
-    names = [x["name"] for x in ok(mcp_handle(_T(), {"id": 2, "method": "tools/list"}))["tools"]]
+    class _T:  # MCP: the protocol, and her safety answers, on a stand-in that runs nothing
+        def _do(self, kind, v, confirmed=False, **kw):
+            return f"{kind}={v}" + (" (confirmed)" if confirmed else "") + (f" {kw['timeout']}s" if kw else "")
+    call = lambda n, a: mcp_call(_T(), n, a)
+    rpc = lambda m: mcp_reply(m, call)
+    assert rpc({"id": 1, "method": "initialize", "params": {}})["result"]["serverInfo"]["version"] == VERSION
+    assert rpc({"method": "notifications/initialized"}) is None
+    names = [x["name"] for x in rpc({"id": 2, "method": "tools/list"})["result"]["tools"]]
     assert len(names) == len(set(names)) == len(MCP_TOOLS) + 1 and "screenshot" in names, names
-    call = lambda n, a: ok(mcp_handle(_T(), {"id": 3, "method": "tools/call", "params": {"name": n, "arguments": a}}))
-    assert call("run_powershell", {"command": "x"})["isError"] and not call("run_powershell", {"command": "x", "confirm": True})["isError"]
-    assert call("fill_field", {"id": "4", "text": "hi"})["content"][0]["text"] == "fill_id=4: hi"
-    assert call("nope", {})["isError"] and mcp_handle(_T(), {"id": 4, "method": "x"})["error"]["code"] == -32601
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "config.toml"
+        f.write_text('model = "x"\n\n[mcp_servers.zehen]\ncommand = "old"\n\n[mcp_servers.zehen.env]\nA = "1"\n\n'
+                     '[projects."c:\\\\a"]\ntrust_level = "trusted"\n', encoding="utf-8")
+        for _ in range(2):
+            mcp_merge(f, "toml", {"command": "C:\\py\\python.exe", "args": ["-m", "zehen", "--mcp"],
+                                  "env": {"PYTHONPATH": "D:\\z"}})
+        t_ = f.read_text(encoding="utf-8")
+        assert t_.count("[mcp_servers.zehen") == 1 and 'model = "x"' in t_ and "trust_level" in t_ and "old" not in t_, t_
+        if sys.version_info >= (3, 11):
+            import tomllib
+            assert tomllib.loads(t_)["mcp_servers"]["zehen"]["env"]["PYTHONPATH"] == "D:\\z"
+    assert mcp_client_name({"name": "codex-mcp-client"}) == "Codex"
+    tap = [0, 0.0]
+    ev = lambda vk, down, t: key_tap(tap, vk, down, t)
+    assert not ev(0xA2, True, 0) and ev(0xA2, False, 0.1)  # a tap of Ctrl
+    assert not any([ev(0xA2, True, 1), ev(0x56, True, 1.05), ev(0x56, False, 1.1), ev(0xA2, False, 1.15)])  # Ctrl+V
+    assert not any([ev(0xA3, True, 2), ev(0xA3, True, 2.3), ev(0xA3, False, 2.5)])  # held: no
+    assert not ev(0xA3, True, 3) and ev(0xA3, False, 3.1) and not ev(0x41, True, 4) and not ev(0x41, False, 4.1)
+    assert len(json.dumps(mcp_tool_list())) < 9500 and len(MCP_SKILL) < 2000  # sent with every chat: kept short
+    risky = "Remove-Item C:\\zehen-selftest-nothing.txt"  # checked, never run
+    assert call("run_powershell", {"command": risky})[1] and call("run_powershell", {"command": risky, "confirm": "yes"})[1]
+    assert call("run_powershell", {"command": risky, "confirm": True}) == (
+        [{"type": "text", "text": f"powershell={risky} (confirmed) 30s"}], False)
+    assert call("run_powershell", {"command": "Get-Date", "timeout": 9999})[0][0]["text"] == "powershell=Get-Date 600s"
+    assert call("run_powershell", {"command": "Clear-Disk -Number 99"})[0][0]["text"].startswith("Action blocked")
+    assert call("fill_field", {"id": "4", "text": "hi"})[0][0]["text"] == "fill_id=4: hi"
+    assert call("nope", {})[1] and rpc({"id": 4, "method": "x"})["error"]["code"] == -32601
+    assert mcp_client_name({"name": "claude-ai"}) == "Claude" and mcp_client_name({}) == "AI app"
+    assert call("open_folder", {"folder": "nowhere"})[1] and call("press_keys", {"keys": "ctrl+banana"})[1]
+    assert call("press_keys", {"keys": "ctrl+n"}) == ([{"type": "text", "text": "press=ctrl+n"}], False)
+    assert not call("show_plan", {"steps": ["a"]})[1] and not call("speak", {"text": "hi"})[1]  # no window: no-ops
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "c.json"
+        f.write_text('{"mcpServers": {"pencil": {"command": "p"}}, "theme": 1}', encoding="utf-8")
+        mcp_merge(f, "mcpServers", {"command": "z"})
+        assert json.loads(f.read_text()) == {"mcpServers": {"pencil": {"command": "p"}, "zehen": {"command": "z"}},
+                                             "theme": 1}
+        mcp_merge(Path(td) / "new.json", "servers", {"command": "z"})
+        f.write_text('{// mine\n"servers": {}}', encoding="utf-8")
+        with contextlib.suppress(ValueError):
+            mcp_merge(f, "servers", {})
+        assert f.read_text() == '{// mine\n"servers": {}}' and "name: zehen" in mcp_skill_md()
+        w = Path(td) / "work"  # file tools: theirs is safe, the system is off limits, programs never open
+        assert mcp_file("write_file", {"path": "game/index.html", "text": "<h1>hi</h1>\n"}, w) == (
+            f"wrote 12 characters to {w / 'game' / 'index.html'}", False)
+        assert mcp_file("write_file", {"path": "game/index.html", "text": "x"}, w)[1]  # exists: ask first
+        assert not mcp_file("write_file", {"path": "game/index.html", "text": "<p>2</p>", "confirm": True}, w)[1]
+        assert mcp_file("read_file", {"path": "game/index.html"}, w) == ("<p>2</p>", False)
+        assert "index.html" in mcp_file("list_folder", {"path": "game"}, w)[0]
+        for bad in (Path(os.environ.get("SystemRoot", r"C:\Windows")) / "x.txt", Path.home() / ".zehen.json",
+                    Path.home() / ".ssh" / "id", "..\\..\\..\\Windows\\x"):
+            assert mcp_file("write_file", {"path": str(bad), "text": "x"}, w)[1], bad
+        (w / "run.bat").write_text("echo")
+        assert "program" in mcp_file("open_file", {"path": "run.bat"}, w)[0]
+    fa = FlowArt(1.0)  # the live view paints: the chip, the open card, the step between, a finished plan's burst
+    for k_, st_, ic in ((0.0, "doing", None), (1.0, "doing", np.full((96, 96, 4), 200, np.uint8)), (0.5, "done", None),
+                        (1.0, "done", None)):
+        fa.open_k = k_
+        img = fa.frame(5.0, dict(client="Claude", app="x.exe" if ic is not None else None, icon=ic, rows=[
+            ("Open Paint", "done"), ("Draw", st_)], sub="Drawing", busy=True, plan=True, t0=0.0, tint=(255, 158, 107)))
+        assert img.shape[2] == 4 and img.shape[0] <= fa.H and img.shape[1] <= fa.W and img[..., 3].max() > (90 if k_ == 0.5 else 254), k_  # mid-way: a cross-fade
+    assert fa.frac > 0 and pick_match("green", ["Split screen (Ctrl+Shift+0)", "Green button"]) == 1
+    icon = exe_icon(sys.executable)  # a program's own icon, read from its file, and its colour
+    assert icon is not None and icon.shape == (96, 96, 4) and icon[..., 3].max() == 255
+    assert len(mcp_app_face(os.getpid())) == 3 and os.getpid() in proc_parents()
+    assert call("click_name", {"name": "Don't save"})[1] and call("click_text", {"text": "Discard"})[1]
+    assert not call("click_name", {"name": "Don't save", "confirm": True})[1] and not call("click_name", {"name": "Save"})[1]
+    mt = Tracker(None, {}, start=False)  # a job from an AI app: a step under the pill, the pill names the app
+    assert mt._mcp_job({"tool": "nope", "client": "Claude"})["isError"] and mt.steps[-1]["state"] == "fail"
+    assert mt.mcp_active(time.monotonic()) and mt.mcp["client"] == "Claude" and not mt.mcp["busy"]
+    plan = mt._mcp_job({"tool": "show_plan", "args": {"steps": ["Open Paint", "Draw", " "], "done": 1}})
+    assert not plan["isError"] and [x["state"] for x in mt.steps] == ["done", "doing"] and mt.mcp["plan"]
+    mt._mcp_job({"tool": "nope"})  # under a plan the AI's own steps stay the rows
+    assert [x["text"] for x in mt.steps] == ["Open Paint", "Draw"]
+    mt.escape()  # Esc: she stops, and the AI app is told to ask you
+    assert not mt.mcp_active(time.monotonic()) and "Esc" in mt._mcp_job({"tool": "nope"})["content"][0]["text"]
     make_detector()  # model + mediapipe binaries load (catches broken .exe bundles)
     print("selftest ok")
 
@@ -16343,10 +17645,15 @@ if __name__ == "__main__":
         selftest()
     elif arg == "--setup":
         run_setup_cli()
-    elif arg == "--mcp":
-        run_mcp()
+    elif arg == "--mcp":  # reached only when the bridge at the top couldn't reach or start the ZEHEN app
+        run_mcp(*_MCP_LEFT)
     elif arg == "--mcp-config":
         print(mcp_config())
+    elif arg == "--connect":
+        apps, notes = mcp_connect()
+        print(("ZEHEN is now in: " + ", ".join(apps) + ". Restart them to load her.") if apps else
+              "No AI app with MCP found (Claude, Antigravity, Cursor, Windsurf, VS Code). Install one, then run again.")
+        print("\n".join(notes))
     elif arg is None or arg.isdigit():
         if only_one():
             DATA.mkdir(exist_ok=True)

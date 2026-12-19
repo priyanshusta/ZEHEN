@@ -2,12 +2,47 @@
 
 All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.com), versions: [SemVer](https://semver.org).
 
-## [Unreleased]
+## [0.5.9] - 2026-12-19
 
 ### Added
-- ZEHEN is an MCP server: `python zehen.py --mcp`. Claude Desktop, Claude Code, Antigravity, Cursor and other MCP
-  apps can open apps, click, type, read and see the screen, run PowerShell and draw through ZEHEN, with her safety
-  rules (blocked and confirm-first commands) intact. `python zehen.py --mcp-config` prints the block to paste in.
+- ZEHEN is an MCP server: Claude Desktop, Claude Code, Antigravity, Codex, Cursor, Windsurf, Kiro, VS Code and other MCP apps plan
+  a job and ZEHEN does it on the PC, with 42 tools: open apps and sites, click, type, fill forms, read and see the
+  screen, run PowerShell, draw in colour, and create, read and open files (in `%USERPROFILE%\ZEHEN-Projects`), so an
+  AI app can build a one-file game, SVG art or a Blender scene and open it. Her safety rules stay in charge: blocked
+  commands stay blocked, risky ones and replacing an existing file need the user's OK, the file tools keep out of
+  Windows, programs, app data and settings, and Esc stops the AI app.
+- While an AI app works through her, the pill steps aside and the screen edges glow in ZEHEN's own aurora (cyan,
+  violet, pink). The buddy stays in its place at its own little jobs instead of flying to every click, and beside it
+  a small, quiet chip shows the AI app's own icon (read from the app's program, so any MCP app gets its real logo),
+  its name, the AI's plan (`show_plan`) as a bar of steps, and the time. A click, or one tap of Ctrl, opens the whole
+  workflow (the card grows out of the chip in a fifth of a second): what is happening now and every step ticking
+  off; another click or tap folds it. The tap only counts while the chip shows, and every key still reaches your
+  apps. A frame costs under a millisecond.
+- When the job is done, the AI app says what it made and where, out loud in ZEHEN's voice.
+- Connect in one click: panel › AI APPS › 05 › CONNECT (or `python zehen.py --connect`) adds ZEHEN to every
+  installed AI app, Codex's `config.toml` included, keeps their other servers and settings, and installs her skill
+  (plan, look, act, check; respect the user's own work). The MCP button beside it opens the setup guide on
+  zehen.cloud. `python zehen.py --mcp-config` prints the block to paste in by hand.
+- Light on the AI app's plan: the tools and playbook it reads in every chat are about a quarter smaller (about 2,800
+  tokens), and a screenshot is a 1280-pixel JPEG, about a third fewer image tokens.
+- The MCP bridge is tiny (about 18 MB) and starts the ZEHEN app when it isn't running, so the glow, the buddy and the
+  live card always show; if the app can't start, the job still runs, just without them.
+- Her work is the user's to keep: what an AI app makes stays open, and clicking Don't save, Discard, Delete and the
+  like through MCP needs the user's OK (`confirm`).
+
+### Fixed
+- In Chrome, Edge and Electron apps, `ui_map` and the other screen readers saw only the browser's own tabs and
+  buttons until the page's accessibility woke up: ZEHEN now wakes the page first and lists it before the browser's
+  bar.
+- An AI app that stopped in the middle of a job no longer leaves its plan stuck under the pill.
+- After filling a field, the browser's own dropdown (saved addresses, suggestions) is closed, so the next click lands
+  instead of only closing it.
+- Playing a video when YouTube puts an ad or a channel's card above the results: ZEHEN scrolls down to the videos.
+- "Click Green button" no longer clicks a look-alike such as "Split screen": words matched exactly win over
+  near-spellings.
+- The list of clickable things reaches past a browser's own toolbar to the page, and video search finds live streams
+  and waits longer for a slow first YouTube visit. Scrolling to the top or bottom lets the page settle before the next
+  step reads it.
 
 ## [0.5.8] - 2026-12-18
 

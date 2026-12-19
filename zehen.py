@@ -3,6 +3,7 @@ r"""ZEHEN: control your PC with hand gestures. Camera runs hidden; a see-through
 Install:  python -m pip install -r requirements.txt
 Run:      python zehen.py            (finds your real camera; python zehen.py 1 forces camera #1)
 Test:     python zehen.py --test
+MCP:      python zehen.py --mcp-config   (prints the block that lets Claude, Antigravity, Cursor use ZEHEN)
 Build:    double-click build.bat  ->  dist\ZEHEN.exe  (needs ~3 GB free disk space while building)
 Quit:     the X on the guide panel. Touch the real mouse/touchpad and ZEHEN lets go of the cursor.
 Settings: %USERPROFILE%\.zehen.json  ("main_hand": "Left" for left-handers, "apps": [names for the launcher])
@@ -15100,6 +15101,124 @@ def run_setup_cli():
         time.sleep(0.3)
     print("Setup finished." if all(i["state"] != "failed" for i in st.items) else "Setup finished with problems (see above).")
 
+# --- MCP server: Claude Desktop, Claude Code, Antigravity, Cursor, VS Code... can use ZEHEN's hands and eyes. ---
+# Run by the AI app itself over stdio (python zehen.py --mcp). Every tool goes through the same Tracker._do as her
+# voice does, so her safety rules hold: catastrophic commands are blocked, destructive ones need "confirm": true.
+
+MCP_TOOLS = [  # (tool name, ZEHEN action, the argument, what the AI is told)
+    ("open_app", "open_app", "name", "Open an installed Windows app by name (e.g. Spotify, Excel, Paint)."),
+    ("open_url", "open_url", "url", "Open a web page in the default browser."),
+    ("search_web", "search_web", "query", "Search the web in the browser."),
+    ("type_text", "type", "text", "Type text into whatever has focus (replaces a selection)."),
+    ("press_keys", "press", "keys", "Press a key or shortcut, e.g. enter, ctrl+t, win+d, alt+tab."),
+    ("click_text", "click_text", "text", "Click words visible on screen, even inside pictures or apps without "
+                                         "accessible names (found with on-device OCR)."),
+    ("read_screen", "read_screen", None, "Return the visible text of the window in front."),
+    ("ui_map", "ui_map", None, "List the clickable controls and input fields of the front window as numbered [id] "
+                               "items, for click_element and fill_field."),
+    ("click_element", "click_id", "id", "Click a numbered element from ui_map."),
+    ("fill_field", "fill_id", "id", "Type into a numbered input field from ui_map. Also needs 'text'."),
+    ("focus_window", "focus_window", "title", "Bring an open window to the front by part of its title."),
+    ("switch_to", "switch", "title", "Switch to a window or browser tab by words from its title."),
+    ("window", "window", "action", "Maximise, minimise or close the front window: max, min or close."),
+    ("scroll", "scroll", "amount", "Scroll the front window: 'down 6', 'up 6', 'top' or 'bottom'."),
+    ("media", "media", "action", "Media keys: playpause, nexttrack or prevtrack."),
+    ("volume", "volume", "direction", "System volume: up or down."),
+    ("run_powershell", "powershell", "command", "Run a PowerShell command hidden, as the user, and return its "
+                                                "output. Deleting, killing processes or shutting down needs "
+                                                "'confirm': true, which you set only after the user agreed."),
+    ("draw", "draw", "script", "Draw in Paint (or the Excalidraw tab in front): one shape per line on a 1600x900 "
+                               "canvas: circle cx cy r | ellipse cx cy rx ry | line x1 y1 x2 y2 | arrow x1 y1 x2 y2 | "
+                               "rect x y w h | poly x1 y1 ... | polygon x1 y1 ... | text x y words."),
+]
+
+
+def mcp_tool_list():
+    out = []
+    for name, _, arg, desc in MCP_TOOLS + [("screenshot", None, None, "A picture of the window in front.")]:
+        props, req = {}, []
+        if arg:
+            props[arg], req = {"type": "string"}, [arg]
+        if name == "fill_field":
+            props["text"], req = {"type": "string"}, [arg, "text"]
+        if name == "run_powershell":
+            props["confirm"] = {"type": "boolean", "description": "true only after the user agreed to a risky step"}
+        out.append({"name": name, "description": desc,
+                    "inputSchema": {"type": "object", "properties": props, "required": req}})
+    return out
+
+
+def mcp_call(t, name, args):
+    """One tool call -> (MCP content list, is_error)."""
+    if name == "screenshot":
+        import base64
+        import io
+        img, _ = screen_shot()
+        img.thumbnail((1600, 1600))
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, "PNG")
+        return [{"type": "image", "data": base64.b64encode(buf.getvalue()).decode(), "mimeType": "image/png"}], False
+    tool = next((x for x in MCP_TOOLS if x[0] == name), None)
+    if not tool:
+        return [{"type": "text", "text": f"unknown tool '{name}'"}], True
+    _, kind, arg, _ = tool
+    v = str(args.get(arg, "")) if arg else ""
+    if name == "fill_field":
+        v = f"{v}: {args.get('text', '')}"
+    try:
+        out = t._do(kind, v, confirmed=bool(args.get("confirm")))
+    except Exception as e:
+        return [{"type": "text", "text": f"{type(e).__name__}: {e}"}], True
+    out = "done" if out is None else str(out)
+    return [{"type": "text", "text": out}], out.startswith(("Action blocked", "Warning: This will"))
+
+
+def mcp_handle(t, msg):
+    """One JSON-RPC message -> the reply object, or None for a notification."""
+    mid, method, params = msg.get("id"), msg.get("method", ""), msg.get("params") or {}
+    if mid is None:
+        return None  # notifications/initialized and friends need no answer
+    if method == "initialize":
+        res = {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
+               "serverInfo": {"name": "zehen", "version": VERSION},
+               "instructions": "ZEHEN's tools act on the user's real Windows PC: look first (read_screen, ui_map or "
+                               "screenshot), then act, then check the result."}
+    elif method == "ping":
+        res = {}
+    elif method == "tools/list":
+        res = {"tools": mcp_tool_list()}
+    elif method == "tools/call":
+        content, err = mcp_call(t, params.get("name", ""), params.get("arguments") or {})
+        res = {"content": content, "isError": err}
+    else:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
+    return {"jsonrpc": "2.0", "id": mid, "result": res}
+
+
+def run_mcp():
+    """stdio MCP server: newline-delimited JSON-RPC on stdin/stdout. Anything ZEHEN prints goes to stderr."""
+    rx, tx = sys.stdin.buffer, sys.stdout.buffer
+    sys.stdout = sys.stderr
+    t = Tracker(None, load_config(), start=False)
+    threading.Thread(target=t._load_apps, daemon=True).start()
+    for line in rx:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        reply = mcp_handle(t, msg)
+        if reply is not None:
+            tx.write(json.dumps(reply, ensure_ascii=False).encode("utf-8") + b"\n")
+            tx.flush()
+
+
+def mcp_config():
+    """The block to paste into Claude Desktop, Antigravity, Cursor or VS Code."""
+    py = Path(sys.executable)
+    py = py.with_name("python.exe") if py.name.lower() == "pythonw.exe" else py
+    return json.dumps({"mcpServers": {"zehen": {"command": str(py), "args": [str(Path(__file__).resolve()), "--mcp"]}}},
+                      indent=2)
+
 
 def selftest():
     def hand(up, thumb_on_index=False):
@@ -16201,6 +16320,18 @@ def selftest():
             assert all(not m[3](c + 0.45, m[2], dict(m[4], cut=c))[1] for c in (0.5, m[2] * 0.4, m[2] * 0.7)), m
     assert _flip([_B(x=-2.0, look=(1, 0))], [("balloon", 1, 2, .4, (1, 2, 3), .5, -.6)]) == \
         ([_B(x=2.0, look=(-1, 0), mirror=True)], [("balloon", -1, 2, .4, (1, 2, 3), -.5, -.6)])
+    class _T:  # MCP: the protocol, and ZEHEN's safety answers come back as errors the AI must respect
+        def _do(self, kind, v, confirmed=False):
+            return "Warning: This will delete files" if kind == "powershell" and not confirmed else f"{kind}={v}"
+    ok = lambda r: r["result"]
+    assert ok(mcp_handle(_T(), {"id": 1, "method": "initialize", "params": {}}))["serverInfo"]["name"] == "zehen"
+    assert mcp_handle(_T(), {"method": "notifications/initialized"}) is None
+    names = [x["name"] for x in ok(mcp_handle(_T(), {"id": 2, "method": "tools/list"}))["tools"]]
+    assert len(names) == len(set(names)) == len(MCP_TOOLS) + 1 and "screenshot" in names, names
+    call = lambda n, a: ok(mcp_handle(_T(), {"id": 3, "method": "tools/call", "params": {"name": n, "arguments": a}}))
+    assert call("run_powershell", {"command": "x"})["isError"] and not call("run_powershell", {"command": "x", "confirm": True})["isError"]
+    assert call("fill_field", {"id": "4", "text": "hi"})["content"][0]["text"] == "fill_id=4: hi"
+    assert call("nope", {})["isError"] and mcp_handle(_T(), {"id": 4, "method": "x"})["error"]["code"] == -32601
     make_detector()  # model + mediapipe binaries load (catches broken .exe bundles)
     print("selftest ok")
 
@@ -16212,6 +16343,10 @@ if __name__ == "__main__":
         selftest()
     elif arg == "--setup":
         run_setup_cli()
+    elif arg == "--mcp":
+        run_mcp()
+    elif arg == "--mcp-config":
+        print(mcp_config())
     elif arg is None or arg.isdigit():
         if only_one():
             DATA.mkdir(exist_ok=True)

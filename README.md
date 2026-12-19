@@ -267,6 +267,16 @@ Already pay for **Claude** (Pro or Max) or **Google Antigravity**? ZEHEN can han
 - **Setup:** install [Claude](https://claude.com/download) or [Antigravity](https://antigravity.google/download), sign in once, and ZEHEN finds it.
 - **Good to know:** this works the app through Windows UI Automation, the same way a screen reader does. Anthropic and Google don't officially support that, so check their terms of use before relying on it.
 
+### Let Claude, Antigravity or Cursor Use ZEHEN (MCP)
+
+ZEHEN is also an [MCP](https://modelcontextprotocol.io) server, so other AI apps can use her hands and eyes on your PC. Ask Claude Desktop "open Paint and draw a house" or ask Antigravity "check what's on my screen", and they work through ZEHEN.
+
+1. Print your connection block: `python zehen.py --mcp-config` (run it in the ZEHEN folder; an installed copy lives in `%LOCALAPPDATA%\ZEHEN`).
+2. Paste the `zehen` entry into the app's MCP settings: **Claude Desktop** › Settings › Developer › Edit Config; **Antigravity** › MCP Servers › Manage › View raw config; **Cursor** › `~/.cursor/mcp.json`; **Claude Code**: `claude mcp add zehen -- <python> <path>\zehen.py --mcp`.
+3. Restart the app.
+
+Tools: `open_app`, `open_url`, `search_web`, `type_text`, `press_keys`, `click_text`, `read_screen`, `screenshot`, `ui_map`, `click_element`, `fill_field`, `focus_window`, `switch_to`, `window`, `scroll`, `media`, `volume`, `run_powershell` and `draw`. ZEHEN's safety rules still apply: disk formats and similar commands are blocked, and deleting, killing processes or shutting down needs the user's OK first. It runs from the Python version of ZEHEN (ZEHEN-Setup.exe or from source).
+
 ### Choose Your AI Brain (Cloud, Local Server, or Built-In Offline)
 
 | | Cloud or Local API Key (`llm`) | Built-In Offline Brain |

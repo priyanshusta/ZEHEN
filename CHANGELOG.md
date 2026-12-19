@@ -4,6 +4,11 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+### Added
+- ZEHEN is an MCP server: `python zehen.py --mcp`. Claude Desktop, Claude Code, Antigravity, Cursor and other MCP
+  apps can open apps, click, type, read and see the screen, run PowerShell and draw through ZEHEN, with her safety
+  rules (blocked and confirm-first commands) intact. `python zehen.py --mcp-config` prints the block to paste in.
+
 ## [0.5.8] - 2026-12-18
 
 ### Added

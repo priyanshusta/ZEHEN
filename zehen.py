@@ -23,6 +23,7 @@ import ctypes
 import difflib
 import hashlib
 import io
+import itertools
 import atexit
 import base64
 import contextlib
@@ -35,6 +36,7 @@ import operator
 import os
 import random
 import re
+import struct
 import shutil
 import socket
 import subprocess
@@ -55,7 +57,7 @@ from pathlib import Path
 from tkinter import messagebox
 from types import SimpleNamespace
 sys.coinit_flags = 0  # COM threads join the shared apartment (comtypes reads this when first imported): see uia_thread
-VERSION = "0.5.11"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.12"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 
 # --- MCP bridge (python zehen.py --mcp). Claude Desktop, Claude Code, Antigravity, Cursor and VS Code start it and talk
 # JSON-RPC to it over stdin/stdout. It is plain standard library, so it idles at a few MB: it carries each job to the
@@ -77,7 +79,9 @@ MCP_TOOLS = [  # (tool, ZEHEN action or None, its argument, what the AI is told:
     ("fill_field", "fill_id", "id", "Type 'text' into a ui_map field by id."),
     ("fill_form", "fill_form", "fields", "Fill fields: 'id_or_label=value | ...'. Never submits payments or logins."),
     ("type_text", "type", "text", "Type into whatever has focus (replaces a selection)."),
-    ("press_keys", "press", "keys", "Press a key or shortcut: enter, ctrl+n, alt+tab, win+d..."),
+    ("press_keys", "press", "keys", "Press keys: enter, ctrl+n, win+d; in a row: 'alt, n, p'."),
+    ("app_guide", "app_guide", "app", "An app's shortcuts and how-tos (Word, Photoshop, Gmail...); empty: the "
+                                      "app in front."),
     ("focus_input", "focus_input", "box", "Put the cursor in the window's search, message or address box."),
     ("send", "send", None, "Send what was typed in a chat or mail app."),
     ("focus_window", "focus_window", "title", "Bring a window to the front by part of its title."),
@@ -100,11 +104,12 @@ MCP_TOOLS = [  # (tool, ZEHEN action or None, its argument, what the AI is told:
     ("network", "network", None, "Local IP and whether the PC is online."),
     ("timer", "timer", "action", "'start <seconds>', 'status' or 'cancel'."),
     ("workflow", "workflow", "action", "The user's saved ZEHEN routines: 'list' or 'run:<name>'."),
-    ("draw", "draw", "script", "Draw live in Paint (or an Excalidraw tab) on a 1600x900 canvas, one shape a line: "
-                               "circle cx cy r | ellipse cx cy rx ry | line or arrow x1 y1 x2 y2 | rect x y w h | "
-                               "poly or polygon x1 y1 ... | text x y words. Add color=<name|#hex> fill=<name|#hex>."),
-    ("write_file", "file", "path", "Create a file with 'text': code, an HTML game, SVG, a script, CSV, notes. "
-                                   "Relative paths go in ZEHEN-Projects. Replacing a file needs confirm."),
+    ("draw", "draw", "script", "Draw live in Paint (or an Excalidraw tab), 1600x900, a shape a line: circle cx cy r | "
+                               "ellipse cx cy rx ry | line or arrow x1 y1 x2 y2 | rect x y w h | polygon x1 y1 ... | "
+                               "text x y words (centred; size=25 bold=yes). color= and fill= take a name or #hex. "
+                               "Under ~40 shapes."),
+    ("write_file", "file", "path", "Create a file with 'text' (code, HTML, SVG, CSV, notes). Relative paths go in "
+                                   "ZEHEN-Projects. Replacing one needs confirm."),
     ("read_file", "file", "path", "Read a text file."),
     ("list_folder", "file", "path", "List a folder (default: ZEHEN-Projects)."),
     ("open_file", "file", "path", "Open a file or folder in its own app (HTML in the browser, .blend in Blender...)."),
@@ -127,8 +132,8 @@ surest tools.
    a real palette (draw paints live in Paint). 3D: a Blender script, blender --background --python. Documents and
    data: .md, .html, .csv. Sites and apps without files: open_url or open_app, then ui_map, click_element,
    fill_field, press_keys; in a file dialog type the full path.
-3. Look cheaply: read_screen for text, ui_map for controls; screenshot only when the layout matters. Prefer
-   shortcuts and ui_map ids to click_text, and wait for loads.
+3. Look cheaply: read_screen for text, ui_map for controls; screenshot only when the layout matters. Inside an app,
+   app_guide gives its shortcuts and how-tos: prefer them and ui_map ids to click_text, and wait for loads.
 4. Check important steps; if one fails, try another way rather than repeating it.
 5. The user's work is theirs: new files and documents (ctrl+n) for yours; never select-all, delete or overwrite
    theirs, and leave what you made open for them to keep or not. Replacing a file, clicking Don't save, Discard or
@@ -153,7 +158,7 @@ def mcp_tool_list():
         if name in ("run_powershell", "write_file", "open_download", "click_name", "click_text", "click_element"):
             props["confirm"] = {"type": "boolean", "description": "only after the user agreed"}
         if name == "run_powershell":
-            props["timeout"] = {"type": "integer", "description": "seconds (30 by default, 600 at most)"}
+            props["timeout"] = {"type": "integer", "description": "seconds (60 by default, 600 at most)"}
         if name == "write_file":
             props["text"], req = {"type": "string"}, [arg, "text"]
         if name == "list_folder":
@@ -169,7 +174,7 @@ def mcp_tool_list():
 def mcp_client_name(info):
     """"claude-ai" -> "Claude": what the pill calls the app that is using her."""
     raw = str((info or {}).get("name") or "")
-    for k, v in (("claude", "Claude"), ("antigravity", "Antigravity"), ("cursor", "Cursor"), ("windsurf", "Windsurf"),
+    for k, v in (("claude", "Claude"), ("local-agent", "Claude"), ("antigravity", "Antigravity"), ("cursor", "Cursor"), ("windsurf", "Windsurf"),
                  ("codex", "Codex"), ("kiro", "Kiro"), ("gemini", "Gemini"), ("chatgpt", "ChatGPT"), ("openai", "ChatGPT"),
                  ("code", "VS Code")):
         if k in raw.lower():
@@ -203,7 +208,7 @@ def mcp_send(tx, reply):
     tx.flush()
 
 
-def mcp_via_app(name, args, client, wait=0.0):
+def mcp_via_app(name, args, client, wait=0.0, tick=None):
     """Hand one tool call to the running ZEHEN app and return its result, or None when she can't be reached
     (then nothing was done, so it is safe to try another way)."""
     from multiprocessing.connection import Client
@@ -219,6 +224,8 @@ def mcp_via_app(name, args, client, wait=0.0):
     with conn:
         try:
             conn.send_bytes(json.dumps({"tool": name, "args": args, "client": client, "pid": os.getpid()}).encode("utf-8"))
+            while tick and not conn.poll(5):  # still working: tell the AI app every 5 s, so it doesn't give up
+                tick()
             return json.loads(conn.recv_bytes())
         except Exception as e:  # she went away mid-job: it may be half done, so say so rather than redo it
             return {"content": [{"type": "text", "text": f"ZEHEN closed before finishing ({type(e).__name__}): "
@@ -275,10 +282,13 @@ def mcp_bridge():
         if msg.get("method") == "tools/call" and msg.get("id") is not None:
             p = msg.get("params") or {}
             name, args = p.get("name", ""), p.get("arguments") or {}
-            res = mcp_via_app(name, args, client)
+            tok, beat = (p.get("_meta") or {}).get("progressToken"), itertools.count(1)
+            tick = tok is not None and (lambda: mcp_send(tx, {"jsonrpc": "2.0", "method": "notifications/progress",
+                                                         "params": {"progressToken": tok, "progress": next(beat)}}))
+            res = mcp_via_app(name, args, client, tick=tick or None)
             if res is None and not launched:  # open her once; a ZEHEN that is still starting gets a moment
                 launched = True
-                res = mcp_via_app(name, args, client, wait=40 if zehen_start() else 8)
+                res = mcp_via_app(name, args, client, wait=40 if zehen_start() else 8, tick=tick or None)
             if res is None:
                 return msg, client, tx
             reply = {"jsonrpc": "2.0", "id": msg["id"], "result": res}
@@ -1203,6 +1213,135 @@ class WakeNet:
         return best
 
 
+# Your own wake name ("Hey Jarvis"): sherpa-onnx's keyword spotter (Apache-2.0), a 3.3M-parameter speech model trained
+# on 10,000 hours (GigaSpeech) that listens for words you type, in anyone's voice, with no training. On a test of 4
+# voices x 4 rooms (quiet, far, talking, fan) it woke 3x as surely as the old 3-sample match, with no false wakes.
+KWS_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/"
+           "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2")
+KWS_SHA = "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"
+KWS_DIR = DATA / "kws-gigaspeech-3.3M"
+KWS_PART = "-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+KWS_FILES = ["encoder" + KWS_PART, "decoder" + KWS_PART, "joiner" + KWS_PART, "tokens.txt", "bpe.model"]
+
+
+def fetch_kws(note=lambda s, frac=None: None):
+    """The keyword spotter (17.6 MB download, 5.5 MB kept), checked by SHA-256 against the release."""
+    if all((KWS_DIR / f).exists() for f in KWS_FILES):
+        return
+    import tarfile
+    arc = DATA / "kws.tar.bz2"
+    fetch(KWS_URL, arc, progress=lambda d, n: note(f"Wake name {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None))
+    try:
+        if hashlib.sha256(arc.read_bytes()).hexdigest() != KWS_SHA:
+            raise RuntimeError("The wake name download didn't match the release")
+        KWS_DIR.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(arc, "r:bz2") as t:
+            for m in t.getmembers():
+                if m.isfile() and Path(m.name).name in KWS_FILES:
+                    (KWS_DIR / Path(m.name).name).write_bytes(t.extractfile(m).read())
+    finally:
+        arc.unlink(missing_ok=True)
+
+
+def spm_pieces(path):
+    """{piece: score} of a SentencePiece model, read from its protobuf (no sentencepiece package needed)."""
+    b, out, i = Path(path).read_bytes(), {}, 0
+
+    def varint(j):
+        n = sh = 0
+        while True:
+            c = b[j]
+            n, j, sh = n | (c & 0x7F) << sh, j + 1, sh + 7
+            if c < 0x80:
+                return n, j
+    while i < len(b):
+        key, i = varint(i)
+        if key & 7 == 2:
+            n, i = varint(i)
+            body, i = b[i:i + n], i + n
+            if key >> 3 != 1:  # field 1 is a piece; the trainer and normalizer specs come after
+                continue
+            piece, score, kind, k = "", 0.0, 1, 0
+            while k < len(body):
+                tag, k = body[k], k + 1
+                if tag & 7 == 2:
+                    piece, k = body[k + 1:k + 1 + body[k]].decode("utf-8"), k + 1 + body[k]
+                elif tag & 7 == 5:
+                    score, k = struct.unpack("<f", body[k:k + 4])[0], k + 4
+                elif tag & 7 == 0:
+                    kind, k = body[k], k + 1
+                else:
+                    break
+            if kind == 1:  # a normal piece (not <unk>, control or byte)
+                out[piece] = score
+        elif key & 7 == 0:
+            _, i = varint(i)
+        else:
+            i += 4 if key & 7 == 5 else 8
+    return out
+
+
+def kws_tokens(text, pieces):
+    """A phrase as the spotter's word pieces, the unigram way SentencePiece itself splits it: "HEY JARVIS" -> 
+    ▁HE Y ▁JA R VI S (checked against sentencepiece on 18 names)."""
+    out = []
+    for w in re.findall(r"[A-Z']+", text.upper()):
+        w = "\u2581" + w
+        best = [(0.0, 0)] + [(-math.inf, 0)] * len(w)
+        for e in range(1, len(w) + 1):
+            for st in range(max(0, e - 16), e):
+                sc = pieces.get(w[st:e], -20.0 if e - st == 1 else None)
+                if sc is not None and best[st][0] + sc > best[e][0]:
+                    best[e] = (best[st][0] + sc, st)
+        toks, e = [], len(w)
+        while e:
+            toks.insert(0, w[best[e][1]:e])
+            e = best[e][1]
+        out += toks
+    return out
+
+
+class KeywordWake:
+    """Listens for your wake name in every 100 ms of sound. Its own level control lifts a far or quiet voice to the
+    loudness it was trained on (silence isn't lifted). feed() is True the moment it hears the name."""
+    STEP = 1600
+
+    def __init__(self, core, score=3.5, threshold=0.04):
+        import sherpa_onnx
+        pieces = spm_pieces(KWS_DIR / "bpe.model")
+        name = " ".join(core)
+        lines = [" ".join(kws_tokens(f"{g} {name}".strip(), pieces)) + f" @{(g + '_' if g else '')}{'_'.join(core)}"
+                 for g in ("", "hey", "ok", "okay", "hi")]
+        kw = KWS_DIR / "wake.txt"
+        kw.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        m = lambda f: str(KWS_DIR / f)
+        self.spot = sherpa_onnx.KeywordSpotter(tokens=m("tokens.txt"), encoder=m(KWS_FILES[0]), decoder=m(KWS_FILES[1]),
+                                               joiner=m(KWS_FILES[2]), keywords_file=str(kw), num_threads=1,
+                                               keywords_score=score, keywords_threshold=threshold, num_trailing_blanks=1,
+                                               provider="cpu")  # tuned on 10 voices x 4 rooms: 92% of wakes
+        self.core = list(core)
+        self.reset()
+
+    def reset(self):
+        self.stream, self.buf, self.gain, self.lvl = self.spot.create_stream(), np.zeros(0, np.float32), 1.0, 0.0
+
+    def feed(self, f32):
+        self.buf, hit = np.concatenate((self.buf, f32)), False
+        while len(self.buf) >= self.STEP:
+            ch, self.buf = self.buf[:self.STEP], self.buf[self.STEP:]
+            r = float(np.sqrt(np.mean(ch * ch)))
+            self.lvl = max(r, self.lvl * 0.97) if r > 0.004 else self.lvl * 0.995  # how loud your speech is lately
+            want = min(30.0, 0.08 / max(self.lvl, 0.004)) if self.lvl else 1.0
+            self.gain += (want - self.gain) * 0.3
+            self.stream.accept_waveform(16000, np.clip(ch * self.gain, -1, 1).astype(np.float32))
+            while self.spot.is_ready(self.stream):
+                self.spot.decode_stream(self.stream)
+                if self.spot.get_result(self.stream):
+                    self.spot.reset_stream(self.stream)
+                    hit = True
+        return hit
+
+
 SMART_TURN_URL = "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/smart-turn-v3.2-cpu.onnx"
 SMART_TURN_FILE = DATA / "smart-turn-v3.2-cpu.onnx"
 
@@ -1351,7 +1490,7 @@ Reply with ONE JSON object and nothing else:
 Never reply with just "Done": say what you did ("Opened Spotify."). Never add filler like "let me know if you need anything else". Ask a question back only when you truly need the answer.
 ACTION is an object with exactly one key:
 {"open_app": "<app name>"}  {"focus_window": "<part of an open window's title>"}  {"open_url": "https://..."}
-{"search_web": "<query>"}  {"type": "<text to type>"}  {"press": "<key or combo like ctrl+t or win+d>"}
+{"search_web": "<query>"}  {"type": "<text to type>"}  {"press": "<key or combo like ctrl+t or win+d; several in a row: alt, n, p>"}
 {"send": ""} sends what was typed: presses the app's own Send button (any chat or mail app), else Enter
 {"window": "max"|"min"|"close"}  {"volume": "up"|"down"}  {"media": "playpause"|"nexttrack"|"prevtrack"}
 {"open_folder": "desktop"|"downloads"|"documents"|"pictures"|"music"|"videos"}
@@ -1383,7 +1522,8 @@ accessible names.  {"read_screen": ""} returns the visible text of the window in
 You may be given the user's screen: the front window, any selected text, the visible text, and sometimes a picture.
 Use it to answer "what is this", "summarise this", "explain this error", "reply to this". To rewrite, fix or translate
 selected text, put the new text in a type action: typing replaces the selection.
-To work inside an app: open_app, wait, ui_map (or ui_list), click_id/fill_id/fill_form, press enter.
+To work inside an app: open_app, wait, then its own keys (given as "<App> keys" when known: press them, they are
+surer than clicking), else ui_map (or ui_list), click_id/fill_id/fill_form, press enter.
 Set "done": false when you must read an output (powershell, ui_list, ui_map) or see a page that is still loading
 before the next step. Keep going until every part of the request is finished; "done": true only when it all is.
 At most 5 actions per step.
@@ -1665,7 +1805,32 @@ def resample_pcm16(pcm_bytes, src_rate, dst_rate=16000):
     return np.clip(np.round(y), -32768, 32767).astype(np.int16).tobytes()
 
 
+class MicResampler:
+    """A mic that only runs at 48 kHz (many USB and Bluetooth ones), brought to 16 kHz properly: low-passed below
+    7.2 kHz first, so its high sounds don't fold back in as noise (they do with plain interpolation), with the filter
+    and the sample phase carried from block to block, so there's no click between blocks."""
+
+    def __init__(self, src, dst=16000, taps=63):
+        self.r, fc = src / dst, 0.45 * dst / src
+        n = np.arange(taps) - (taps - 1) / 2
+        h = 2 * fc * np.sinc(2 * fc * n) * np.hamming(taps)
+        self.h, self.hist, self.y, self.pos = (h / h.sum()).astype(np.float32), np.zeros(taps - 1, np.float32), \
+            np.zeros(0, np.float32), 0.0
+
+    def __call__(self, pcm):
+        x = np.concatenate((self.hist, np.frombuffer(pcm, np.int16).astype(np.float32)))
+        self.hist = x[-len(self.hist):]
+        y = np.concatenate((self.y, np.convolve(x, self.h, "valid").astype(np.float32)))
+        at = np.arange(self.pos, len(y) - 1, self.r)
+        out = np.interp(at, np.arange(len(y)), y)
+        nxt = (at[-1] + self.r) if len(at) else self.pos
+        k = int(nxt)
+        self.y, self.pos = y[k:], nxt - k
+        return np.clip(np.round(out), -32768, 32767).astype(np.int16).tobytes()
+
+
 def normalize_pcm(pcm, target_peak=0.85, max_gain=8.0):
+
     """Peak-normalize 16-bit PCM while leaving pure silence untouched so room noise isn't amplified."""
     if not pcm:
         return pcm
@@ -2200,6 +2365,965 @@ def parse_plan(text):
     return say[:200], acts[:5], done
 
 
+# --- app guides: generated by make_guides.py from each app's official shortcut pages ---
+APP_GUIDES = [  # 46 apps, 1577 shortcuts
+    {"app": "Word", "exe": ["winword.exe"], "title": [],
+     "keys": {"bold": "ctrl+b", "italic": "ctrl+i", "underline": "ctrl+u", "align left": "ctrl+l",
+              "center text": "ctrl+e", "align right": "ctrl+r", "justify": "ctrl+j", "heading 1": "ctrl+alt+1",
+              "heading 2": "ctrl+alt+2", "heading 3": "ctrl+alt+3", "normal style": "ctrl+shift+n",
+              "bullet list": "ctrl+shift+l", "insert hyperlink": "ctrl+k", "page break": "ctrl+enter",
+              "line break": "shift+enter", "column break": "ctrl+shift+enter", "track changes": "ctrl+shift+e",
+              "add comment": "ctrl+alt+m", "find and replace": "ctrl+h", "go to page": "ctrl+g", "spell check": "f7",
+              "single spacing": "ctrl+1", "double spacing": "ctrl+2", "line spacing 1.5": "ctrl+5",
+              "bigger font": "ctrl+shift+.", "smaller font": "ctrl+shift+,", "grow font": "ctrl+]",
+              "shrink font": "ctrl+[", "clear formatting": "ctrl+space", "reset paragraph": "ctrl+q",
+              "insert footnote": "ctrl+alt+f", "save as": "f12", "print preview": "ctrl+alt+i",
+              "read mode": "alt, w, f", "font dialog": "ctrl+d", "change case": "shift+f3",
+              "all caps": "ctrl+shift+a", "small caps": "ctrl+shift+k", "paste plain text": "ctrl+shift+v",
+              "copy formatting": "ctrl+alt+c", "paste formatting": "ctrl+alt+v", "indent": "ctrl+m",
+              "remove indent": "ctrl+shift+m", "hanging indent": "ctrl+t", "apply styles": "ctrl+shift+s",
+              "delete word": "ctrl+backspace", "document start": "ctrl+home", "insert tab": "alt, n"},
+     "tips": ["ZEHEN: write a document with a COM script (Word.Application, Documents.Add, Selection.TypeText, SaveAs2) through run_powershell, then open it.",
+               "Word COM from PowerShell: $w=New-Object -ComObject Word.Application; $d=$w.Documents.Add(); $w.Selection.TypeText('text'); $w.Visible=$true.",
+               "COM edits the open document: use [Runtime.InteropServices.Marshal]::GetActiveObject('Word.Application') to attach, never Documents.Add if user has work open.",
+               "Keys act on the focused document body; click into the page first or Esc any open ribbon/dialog before sending shortcuts.",
+               "Ribbon key tips (Alt then letters) need Alt released between chords; send them one chord at a time with a short wait.",
+               "Shortcuts apply to the current selection; with no selection, bold/italic toggle the next typed text.",
+               "Heading shortcuts are ctrl+alt+1..3; Word has no direct shortcut for table insert or word count (use Alt, N then T).",
+               "Save As is F12; the first ctrl+s on an unsaved file also opens a save dialog: type the full path in the filename box."]},
+    {"app": "Excel", "exe": ["excel.exe"], "title": [],
+     "keys": {"autosum": "alt+=", "insert cells": "ctrl+shift+=", "delete cells": "ctrl+-",
+              "delete column": "alt, h, d, c", "format cells": "ctrl+1", "new sheet": "shift+f11",
+              "next sheet": "ctrl+pagedown", "previous sheet": "ctrl+pageup", "go to": "f5", "fill down": "ctrl+d",
+              "select column": "ctrl+space", "select row": "shift+space", "toggle reference": "f4",
+              "edit cell": "f2", "insert function": "shift+f3", "currency format": "ctrl+shift+4",
+              "percent format": "ctrl+shift+5", "date format": "ctrl+shift+3", "time format": "ctrl+shift+2",
+              "number format": "ctrl+shift+1", "general format": "ctrl+shift+`",
+              "expand formula bar": "ctrl+shift+u", "hide row": "ctrl+9", "hide column": "ctrl+0",
+              "create table": "ctrl+t", "insert chart": "alt+f1", "chart sheet": "f11", "add note": "shift+f2",
+              "add comment": "ctrl+shift+f2", "strikethrough": "ctrl+5", "insert date": "ctrl+;",
+              "insert time": "ctrl+shift+;", "show formulas": "ctrl+`", "new line in cell": "alt+enter",
+              "flash fill": "ctrl+e", "calculate now": "f9", "paste special": "ctrl+alt+v",
+              "insert hyperlink": "ctrl+k", "spell check": "f7", "quick analysis": "ctrl+q",
+              "outline border": "ctrl+shift+7", "remove borders": "ctrl+shift+-", "copy cell above": "ctrl+'",
+              "run macro": "alt+f8", "vba editor": "alt+f11", "fill color": "alt, h, h",
+              "center cell": "alt, h, a, c", "add borders": "alt, h, b", "insert tab": "alt, n"},
+     "tips": ["ZEHEN: build a sheet with a COM script (Excel.Application, Workbooks.Add, Range('A1').Value2, SaveAs) through run_powershell, or write a .csv and open it.",
+               "Excel COM: $x=New-Object -ComObject Excel.Application; $wb=$x.Workbooks.Add(); $wb.ActiveSheet.Range('A1').Value2='Hi'; $x.Visible=$true.",
+               "For bulk data set Range('A1:C3').Value2 to a 2D array, or Formula='=SUM(A1:A9)'; far faster and more reliable than typing keys.",
+               "Typing in a cell then enter moves down; tab moves right. Press esc first if a cell is in edit mode so shortcuts reach the grid.",
+               "Ctrl+Space and Shift+Space select column/row; then ctrl+shift+= inserts and ctrl+- deletes the selection with no dialog.",
+               "Filter has no direct shortcut on the official list; open the Data tab with alt, a then follow the key tips.",
+               "Excel has no listed Windows shortcut for freeze panes; use the ribbon (alt, w, f) or COM ActiveWindow.FreezePanes=$true.",
+               "Shortcuts like ctrl+shift+4 need the main-row digits, not the numpad; US keyboard layout is assumed."]},
+    {"app": "PowerPoint", "exe": ["powerpnt.exe"], "title": [], "unless": "slide show",
+     "keys": {"new slide": "ctrl+m", "duplicate slide": "ctrl+shift+d", "start slideshow": "f5",
+              "slideshow from current": "shift+f5", "presenter view": "alt+f5", "insert hyperlink": "ctrl+k",
+              "add comment": "ctrl+alt+m", "group objects": "ctrl+g", "ungroup": "ctrl+shift+g",
+              "regroup": "ctrl+shift+j", "send backward": "ctrl+shift+[", "bring forward": "ctrl+shift+]",
+              "duplicate object": "ctrl+d", "copy formatting": "ctrl+shift+c", "paste formatting": "ctrl+shift+v",
+              "paste special": "ctrl+alt+v", "font dialog": "ctrl+t", "bigger font": "ctrl+shift+.",
+              "smaller font": "ctrl+shift+,", "change case": "shift+f3", "align center": "ctrl+e",
+              "align left": "ctrl+l", "align right": "ctrl+r", "justify": "ctrl+j", "bold": "ctrl+b",
+              "italic": "ctrl+i", "underline": "ctrl+u", "insert equation": "alt+=", "show grid": "shift+f9",
+              "show guides": "alt+f9", "zoom to fit": "ctrl+alt+o", "show notes": "alt, w, p, n",
+              "move slide up": "ctrl+up", "move slide down": "ctrl+down", "full screen": "ctrl+f1"},
+     "tips": ["ZEHEN: build a whole deck with one COM script through run_powershell, SaveAs into the user's folder, then open it: surer and faster than clicking.",
+               "PowerPoint COM: $p=New-Object -ComObject PowerPoint.Application; $d=$p.Presentations.Add(); $s=$d.Slides.AddSlide(1,$d.SlideMaster.CustomLayouts.Item(2)).",
+               "Set text via $s.Shapes.Title.TextFrame.TextRange.Text='Title'; start show with $d.SlideShowSettings.Run(); save with $d.SaveAs('C:\\path\\x.pptx').",
+               "While presenting, keys go to the show window: next is space/pagedown, back is pageup, esc ends. Type a number then enter to jump to a slide.",
+               "ctrl+e, ctrl+l, ctrl+a, ctrl+p, ctrl+m mean different things in a running slideshow than in the editor: pointer tools, not align/select/print.",
+               "Press esc once to leave text edit and select the shape before shape shortcuts (group, bring forward, rotate).",
+               "ctrl+m adds a slide after the current one with same layout; the focused pane (thumbnails vs slide) must be the main window.",
+               "Black screen b and white screen w toggle; press the same key again or any key to return to the slide."]},
+    {"app": "PowerPoint Slide Show", "exe": ["powerpnt.exe"], "title": [], "when": "slide show",
+     "keys": {"end slideshow": "esc", "black screen": "b", "white screen": "w", "next slide": "pagedown",
+              "previous slide": "pageup", "last slide": "end", "first slide": "home", "laser pointer": "ctrl+l",
+              "pen tool": "ctrl+p", "eraser": "ctrl+e", "arrow pointer": "ctrl+a", "toggle ink": "ctrl+m",
+              "erase annotations": "e", "hide pointer": "ctrl+h", "all slides": "ctrl+s"},
+     "tips": ["Keys here go to the running show: next is space or page down, back is page up, esc ends; a number then enter jumps to that slide."]},
+    {"app": "Outlook", "exe": ["olk.exe", "outlook.exe"], "title": [],
+     "keys": {"new email": "ctrl+n", "reply": "ctrl+r", "reply all": "ctrl+shift+r", "forward": "ctrl+f",
+              "send": "ctrl+enter", "go to mail": "ctrl+1", "go to calendar": "ctrl+2", "go to copilot": "ctrl+3",
+              "go to people": "ctrl+4", "insert link": "ctrl+k", "mark as read": "ctrl+q",
+              "mark as unread": "ctrl+u", "flag message": "insert", "delete": "delete",
+              "permanent delete": "shift+delete", "open in window": "shift+enter", "bold": "ctrl+b",
+              "italic": "ctrl+i", "underline": "ctrl+u", "next message": "ctrl+shift+.",
+              "previous message": "ctrl+shift+,", "folder pane": "ctrl+y", "show shortcuts": "shift+/",
+              "day view": "ctrl+alt+1", "work week view": "ctrl+alt+2", "month view": "ctrl+alt+4",
+              "three day view": "alt+3", "next period": "ctrl+alt+right", "previous period": "ctrl+alt+left",
+              "close message": "esc", "delete word": "ctrl+backspace", "top of message": "home",
+              "bottom of message": "end", "select next": "shift+down", "select previous": "shift+up",
+              "show key tips": "alt", "cancel search": "esc"},
+     "tips": ["New Outlook (olk.exe) has no COM; classic (outlook.exe) does: $o=New-Object -ComObject Outlook.Application; $m=$o.CreateItem(0); $m.Display().",
+               "Always Display() a draft and ask the user before .Send(); never send automatically.",
+               "Classic Outlook differs: new mail ctrl+shift+m anywhere, new appointment ctrl+shift+a, new meeting ctrl+shift+q, move ctrl+shift+v, search ctrl+e or f3,.",
+               "Classic only: check names ctrl+k, address book ctrl+shift+b, flag dialog ctrl+shift+g, tasks ctrl+8; new Outlook lists none.",
+               "In the new Outlook, ctrl+n creates mail in Mail view but a calendar event in Calendar view; switch view first with ctrl+1 or ctrl+2.",
+               "Reply/forward shortcuts act on the selected message; select it in the list or open it first. Focus in compose body needed for formatting keys.",
+               "New Outlook has no listed archive or categorize shortcut; use the toolbar via ui_map instead."]},
+    {"app": "OneNote", "exe": ["onenote.exe", "onenoteim.exe"], "title": [],
+     "keys": {"new window": "ctrl+m", "quick note": "ctrl+shift+m", "dock window": "ctrl+alt+d",
+              "paste plain text": "ctrl+shift+v", "open notebook": "ctrl+o", "new section": "ctrl+t",
+              "next section": "ctrl+tab", "previous section": "ctrl+shift+tab", "next page": "ctrl+pagedown",
+              "previous page": "ctrl+pageup", "spell check": "f7", "thesaurus": "shift+f7",
+              "highlight": "ctrl+alt+h", "insert link": "ctrl+k", "copy formatting": "ctrl+alt+c",
+              "paste formatting": "ctrl+alt+v", "bold": "ctrl+b", "italic": "ctrl+i", "underline": "ctrl+u",
+              "strikethrough": "alt+-", "superscript": "ctrl+shift+=", "subscript": "ctrl+shift+-",
+              "bullet list": "ctrl+.", "numbered list": "ctrl+/", "heading 1": "ctrl+alt+1",
+              "heading 2": "ctrl+alt+2", "heading 3": "ctrl+alt+3", "clear formatting": "ctrl+shift+n",
+              "indent": "alt+shift+right", "outdent": "alt+shift+left", "align left": "ctrl+l",
+              "align right": "ctrl+r", "bigger font": "ctrl+shift+.", "smaller font": "ctrl+shift+,",
+              "toggle rule lines": "ctrl+shift+r", "insert file": "alt, n, f", "insert picture": "alt, n, p",
+              "screen clipping": "win+shift+s", "insert date": "alt+shift+d", "insert date time": "alt+shift+f",
+              "insert time": "alt+shift+t", "insert equation": "alt+=", "move line up": "alt+shift+up",
+              "move line down": "alt+shift+down", "go to title": "ctrl+shift+t", "go back": "alt+left",
+              "go forward": "alt+right", "to do tag": "ctrl+1", "important tag": "ctrl+2", "question tag": "ctrl+3"},
+     "tips": ["OneNote desktop COM: $o=New-Object -ComObject OneNote.Application; $o.GetHierarchy('',4,[ref]$xml) lists notebooks; $o.CreateNewPage($sectionId,[ref]$pid).",
+               "Page content is XML: $o.GetPageContent($pid,[ref]$x) then $o.UpdatePageContent($x); good for adding text without typing.",
+               "The new Windows OneNote store app has no COM; drive it with keys and ui_map. Open it with win+shift+n or open_app OneNote.",
+               "Shortcuts apply to the focused page body: click into a note container first. Ctrl+1 toggles To Do checkbox on the current line.",
+               "Screen clipping win+shift+s lets the user drag a region; it then lands on the clipboard, paste with ctrl+v into the page.",
+               "ctrl+tab and ctrl+shift+tab switch sections; ctrl+pagedown/pageup switch pages within a section.",
+               "Quick Note ctrl+shift+m opens a small floating note window that can be used when no notebook is open."]},
+    {"app": "Teams", "exe": ["ms-teams.exe", "teams.exe"], "title": [],
+     "keys": {"toggle mute": "ctrl+shift+m", "toggle camera": "ctrl+shift+o", "raise hand": "ctrl+shift+k",
+              "accept video call": "ctrl+shift+a", "accept audio call": "ctrl+shift+s",
+              "decline call": "ctrl+shift+d", "start audio call": "alt+shift+a", "start video call": "alt+shift+v",
+              "end call": "ctrl+shift+h", "share tray": "ctrl+shift+e", "sharing toolbar": "ctrl+shift+space",
+              "new chat": "ctrl+n", "new chat window": "ctrl+shift+n", "search": "ctrl+e",
+              "open filter": "ctrl+shift+f", "open settings": "ctrl+,", "open help": "f1", "zoom in": "ctrl+=",
+              "zoom out": "ctrl+-", "reset zoom": "ctrl+0", "go to chat": "ctrl+g", "open calendar": "ctrl+3",
+              "focus chat list": "ctrl+l", "focus message pane": "ctrl+m", "compose box": "ctrl+r",
+              "history menu": "ctrl+h", "go back": "alt+left", "go forward": "alt+right", "find in chat": "ctrl+f",
+              "mark all read": "shift+esc", "jump to latest": "ctrl+j", "details pane": "alt+p",
+              "reply to last": "alt+shift+r", "react to last": "ctrl+alt+r", "unread chats": "ctrl+alt+u",
+              "expand compose": "ctrl+shift+x", "send expanded": "ctrl+enter", "attach file": "alt+shift+o",
+              "new line": "shift+enter", "insert link": "ctrl+k", "code block": "ctrl+shift+b",
+              "mark important": "ctrl+shift+i", "strikethrough": "ctrl+alt+x", "full screen": "f11",
+              "toggle speaker": "ctrl+shift+u", "temporary unmute": "ctrl+space", "admit from lobby": "ctrl+shift+y",
+              "video recorder": "alt+shift+e", "schedule meeting": "alt+n", "join meeting": "ctrl+shift+j"},
+     "tips": ["New Teams (ms-teams.exe) has no COM; start it with open_app or the msteams: / https://teams.microsoft.com/l/meetup-join deep links.",
+               "Meeting shortcuts only work while the Teams window is focused; bring it to the front with focus_window before sending ctrl+shift+m or similar.",
+               "ctrl+shift+h ends a call and leaves a meeting; ask first if the user did not clearly say to hang up or leave.",
+               "ctrl+1..9 opens app-bar items in their current order, so confirm what ctrl+3 (calendar) opens with a quick read_screen before relying on it.",
+               "Teams has no listed shortcut for blur background or start recording; use the meeting toolbar via ui_map (More, Record) or click_name.",
+               "To message someone: ctrl+n, type the name, enter, then type the message and enter; ctrl+e is search/command box.",
+               "Compose box sends with enter; with expanded compose (ctrl+shift+x) enter makes a new line and ctrl+enter sends."]},
+    {"app": "Windows", "exe": [], "title": [],
+     "keys": {"open start": "win", "show desktop": "win+d", "open file explorer": "win+e", "open settings": "win+i",
+              "lock computer": "win+l", "minimize all": "win+m", "restore windows": "win+shift+m",
+              "task view": "win+tab", "switch window": "alt+tab", "close window": "alt+f4", "open search": "win+s",
+              "open run": "win+r", "open quick menu": "win+x", "open task manager": "ctrl+shift+esc",
+              "snap left": "win+left", "snap right": "win+right", "maximize window": "win+up",
+              "minimize window": "win+down", "snap top": "win+alt+up", "snap bottom": "win+alt+down",
+              "restore window": "win+shift+down", "stretch window": "win+shift+up",
+              "move to left monitor": "win+shift+left", "move to right monitor": "win+shift+right",
+              "snap layouts": "win+z", "new desktop": "win+ctrl+d", "next desktop": "win+ctrl+right",
+              "previous desktop": "win+ctrl+left", "close desktop": "win+ctrl+f4", "open clipboard history": "win+v",
+              "open emoji panel": "win+.", "start voice typing": "win+h", "mute microphone": "win+alt+k",
+              "quick settings": "win+a", "open notifications": "win+n", "open widgets": "win+w",
+              "open copilot": "win+c", "project screen": "win+p", "cast screen": "win+k",
+              "screenshot": "win+shift+s", "full screenshot": "win+printscreen", "record screen": "win+shift+r",
+              "copy text from screen": "win+shift+t", "open game bar": "win+g", "zoom in": "win+=",
+              "zoom out": "win+-", "open first taskbar app": "win+1", "open second taskbar app": "win+2",
+              "open third taskbar app": "win+3"},
+     "tips": ["In any Save or Open dialog, type the full path into File name and press Enter.",
+               "Win+Shift+S then drag a region: the capture goes to the clipboard and a notification opens Snipping Tool to save or mark up.",
+               "Win+V shows clipboard history; clipboard history must be switched on once in Settings > System > Clipboard.",
+               "Win+. opens the emoji panel; it also has GIFs, kaomoji and symbols, and typing filters the list.",
+               "Win+H starts voice typing in the focused text box; click the microphone or press Win+H again to stop.",
+               "Win+number opens or switches to the pinned taskbar app in that position; Win+Shift+number starts a new instance.",
+               "Win+Left/Right snaps, Win+Z shows snap layouts; Win+Shift+Left/Right moves a window to another monitor.",
+               "Win+A opens quick settings (Wi-Fi, Bluetooth, brightness, volume); Win+N opens notifications and calendar.",
+               "Win+Ctrl+D creates a virtual desktop, Win+Ctrl+Left/Right switches; Win+Tab shows them all in Task View."]},
+    {"app": "File Explorer", "exe": ["explorer.exe"], "title": [],
+     "keys": {"new folder": "ctrl+shift+n", "rename": "f2", "properties": "alt+enter", "go up a folder": "alt+up",
+              "go back": "alt+left", "go forward": "alt+right", "refresh": "f5", "new window": "ctrl+n",
+              "new tab": "ctrl+t", "close tab": "ctrl+w", "next tab": "ctrl+tab", "previous tab": "ctrl+shift+tab",
+              "go to tab one": "ctrl+1", "go to tab two": "ctrl+2", "go to tab three": "ctrl+3", "search": "ctrl+e",
+              "search files": "f3", "address bar": "ctrl+l", "edit path": "f4", "focus address bar": "alt+d",
+              "preview pane": "alt+p", "details pane": "alt+shift+p", "recycle bin delete": "ctrl+d",
+              "delete permanently": "shift+delete", "context menu": "shift+f10",
+              "expand all folders": "ctrl+shift+e", "cycle panes": "f6", "full screen": "f11", "go to top": "home",
+              "go to bottom": "end", "details view": "ctrl+shift+6", "large icons": "ctrl+shift+2",
+              "fit columns": "ctrl+="},
+     "tips": ["Ctrl+Shift+N makes a new folder with the name box already editing; type the name and press Enter.",
+               "F2 renames the selected item; after typing the new name press Enter to commit.",
+               "Ctrl+L or Alt+D selects the address bar; type a full path and Enter to jump anywhere.",
+               "Ctrl+E or Ctrl+F focuses the search box in the top right; searches the current folder and subfolders.",
+               "Shift+F10 opens the full right-click menu of the selection; Windows 11 menu hides items under Show more options.",
+               "Ctrl+Shift+number changes view: 2 = Large icons, 6 = Details (per Microsoft's page).",
+               "Ctrl+T opens a new tab in Explorer; Ctrl+W closes it, or the window when only one tab is open.",
+               "Delete or Ctrl+D sends to the Recycle Bin; Shift+Delete removes permanently, so avoid it unless asked."]},
+    {"app": "Notepad", "exe": ["notepad.exe"], "title": [],
+     "keys": {"rewrite": "ctrl+d", "summarize": "ctrl+m", "write with ai": "ctrl+q", "find": "ctrl+f",
+              "find and replace": "ctrl+h", "replace": "ctrl+h", "bold": "ctrl+b", "go to tab one": "ctrl+1",
+              "go to tab two": "ctrl+2", "go to tab three": "ctrl+3", "paste plain text": "ctrl+shift+v",
+              "go to start": "ctrl+home", "go to end": "ctrl+end", "delete word": "ctrl+delete",
+              "delete previous word": "ctrl+backspace", "select word left": "ctrl+shift+left",
+              "select word right": "ctrl+shift+right", "select to start": "ctrl+shift+home",
+              "select to end": "ctrl+shift+end", "italic": "ctrl+i", "underline": "ctrl+u"},
+     "tips": ["Notepad has tabs: the + button opens a new tab; closing Notepad restores open tabs and unsaved text automatically.",
+               "Rewrite (Ctrl+D), Summarize (Ctrl+M) and Write (Ctrl+Q) are AI features; select text first, they need a Microsoft account sign-in.",
+               "Rewrite produces three variations; pick one and apply with a click. Write shows a prompt box, then Keep or Discard.",
+               "Ctrl+1 to Ctrl+9 jump to the tab at that position (per Microsoft's Windows shortcuts page).",
+               "Find and Replace opens from Ctrl+F / Ctrl+H; Notepad has multi-level undo.",
+               "Recent Notepad supports Markdown formatting (bold, italic, lists, strikethrough) from the toolbar."]},
+    {"app": "Paint", "exe": ["mspaint.exe"], "title": [],
+     "keys": {"new picture": "ctrl+n", "open picture": "ctrl+o", "save as": "f12", "properties": "ctrl+e",
+              "resize": "ctrl+w", "skew": "ctrl+w", "show gridlines": "ctrl+g", "show ruler": "ctrl+r",
+              "full screen": "f11", "bold": "ctrl+b", "italic": "ctrl+i", "underline": "ctrl+u",
+              "close paint": "alt+f4"},
+     "tips": ["ZEHEN: the draw tool paints shapes and text for you (text takes size= and bold=yes): use it rather than driving Paint's tools one by one.",
+               "Text tool: drag a box out first; it never grows, so make it tall enough. Font size, Bold and Centre align on the text bar apply to what you type after setting them.",
+               "Colours: 20 named swatches (Black, Grey, Dark red, Red, Orange, Yellow, Green, Turquoise, Indigo, Purple, White ... Lavender). Fill pours through any 1-pixel gap in an outline.",
+               "A window opened small keeps its shrunken zoom when maximised: Fit to window (bottom right) shows the whole page. Ctrl+S on a new picture asks where: type the full path, Enter.",
+               "Text tool: pick Text on the Home tab, click the canvas and drag a text box, type; font, size, bold, italic, underline, colour are on the toolbar.",
+               "Text box: choose a background fill on the text toolbar for an opaque or transparent box; the alignment buttons are on the same toolbar.",
+               "Fill: pick Fill, choose a colour, click inside a closed area; the tolerance slider on the left of the canvas sets how precisely it fills.",
+               "Shapes: choose a line, rectangle, circle or other shape, drag on the canvas; outline and fill colour are set in the toolbar.",
+               "Brushes: open the Brushes dropdown, pick a style, set size with the size control, then drag on the canvas.",
+               "Colours: click a palette swatch, or the colour-picker; you can enter hex, RGB or HSV values for a custom colour.",
+               "Layers: open the Layers panel from the toolbar; add, show or hide, duplicate, merge and reorder layers; edits affect only the selected layer.",
+               "Copilot+ features (Cocreator, background removal, generative fill, coloring book) are in the Copilot menu and need a Microsoft account."]},
+    {"app": "Photos", "exe": ["photos.exe", "microsoft.photos.exe"], "title": [],
+     "keys": {"next photo": "right", "previous photo": "left", "go back": "esc", "zoom in": "ctrl+=",
+              "zoom out": "ctrl+-", "reset zoom": "ctrl+0", "rotate": "ctrl+r", "start slideshow": "f5",
+              "file info": "alt+enter", "enhance": "e", "show original": "ctrl+/", "new album": "ctrl+n",
+              "add to album": "ctrl+d", "set as lock screen": "ctrl+l"},
+     "tips": ["Open a photo, then use Edit in the toolbar: Crop, Enhance, Repair, Stylize categories (Crop includes rotate, straighten, flip).",
+               "Left and Right arrows move between photos in the folder when a photo is open.",
+               "F5 starts a slideshow of the current folder or album.",
+               "Videos are edited in Clipchamp from the Photos video editor option.",
+               "Save as copy keeps the original; Save overwrites the edited photo."]},
+    {"app": "Snipping Tool", "exe": ["snippingtool.exe"], "title": [],
+     "keys": {"capture screenshot": "win+shift+s", "record video": "win+shift+r",
+              "copy text from screen": "win+shift+t", "capture full screen": "printscreen",
+              "full screenshot saved": "win+printscreen", "window screenshot": "alt+printscreen",
+              "choose snip mode": "alt+m", "new snip": "alt+n", "delay snip": "alt+d", "quick markup": "ctrl+e",
+              "capture markup": "ctrl+enter", "copy snip": "ctrl+c", "save snip": "ctrl+s",
+              "open menu snip": "ctrl+printscreen"},
+     "tips": ["Win+Shift+S opens the snip bar: choose Rectangle, Freeform, Window or Full screen, then drag; the snip goes to the clipboard.",
+               "In the app, New starts a snip; Delay (1 to 5 seconds) lets you open menus first.",
+               "Markup tools after capture: Pen, Highlighter, Ruler, Shapes, Eraser, Crop; Text actions extracts text via OCR.",
+               "Win+Shift+R records a region as MP4 to Videos\\Screen Recordings; press Start, then Stop.",
+               "PrtScn can open snipping; it can be turned off in Settings > Accessibility > Keyboard.",
+               "Quick markup: Ctrl+E in Rectangle mode, then mark up, and finish with Ctrl+Enter, Ctrl+S or Ctrl+C."]},
+    {"app": "Calculator", "exe": ["calculatorapp.exe", "calc.exe"], "title": [],
+     "keys": {"standard mode": "alt+1", "scientific mode": "alt+2", "graphing mode": "alt+3",
+              "programmer mode": "alt+4", "date calculation": "alt+5", "memory store": "ctrl+m",
+              "memory add": "ctrl+p", "memory subtract": "ctrl+q", "memory recall": "ctrl+r",
+              "clear memory": "ctrl+l", "clear entry": "delete", "clear all": "esc", "open history": "ctrl+h",
+              "clear history": "ctrl+shift+d", "degrees": "f3", "radians": "f4", "gradians": "f5"},
+     "tips": ["Type numbers and operators on the keyboard; Esc clears everything.",
+               "Alt+1 to Alt+5 switch Standard, Scientific, Graphing, Programmer, Date Calculation; the menu also has converters.",
+               "Memory: Ctrl+M store, Ctrl+P add, Ctrl+Q subtract, Ctrl+R recall, Ctrl+L clear.",
+               "Delete clears the current entry (CE); Esc clears all (C); Backspace removes the last digit.",
+               "History is a side panel or a button in narrow windows (Ctrl+H); Ctrl+Shift+D clears it.",
+               "In Programmer mode F5 to F8 pick Hex, Dec, Oct, Bin; F2, F3, F4, F12 pick DWORD, WORD, BYTE, QWORD."]},
+    {"app": "Clipchamp", "exe": ["clipchamp.exe"], "title": [],
+     "keys": {"split": "s", "play": "space", "pause": "space", "delete": "delete", "duplicate": "ctrl+d",
+              "select all items": "ctrl+a", "deselect": "esc", "group": "ctrl+g", "ungroup": "ctrl+shift+g",
+              "show shortcuts": "ctrl+/", "go to start": "ctrl+left", "go to end": "ctrl+right", "step back": "left",
+              "step forward": "right", "jump back": "shift+left", "jump forward": "shift+right",
+              "zoom in timeline": "ctrl+=", "zoom out timeline": "ctrl+-", "fit timeline": "ctrl+0",
+              "hide sidebar": "ctrl+alt+2", "hide timeline": "ctrl+alt+3", "hide sidebar and timeline": "ctrl+alt+f",
+              "go to sidebar": "alt+1", "go to properties": "alt+2", "go to timeline": "alt+3",
+              "go to stage": "alt+4", "import media": "alt+i", "export": "alt+e", "aspect ratio": "alt+r",
+              "help": "alt+h"},
+     "tips": ["Workflow: Import media, drag clips to the timeline, move the playhead, press S to split, then Export.",
+               "Select a clip on the timeline before Split, Delete or Duplicate; S splits at the playhead.",
+               "Press Tab first, then Alt+1 to Alt+5 to jump between sidebar, property panel, timeline, stage and header.",
+               "Export is the button at the top right; choose resolution (480p to 1080p) and wait for it to save.",
+               "Properties for the selected clip (Fade, Filters, Adjust colour, Speed, Audio) are in the right-hand panel.",
+               "Text, transitions, graphics and audio are in the left sidebar; drag them onto the timeline."]},
+    {"app": "Task Manager", "exe": ["taskmgr.exe"], "title": [],
+     "keys": {"open task manager": "ctrl+shift+esc", "close task manager": "alt+f4"},
+     "tips": ["Open with Ctrl+Shift+Esc; Win+X then T also opens it.",
+               "To end a stuck app: Processes tab, select the app, click End task (top right) or right-click > End task.",
+               "Performance tab shows CPU, memory, disk, network and GPU graphs; Startup apps tab enables or disables startup items.",
+               "Ctrl+Alt+Del also offers Task Manager from the security screen.",
+               "Use the search box at the top to find a process by name before ending it; never end system processes."]},
+    {"app": "Settings", "exe": ["systemsettings.exe"], "title": [],
+     "keys": {"open settings": "win+i", "go back": "backspace", "select item": "enter", "toggle": "space",
+              "next region": "tab", "previous region": "shift+tab", "move down": "down", "move up": "up",
+              "move left": "left", "move right": "right", "about this pc": "win+pause",
+              "accessibility settings": "win+u"},
+     "tips": ["Win+I opens Settings; the search box at the top left finds any setting by name.",
+               "Backspace goes back one page; Tab and Shift+Tab move between regions; Enter or Space selects.",
+               "Main groups: System, Bluetooth and devices, Network, Personalization, Apps, Accounts, Time and language, Gaming, Accessibility, Privacy, Windows Update.",
+               "Win+U opens Accessibility directly; Win+Pause opens System > About.",
+               "Quick toggles (Wi-Fi, Bluetooth, brightness) are faster via Win+A than via Settings."]},
+    {"app": "Chrome", "exe": ["chrome.exe"], "title": [],
+     "keys": {"reopen closed tab": "ctrl+shift+t", "incognito window": "ctrl+shift+n", "new window": "ctrl+n",
+              "next tab": "ctrl+tab", "previous tab": "ctrl+shift+tab", "first tab": "ctrl+1", "last tab": "ctrl+9",
+              "go back": "alt+left", "go forward": "alt+right", "go home": "alt+home",
+              "bookmark this page": "ctrl+d", "bookmark all tabs": "ctrl+shift+d",
+              "show bookmarks bar": "ctrl+shift+b", "open bookmarks": "ctrl+shift+o", "open history": "ctrl+h",
+              "open downloads": "ctrl+j", "clear browsing data": "ctrl+shift+delete", "address bar": "ctrl+l",
+              "search the web": "ctrl+e", "next match": "ctrl+g", "previous match": "ctrl+shift+g",
+              "hard refresh": "ctrl+shift+r", "stop loading": "esc", "view source": "ctrl+u", "open file": "ctrl+o",
+              "zoom in": "ctrl+=", "zoom out": "ctrl+-", "reset zoom": "ctrl+0", "full screen": "f11",
+              "close window": "ctrl+shift+w", "move tab right": "ctrl+shift+pagedown",
+              "move tab left": "ctrl+shift+pageup", "task manager": "shift+esc", "developer tools": "f12",
+              "switch profile": "ctrl+shift+m", "split view": "shift+alt+n", "open menu": "alt+f",
+              "caret browsing": "f7", "send feedback": "alt+shift+i", "scroll to top": "home",
+              "scroll to bottom": "end", "help": "f1"},
+     "tips": ["ZEHEN: 'connect my browser' gives her own browser, where she reads and clicks pages exactly.",
+               "Open a URL: ctrl+l, type it, enter. Search from anywhere on the page: ctrl+e.",
+               "Page keys like home/end/space scroll only when focus is not inside a text box.",
+               "Reopen closed tab restores tabs one by one, most recent first.",
+               "Ctrl+1 to ctrl+8 jump to that tab number; ctrl+9 is always the last tab.",
+               "Incognito and guest windows do not share the user's logins; sign in again there.",
+               "chrome://settings, chrome://history and chrome://downloads open as normal addresses."]},
+    {"app": "Edge", "exe": ["msedge.exe"], "title": [],
+     "keys": {"reopen closed tab": "ctrl+shift+t", "inprivate window": "ctrl+shift+n", "new window": "ctrl+n",
+              "duplicate tab": "ctrl+shift+k", "mute tab": "ctrl+m", "next tab": "ctrl+tab",
+              "previous tab": "ctrl+shift+tab", "last tab": "ctrl+9", "go back": "alt+left",
+              "go forward": "alt+right", "go home": "alt+home", "bookmark this page": "ctrl+d",
+              "bookmark all tabs": "ctrl+shift+d", "show favorites bar": "ctrl+shift+b",
+              "open favorites": "ctrl+shift+o", "open collections": "ctrl+shift+y", "open history": "ctrl+h",
+              "open downloads": "ctrl+j", "clear browsing data": "ctrl+shift+delete", "address bar": "ctrl+l",
+              "search the web": "ctrl+e", "search sidebar": "ctrl+shift+e", "next match": "ctrl+g",
+              "previous match": "ctrl+shift+g", "read aloud": "ctrl+shift+u", "immersive reader": "f9",
+              "paste plain text": "ctrl+shift+v", "paste and search": "ctrl+shift+l", "hard refresh": "ctrl+shift+r",
+              "view source": "ctrl+u", "open file": "ctrl+o", "zoom in": "ctrl+=", "zoom out": "ctrl+-",
+              "reset zoom": "ctrl+0", "full screen": "f11", "close window": "ctrl+shift+w", "developer tools": "f12",
+              "open menu": "alt+f", "send feedback": "alt+shift+i", "caret browsing": "f7", "stop loading": "esc"},
+     "tips": ["ZEHEN: 'connect my browser' gives her own browser, where she reads and clicks pages exactly.",
+               "Edge calls bookmarks Favorites and incognito InPrivate; users may say either word.",
+               "Open a URL: ctrl+l, type it, enter. edge://settings opens Edge settings.",
+               "Ctrl+m mutes or unmutes the current tab.",
+               "Ctrl+shift+u reads the page aloud; f9 toggles Immersive Reader on supported pages.",
+               "Ctrl+shift+p opens the system print dialog; ctrl+p is Edge's own print preview.",
+               "Ctrl+1 to ctrl+8 jump to that tab number."]},
+    {"app": "Firefox", "exe": ["firefox.exe"], "title": [],
+     "keys": {"reopen closed tab": "ctrl+shift+t", "reopen closed window": "ctrl+shift+n",
+              "private window": "ctrl+shift+p", "new private window": "ctrl+shift+p", "new window": "ctrl+n",
+              "go back": "alt+left", "bookmark this page": "ctrl+d", "bookmark all tabs": "ctrl+shift+d",
+              "show bookmarks toolbar": "ctrl+shift+b", "bookmarks sidebar": "ctrl+b",
+              "open bookmarks": "ctrl+shift+o", "bookmarks library": "ctrl+shift+o", "history sidebar": "ctrl+h",
+              "open downloads": "ctrl+j", "clear history": "ctrl+shift+delete", "address bar": "ctrl+l",
+              "developer tools": "f12", "take screenshot": "ctrl+shift+s", "reader view": "ctrl+alt+r",
+              "mute tab": "ctrl+m", "hard refresh": "ctrl+shift+r", "refresh page": "f5", "close tab": "ctrl+f4"},
+     "tips": ["Firefox keys here are limited to what Mozilla's shortcut article confirmed; other keys may exist.",
+               "Open a URL: ctrl+l, type it, enter. about:preferences opens settings.",
+               "Ctrl+shift+s starts Firefox's built-in screenshot tool; pick an area or whole page.",
+               "Ctrl+b toggles the bookmarks sidebar; ctrl+h toggles the history sidebar.",
+               "Ctrl+shift+p is a private window; ctrl+shift+n reopens a closed window, not a new one.",
+               "Reader view (ctrl+alt+r) only works on article-like pages."]},
+    {"app": "Gmail", "exe": [], "title": ["Gmail"],
+     "keys": {"compose": "c", "compose new tab": "d", "send": "ctrl+enter", "reply": "r", "reply all": "a",
+              "forward": "f", "archive": "e", "delete": "#", "mark as spam": "!", "mute conversation": "m",
+              "snooze": "b", "star": "s", "select conversation": "x", "mark as read": "shift+i",
+              "mark as unread": "shift+u", "mark as important": "+", "search mail": "/", "next conversation": "j",
+              "previous conversation": "k", "open conversation": "o", "back to inbox list": "u",
+              "undo last action": "z", "go to inbox": "g, i", "go to sent": "g, t", "go to drafts": "g, d",
+              "go to starred": "g, s", "go to all mail": "g, a", "go to snoozed": "g, b", "select all": "*, a",
+              "move to": "v", "label as": "l", "add cc": "ctrl+shift+c", "add bcc": "ctrl+shift+b",
+              "insert link": "ctrl+k", "bold": "ctrl+b", "numbered list": "ctrl+shift+7",
+              "bulleted list": "ctrl+shift+8", "remove formatting": "ctrl+\\", "show shortcuts": "shift+/"},
+     "tips": ["Single-key shortcuts (c, r, a, e, #, g then i, /, j, k, o, v, l, x, s, b, z) work only if Settings > See all settings > General > Keyboard shortcuts on is enabled.",
+               "Ctrl+enter send, ctrl+k link, ctrl+shift+c/b cc/bcc, formatting keys work in the compose box without that setting.",
+               "Single-key shortcuts do nothing while typing in a text box; click outside it or press esc first.",
+               "Compose with recipient by URL: mail.google.com/mail/?view=cm&fs=1&to=a@b.com&su=Subject&body=Text",
+               "Most reliable send: fill To, Subject, body, then ctrl+enter. Press esc once to leave the box before using single keys.",
+               "Sequences like 'g, i' mean press g, release, press i."]},
+    {"app": "Google Docs", "exe": [], "title": ["Google Docs"],
+     "keys": {"insert link": "ctrl+k", "insert comment": "ctrl+alt+m", "find and replace": "ctrl+h",
+              "paste plain text": "ctrl+shift+v", "bold": "ctrl+b", "italic": "ctrl+i", "underline": "ctrl+u",
+              "strikethrough": "alt+shift+5", "superscript": "ctrl+.", "subscript": "ctrl+,",
+              "increase font size": "ctrl+shift+.", "decrease font size": "ctrl+shift+,",
+              "clear formatting": "ctrl+\\", "heading 1": "ctrl+alt+1", "heading 2": "ctrl+alt+2",
+              "heading 3": "ctrl+alt+3", "normal text": "ctrl+alt+0", "left align": "ctrl+shift+l",
+              "center align": "ctrl+shift+e", "right align": "ctrl+shift+r", "justify": "ctrl+shift+j",
+              "numbered list": "ctrl+shift+7", "bulleted list": "ctrl+shift+8", "checklist": "ctrl+shift+9",
+              "increase indent": "ctrl+]", "decrease indent": "ctrl+[", "page break": "ctrl+enter",
+              "insert footnote": "ctrl+alt+f", "word count": "ctrl+shift+c", "voice typing": "ctrl+shift+s",
+              "spell check": "ctrl+alt+x", "revision history": "ctrl+alt+shift+h",
+              "suggesting mode": "ctrl+alt+shift+x", "editing mode": "ctrl+alt+shift+z",
+              "viewing mode": "ctrl+alt+shift+c", "hide menus": "ctrl+shift+f", "repeat last action": "ctrl+y",
+              "show shortcuts": "ctrl+/", "open document": "ctrl+o"},
+     "tips": ["New blank doc: open docs.new in the browser.",
+               "Select text first, then apply bold, heading or list shortcuts.",
+               "Alt+/ opens Search the menus: type a command name, enter.",
+               "Ctrl+alt+m adds a comment to the selected text; type it, then ctrl+enter to post.",
+               "Ctrl+shift+v pastes without formatting; ctrl+k edits the link on the selection.",
+               "Docs autosaves to Drive; there is no need to press ctrl+s."]},
+    {"app": "Google Sheets", "exe": [], "title": ["Google Sheets"],
+     "keys": {"select column": "ctrl+space", "select row": "shift+space", "find and replace": "ctrl+h",
+              "fill down": "ctrl+d", "fill right": "ctrl+r", "paste values only": "ctrl+shift+v",
+              "insert new sheet": "shift+f11", "insert link": "ctrl+k", "insert date": "ctrl+;",
+              "insert time": "ctrl+shift+;", "format as currency": "ctrl+shift+4",
+              "format as percent": "ctrl+shift+5", "format as date": "ctrl+shift+3",
+              "format as time": "ctrl+shift+2", "format as decimal": "ctrl+shift+1", "clear formatting": "ctrl+\\",
+              "bold": "ctrl+b", "italic": "ctrl+i", "underline": "ctrl+u", "strikethrough": "alt+shift+5",
+              "center align": "ctrl+shift+e", "left align": "ctrl+shift+l", "right align": "ctrl+shift+r",
+              "outer border": "alt+shift+7", "remove borders": "alt+shift+6", "insert note": "shift+f2",
+              "insert comment": "ctrl+alt+m", "show formulas": "ctrl+~", "edit cell": "f2",
+              "go to start": "ctrl+home", "go to end": "ctrl+end", "next sheet": "alt+down",
+              "previous sheet": "alt+up", "hide row": "ctrl+alt+9", "hide column": "ctrl+alt+0",
+              "revision history": "ctrl+alt+shift+h", "rename sheet": "alt+1", "show shortcuts": "ctrl+/",
+              "fill range": "ctrl+enter", "cycle references": "f4"},
+     "tips": ["New blank sheet: open sheets.new in the browser.",
+               "Click a cell then type to enter data; tab moves right, enter moves down.",
+               "Select a column letter or row number first, then use insert/hide shortcuts.",
+               "Alt+/ opens Search the menus: type a command name, enter.",
+               "Ctrl+enter fills the selected range with the value just typed.",
+               "Formulas start with =. Press f4 inside a reference to cycle absolute/relative."]},
+    {"app": "Google Slides", "exe": [], "title": ["Google Slides"],
+     "keys": {"next slide": "right", "previous slide": "left", "first slide": "home", "last slide": "end",
+              "stop presenting": "esc", "open speaker notes": "s", "audience tools": "a", "laser pointer": "l",
+              "toggle captions": "ctrl+shift+c", "full screen": "f11", "black screen": "b", "white screen": "w"},
+     "tips": ["New blank deck: open slides.new in the browser.",
+               "The listed keys apply in present mode; to start presenting use the Slideshow button.",
+               "Go to a slide in present mode: type its number then enter.",
+               "In present mode b shows a black screen and w a white one; any key returns.",
+               "In the editor, alt+/ opens Search the menus: type a command name, enter.",
+               "Editor formatting shortcuts match Docs but are not on the official Slides page."]},
+    {"app": "Google Drive", "exe": [], "title": ["Google Drive"],
+     "keys": {"search drive": "/", "new document": "alt+c, t", "new spreadsheet": "alt+c, s",
+              "new presentation": "alt+c, p", "new folder": "alt+c, f", "new form": "alt+c, o",
+              "new drawing": "alt+c, d", "upload file": "alt+c, u", "upload folder": "alt+c, i",
+              "create menu": "alt+n", "open item": "enter", "open in new tab": "ctrl+enter", "rename": "f2",
+              "share": "ctrl+alt+a", "move to folder": "ctrl+alt+m", "star item": "ctrl+alt+s",
+              "create shortcut": "ctrl+alt+r", "copy link": "ctrl+alt+l", "remove": "delete",
+              "preview": "ctrl+alt+p", "select all": "ctrl+a", "clear selection": "esc",
+              "switch grid list": "alt+g, i", "go to folders": "alt+g, n", "go to files": "alt+g, f",
+              "show details": "alt+v, e", "show activity": "alt+v, d", "more actions": "shift+f10",
+              "sort menu": "alt+r", "settings menu": "ctrl+shift+s", "paste shortcut": "ctrl+shift+v",
+              "show shortcuts": "ctrl+/", "download status": "alt+g, t", "upload status": "alt+g, a"},
+     "tips": ["Open Drive: drive.google.com/drive/my-drive. Create docs directly with docs.new, sheets.new, slides.new.",
+               "Click a file once to select it before using rename, share, star or remove keys.",
+               "Delete moves a file to Trash; it is recoverable for 30 days.",
+               "Search with / then type; operators like type:pdf and owner:me work.",
+               "Sequences like 'alt+c, t' mean press alt+c, release, then press t.",
+               "Ctrl+alt+a opens the Share dialog for the selected file."]},
+    {"app": "YouTube", "exe": [], "title": ["YouTube"],
+     "keys": {"play pause": "k", "mute": "m", "unmute": "m", "skip back 10": "j", "skip forward 10": "l",
+              "back 5 seconds": "left", "forward 5 seconds": "right", "volume up": "up", "volume down": "down",
+              "full screen": "f", "turn on captions": "c", "turn off captions": "c", "next video": "shift+n",
+              "previous video": "shift+p", "speed up": "shift+.", "slow down": "shift+,", "next frame": ".",
+              "previous frame": ",", "miniplayer": "i", "search": "/", "go to start": "0", "jump to 50 percent": "5",
+              "next chapter": "ctrl+right", "previous chapter": "ctrl+left", "show shortcuts": "shift+/",
+              "exit full screen": "esc"},
+     "tips": ["Search directly: youtube.com/results?search_query=your+words; click the first video title to play.",
+               "Shortcuts need the video player focused; click the video once. They do not work while typing in a box.",
+               "Space plays/pauses only when focus is on the player; k always works.",
+               "Shift+n jumps to the next video in the queue or playlist; previous video works in playlists only.",
+               "Number keys 1 to 9 jump to 10% to 90% of the video; 0 restarts.",
+               "Ads can block skip keys until they finish."]},
+    {"app": "Google Meet", "exe": [], "title": ["Meet", "Google Meet"],
+     "keys": {"mute mic": "ctrl+d", "unmute mic": "ctrl+d", "toggle camera": "ctrl+e", "turn camera off": "ctrl+e",
+              "turn on captions": "c", "turn off captions": "c", "show chat": "ctrl+alt+c",
+              "show participants": "ctrl+alt+p", "raise hand": "ctrl+alt+h", "lower hand": "ctrl+alt+h",
+              "start presenting": "ctrl+alt+t", "picture in picture": "shift+m", "more tiles": "ctrl+alt+k",
+              "fewer tiles": "ctrl+alt+j", "minimize my video": "ctrl+alt+m", "push to talk": "space"},
+     "tips": ["Start an instant meeting: open meet.new. Join by code: meet.google.com/abc-defg-hij.",
+               "Ctrl+d toggles the mic and ctrl+e the camera; check the button state on screen afterward.",
+               "Push to talk (hold space) works only if enabled in Meet audio settings.",
+               "Presenting opens a browser share picker; the user must choose the tab or window.",
+               "Shift+/ inside a meeting shows the full shortcut list.",
+               "Meet may ask for mic and camera permission on first join."]},
+    {"app": "Google Calendar", "exe": [], "title": ["Google Calendar"],
+     "keys": {"create event": "c", "today": "t", "next period": "j", "day view": "d", "week view": "w",
+              "month view": "m", "custom view": "x", "agenda view": "a", "search calendar": "/", "go to date": "g",
+              "refresh calendar": "r", "open settings": "s", "view event": "e", "delete event": "delete",
+              "undo": "z", "back to calendar": "esc", "save event": "ctrl+s", "tasks panel": "ctrl+alt+.",
+              "add calendar": "+", "show shortcuts": "shift+/"},
+     "tips": ["Single-key shortcuts need Settings > General > Enable keyboard shortcuts, then Save.",
+               "Quick new event: calendar.google.com/calendar/r/eventedit, or press c with shortcuts on.",
+               "Single keys do nothing while typing in a text box; press esc or click the grid first.",
+               "Ctrl+s saves an event from the event details page.",
+               "Press g, type a date, enter to jump to that date.",
+               "Delete or backspace removes the selected event."]},
+    {"app": "WhatsApp", "exe": ["whatsapp.exe", "whatsapp.root.exe"], "title": [],
+     "keys": {"new chat": "ctrl+alt+n", "new group": "ctrl+shift+n", "search": "ctrl+alt+/",
+              "search chats": "ctrl+alt+/", "search in chat": "ctrl+shift+f", "extended search": "alt+k",
+              "next chat": "ctrl+]", "previous chat": "ctrl+[", "close chat": "esc", "mute chat": "ctrl+shift+m",
+              "archive chat": "ctrl+shift+a", "pin chat": "ctrl+alt+shift+p", "mark as unread": "ctrl+shift+u",
+              "block chat": "ctrl+shift+b", "chat info": "alt+i", "profile": "ctrl+alt+p", "settings": "alt+s",
+              "lock app": "alt+l", "emoji panel": "ctrl+alt+e", "gif panel": "ctrl+alt+g",
+              "sticker panel": "ctrl+alt+s", "attach": "alt+a", "reply": "alt+r", "reply privately": "ctrl+alt+r",
+              "forward": "ctrl+alt+d", "star message": "alt+8", "edit last message": "ctrl+up",
+              "record voice": "ctrl+alt+shift+r", "pause recording": "ctrl+enter", "faster voice": "shift+.",
+              "zoom in": "ctrl+=", "zoom out": "ctrl+-", "reset zoom": "ctrl+0", "open first chat": "ctrl+1"},
+     "tips": ["ZEHEN: say 'message <name> on WhatsApp <text>': she opens the chat by name, types it and asks before sending. The search box is 'Search or start a new chat'; chats are list items.",
+               "Open a chat by number: whatsapp://send?phone=<countrycode+number, digits only>&text=<urlencoded message>.",
+               "Typing a message and pressing enter sends it; shift+enter makes a new line.",
+               "To message someone: ctrl+alt+n, type the name, enter, type text, enter.",
+               "Voice message: 'record voice' starts, ctrl+enter pauses; send via the on-screen send button.",
+               "Shortcuts need WhatsApp focused; if a call comes while minimized, win+shift+v answers the notification.",
+               "Differs from WhatsApp Web: the desktop app uses ctrl+alt+n for new chat, not ctrl+n."]},
+    {"app": "Telegram", "exe": ["telegram.exe"], "title": [],
+     "keys": {"next chat": "alt+down", "previous chat": "alt+up", "next chat tab": "ctrl+pagedown",
+              "previous chat tab": "ctrl+pageup", "quick switcher": "ctrl+tab", "chat menu": "ctrl+\\",
+              "mark chat read": "ctrl+r", "go back": "esc", "attach file": "ctrl+o",
+              "next folder": "ctrl+shift+down", "previous folder": "ctrl+shift+up", "first folder": "ctrl+1",
+              "saved messages": "ctrl+0", "archive": "ctrl+9", "reply previous": "ctrl+up",
+              "reply next": "ctrl+down", "edit last message": "up", "delete message": "delete",
+              "stash draft": "ctrl+s", "paste plain text": "ctrl+shift+v", "search chat": "ctrl+f",
+              "contacts": "ctrl+j", "scroll to bottom": "alt+enter", "shortcut help": "shift+/",
+              "lock telegram": "ctrl+l", "minimize": "ctrl+m", "hide window": "ctrl+w", "quit": "ctrl+q",
+              "bold": "ctrl+b", "italic": "ctrl+i", "underline": "ctrl+u", "strikethrough": "ctrl+shift+x",
+              "monospace": "ctrl+shift+m", "clear formatting": "ctrl+shift+n", "spoiler": "ctrl+shift+p",
+              "add link": "ctrl+k", "quote": "ctrl+shift+."},
+     "tips": ["Open a chat directly: tg://resolve?domain=<username>; with text: https://t.me/<username>?text=<urlencoded>.",
+               "Send is enter; ctrl+enter or shift+enter adds a new line (depends on Settings > Chat > send key).",
+               "ctrl+f only searches the open chat; to find a person, click the top-left search box or use ctrl+j.",
+               "ctrl+0 is Saved Messages, a quick place to send yourself notes or files.",
+               "ctrl+r marks chat read, or records a voice message in an open chat; pressing is context dependent.",
+               "ctrl+l locks only if a local passcode is set; ctrl+w hides to tray, ctrl+q quits fully."]},
+    {"app": "Slack", "exe": ["slack.exe"], "title": [],
+     "keys": {"new message": "ctrl+n", "search": "ctrl+g", "jump to conversation": "ctrl+k",
+              "search in conversation": "ctrl+f", "start huddle": "ctrl+shift+h", "toggle mute": "ctrl+shift+space",
+              "set status": "ctrl+shift+y", "preferences": "ctrl+,", "hide right sidebar": "ctrl+.",
+              "new canvas": "ctrl+shift+n", "upload file": "ctrl+o", "downloads": "ctrl+shift+j",
+              "new snippet": "ctrl+shift+enter", "full screen": "f11", "people": "ctrl+shift+e",
+              "home": "ctrl+shift+1", "dms": "ctrl+shift+2", "activity": "ctrl+shift+m", "more": "ctrl+shift+0",
+              "threads": "ctrl+shift+t", "browse channels": "ctrl+shift+l", "channel details": "ctrl+shift+i",
+              "jump to unread": "ctrl+j", "previous unread": "alt+shift+up", "next unread": "alt+shift+down",
+              "previous channel": "alt+up", "next channel": "alt+down", "go back": "alt+left",
+              "go forward": "alt+right", "mark all read": "shift+esc", "mark channel read": "esc",
+              "all unread": "ctrl+shift+a", "next workspace": "ctrl+tab", "previous workspace": "ctrl+shift+tab",
+              "workspace switcher": "ctrl+shift+s", "unsend message": "ctrl+z", "bold": "ctrl+b",
+              "code block": "ctrl+alt+shift+c", "bulleted list": "ctrl+shift+8"},
+     "tips": ["Open a channel or DM: slack://channel?team=<TEAMID>&id=<CHANNELID>; open a workspace: slack://open?team=<TEAMID>.",
+               "To message someone: ctrl+k, type name, enter, type text, enter (enter sends, shift+enter newline).",
+               "Ctrl+g and ctrl+k both start a search; ctrl+k doubles as the quick channel/DM switcher.",
+               "Huddle: ctrl+shift+h starts, joins, leaves or ends; ctrl+shift+space toggles mute in it.",
+               "Single-key actions (e edit, t thread, p pin, r react, f forward) work only with a message focused.",
+               "ctrl+shift+m opens Activity, not mute; use ctrl+shift+space for huddle mute."]},
+    {"app": "Discord", "exe": ["discord.exe"], "title": [],
+     "keys": {"toggle mute": "ctrl+shift+m", "toggle deafen": "ctrl+shift+d", "quick switcher": "ctrl+k",
+              "find chat": "ctrl+k", "shortcut list": "ctrl+/", "emoji picker": "ctrl+e", "sticker picker": "ctrl+s",
+              "gif picker": "ctrl+g", "attach file": "ctrl+shift+u", "edit last message": "up",
+              "answer call": "ctrl+enter", "decline call": "esc", "call dm": "ctrl+'",
+              "back to call": "ctrl+shift+alt+v", "soundboard": "ctrl+shift+b", "next server": "ctrl+alt+down",
+              "previous server": "ctrl+alt+up", "next channel": "alt+down", "previous channel": "alt+up",
+              "next unread channel": "alt+shift+down", "previous unread channel": "alt+shift+up",
+              "next mention": "ctrl+shift+alt+down", "previous mention": "ctrl+shift+alt+up",
+              "mark channel read": "esc", "mark server read": "shift+esc", "active call": "ctrl+alt+a",
+              "join server": "ctrl+shift+n"},
+     "tips": ["Open a channel: discord://-/channels/<GUILDID>/<CHANNELID>; a DM: discord://-/channels/@me/<CHANNELID>.",
+               "To message someone: ctrl+k, type name, enter, type text, enter.",
+               "Mute and deafen hotkeys also work while Discord is in the background.",
+               "Push to talk has no default key; set it in User Settings > Keybinds.",
+               "Keybinds and global shortcuts work only in the desktop app, not in the browser.",
+               "Press ctrl+/ to see the in-app shortcut list when a key differs."]},
+    {"app": "Zoom", "exe": ["zoom.exe"], "title": [],
+     "keys": {"toggle mute": "alt+a", "toggle video": "alt+v", "share screen": "alt+s", "pause share": "alt+t",
+              "raise hand": "alt+y", "leave meeting": "alt+q", "full screen": "alt+f", "show chat": "alt+h",
+              "show participants": "alt+u", "invite": "alt+i", "copy invite link": "alt+shift+i",
+              "start recording": "alt+r", "cloud recording": "alt+c", "pause recording": "alt+p",
+              "switch camera": "alt+n", "speaker view": "alt+f1", "gallery view": "alt+f2", "next page": "pagedown",
+              "previous page": "pageup", "mute all": "alt+m", "windows to share": "alt+shift+s",
+              "remote control": "alt+shift+r", "reactions": "ctrl+shift+y", "ai companion": "ctrl+shift+o",
+              "new chat": "ctrl+n", "focus chat list": "ctrl+l", "next chat": "ctrl+down",
+              "previous chat": "ctrl+up", "search": "ctrl+f", "calendar": "ctrl+shift+j", "next tab": "ctrl+tab",
+              "previous tab": "ctrl+shift+tab", "accept call": "ctrl+shift+a", "end call": "ctrl+shift+e",
+              "decline call": "ctrl+shift+d", "mute call": "ctrl+shift+m", "hold call": "ctrl+shift+h",
+              "thumbs up": "alt+shift+5", "clap": "alt+shift+4", "screenshot": "alt+shift+t"},
+     "tips": ["Join by number: zoommtg://zoom.us/join?confno=<meeting id digits>&pwd=<passcode>; start a new instant meeting from the Home tab.",
+               "In-meeting hotkeys need the meeting window focused (alt+a works only there).",
+               "Alt+a toggles mute; alt+m mutes everyone except host and is host-only.",
+               "Alt+s opens the share picker; choose a window then click Share; press alt+s again to stop.",
+               "Alt+q shows the leave/end prompt; it does not leave without a click or enter.",
+               "Ctrl+shift+m, a/e/d/h apply to Zoom Phone calls, not meeting audio.",
+               "Phone, chat and tab shortcuts apply in the main Zoom window, not inside a meeting."]},
+    {"app": "Spotify", "exe": ["spotify.exe"], "title": [],
+     "keys": {"play pause": "space", "shuffle": "ctrl+s", "repeat": "ctrl+r", "mute": "m",
+              "like song": "alt+shift+b", "search": "ctrl+l", "open search": "ctrl+k", "filter": "ctrl+f",
+              "go home": "alt+shift+h", "library": "alt+shift+0", "playlists": "alt+shift+1",
+              "podcasts": "alt+shift+2", "artists": "alt+shift+3", "albums": "alt+shift+4",
+              "audiobooks": "alt+shift+5", "liked songs": "alt+shift+s", "now playing": "alt+shift+j",
+              "made for you": "alt+shift+m", "new releases": "alt+shift+n", "charts": "alt+shift+c",
+              "queue": "alt+shift+q", "preferences": "ctrl+,", "context menu": "alt+j", "help": "ctrl+/",
+              "toggle library": "alt+shift+l", "toggle now playing": "alt+shift+r", "add to library": "left",
+              "add to queue": "right", "log out": "alt+shift+f6"},
+     "tips": ["Search via deep link: spotify:search:<urlencoded query>; open items with spotify:track:<id>, spotify:album:<id>, spotify:playlist:<id>.",
+               "Reliable for play/pause, next, previous: send media keys (play/pause, next, previous) which work even unfocused.",
+               "Space, m and arrow single-key shortcuts need the Spotify window focused and not typing in a field.",
+               "Shuffle (ctrl+s) and repeat (ctrl+r) are toggles; check the button state on screen.",
+               "To play a song: ctrl+l, type the name, enter to open results, then double-click the first track.",
+               "Official list is not exhaustive; next/previous track are best done with media keys."]},
+    {"app": "VLC", "exe": ["vlc.exe"], "title": [],
+     "keys": {"play pause": "space", "full screen": "f", "exit full screen": "esc", "stop": "s", "next": "n",
+              "previous": "p", "faster": "+", "slower": "-", "normal speed": "=", "mute": "m",
+              "volume up": "ctrl+up", "volume down": "ctrl+down", "jump forward": "shift+right",
+              "jump back": "shift+left", "skip ten seconds": "alt+right", "back ten seconds": "alt+left",
+              "skip one minute": "ctrl+right", "back one minute": "ctrl+left", "next frame": "e", "show time": "t",
+              "audio track": "b", "subtitle track": "v", "toggle subtitles": "shift+v", "aspect ratio": "a",
+              "crop": "c", "snapshot": "shift+s", "record": "shift+r", "random": "r", "loop": "l",
+              "playlist": "ctrl+l", "open file": "ctrl+o", "open folder": "ctrl+f", "open network stream": "ctrl+n",
+              "go to time": "ctrl+t", "media information": "ctrl+i", "preferences": "ctrl+p", "quit": "ctrl+q",
+              "zoom in": "z", "subtitle delay up": "h", "subtitle delay down": "g"},
+     "tips": ["Open and play a file from the command line: vlc.exe \"<path>\" (add --fullscreen to start fullscreen).",
+               "Most hotkeys need the VLC window focused; click the video first if keys do nothing.",
+               "Hotkeys can be changed in Tools > Preferences > Hotkeys; defaults here are the stock ones.",
+               "Ctrl+n opens a network stream dialog; paste a URL and press enter to play.",
+               "Subtitle delay: g and h adjust it; v cycles tracks, shift+v toggles them on or off.",
+               "Documentation lists f for full screen and esc to leave it; double-click on video also works."]},
+    {"app": "Notion", "exe": ["notion.exe"], "title": [],
+     "keys": {"new page": "ctrl+n", "new window": "ctrl+shift+n", "search": "ctrl+p", "quick find": "ctrl+k",
+              "find in page": "ctrl+f", "copy page link": "ctrl+l", "go back": "ctrl+[", "go forward": "ctrl+]",
+              "new tab": "ctrl+t", "reopen tab": "ctrl+shift+t", "dark mode": "ctrl+shift+l",
+              "go up": "ctrl+shift+u", "next workspace": "alt+shift+]", "previous workspace": "alt+shift+[",
+              "emoji picker": "win+.", "zoom in": "ctrl+=", "zoom out": "ctrl+-", "bold": "ctrl+b",
+              "italic": "ctrl+i", "underline": "ctrl+u", "strikethrough": "ctrl+shift+s", "inline code": "ctrl+e",
+              "add link": "ctrl+k", "add comment": "ctrl+shift+m", "heading 1": "ctrl+shift+1",
+              "heading 2": "ctrl+shift+2", "heading 3": "ctrl+shift+3", "to do list": "ctrl+shift+4",
+              "bulleted list": "ctrl+shift+5", "numbered list": "ctrl+shift+6", "toggle list": "ctrl+shift+7",
+              "code block": "ctrl+shift+8", "text block": "ctrl+shift+0", "duplicate block": "ctrl+d",
+              "block menu": "ctrl+/", "expand toggles": "ctrl+alt+t", "move block up": "ctrl+shift+up",
+              "move block down": "ctrl+shift+down", "select block": "esc"},
+     "tips": ["Deep link: notion://www.notion.so/<page-slug-or-id> opens a page in the desktop app.",
+               "Create and name a page: ctrl+n, type the title, press enter to go to the body.",
+               "Type / in a page body to insert blocks (/h1, /todo, /table, /code) then enter.",
+               "Type @ to mention a page, person or date; [[ links a page.",
+               "Ctrl+p and ctrl+k both open search; ctrl+k is link when text is selected.",
+               "Press esc in a block to select it, then enter to edit again."]},
+    {"app": "Photoshop", "exe": ["photoshop.exe"], "title": [],
+     "keys": {"move tool": "v", "marquee tool": "m", "lasso tool": "l", "quick selection tool": "w",
+              "magic wand tool": "w", "crop tool": "c", "eyedropper tool": "i", "spot healing tool": "j",
+              "brush tool": "b", "clone stamp tool": "s", "eraser tool": "e", "gradient tool": "g", "pen tool": "p",
+              "text tool": "t", "path selection tool": "a", "shape tool": "u", "hand tool": "h", "rotate view": "r",
+              "zoom tool": "z", "default colors": "d", "swap colors": "x", "quick mask": "q", "smaller brush": "[",
+              "bigger brush": "]", "softer brush": "shift+[", "harder brush": "shift+]", "free transform": "ctrl+t",
+              "deselect": "ctrl+d", "new layer": "ctrl+shift+n", "duplicate layer": "ctrl+j",
+              "layer via cut": "ctrl+shift+j", "group layers": "ctrl+g", "ungroup layers": "ctrl+shift+g",
+              "clipping mask": "ctrl+alt+g", "select all layers": "ctrl+alt+a", "merge visible": "ctrl+shift+e",
+              "stamp visible": "ctrl+alt+shift+e", "merge layers": "ctrl+e", "bring to front": "ctrl+shift+]",
+              "send to back": "ctrl+shift+[", "select and mask": "ctrl+alt+r", "invert mask": "ctrl+i",
+              "curves": "ctrl+m", "feather selection": "shift+f6", "inverse selection": "shift+f7",
+              "zoom in": "ctrl+=", "zoom out": "ctrl+-", "actual size": "ctrl+1", "hide selection edges": "ctrl+h",
+              "lock transparency": "/"},
+     "tips": ["Scripting: ExtendScript/JSX runs via File > Scripts > Browse, or from a shell: photoshop.exe -r script.jsx",
+               "Single-letter tool keys do nothing while a text field, the Type tool or a dialog has focus; click the canvas or press Esc first.",
+               "Pressing a tool letter again cycles tools in that group (M marquee, L lasso, W wand, J healing) unless Shift is required in prefs.",
+               "Space temporarily switches to Hand tool except in text-edit mode; Tab hides all panels.",
+               "Keys act on the active document and layer: confirm the right layer is selected before transform or merge shortcuts.",
+               "Free transform commits with Enter and cancels with Esc; Ctrl+D deselects before applying filters to the whole layer."]},
+    {"app": "Illustrator", "exe": ["illustrator.exe"], "title": [],
+     "keys": {"selection tool": "v", "direct selection tool": "a", "magic wand tool": "y", "lasso tool": "q",
+              "pen tool": "p", "curvature tool": "shift+`", "blob brush tool": "shift+b",
+              "anchor point tool": "shift+c", "type tool": "t", "line tool": "\\", "rectangle tool": "m",
+              "ellipse tool": "l", "paintbrush tool": "b", "pencil tool": "n", "shaper tool": "shift+n",
+              "rotate tool": "r", "reflect tool": "o", "scale tool": "s", "warp tool": "shift+r",
+              "width tool": "shift+w", "free transform tool": "e", "shape builder tool": "shift+m",
+              "gradient tool": "g", "mesh tool": "u", "eyedropper tool": "i", "blend tool": "w",
+              "live paint bucket": "k", "eraser tool": "shift+e", "scissors tool": "c", "hand tool": "h",
+              "zoom tool": "z", "artboard tool": "shift+o", "group": "ctrl+g", "ungroup": "ctrl+shift+g",
+              "lock selection": "ctrl+2", "unlock all": "ctrl+alt+2", "hide selection": "ctrl+3",
+              "show all": "ctrl+alt+3", "bring to front": "ctrl+shift+]", "send to back": "ctrl+shift+[",
+              "send backward": "ctrl+[", "deselect": "ctrl+shift+a", "reselect": "ctrl+6", "join paths": "ctrl+j",
+              "make compound path": "ctrl+8", "transform again": "ctrl+d", "outline view": "ctrl+y",
+              "zoom to fit": "ctrl+alt+0", "actual size": "ctrl+1", "toggle guides": "ctrl+;"},
+     "tips": ["Scripting: ExtendScript/JSX runs via File > Scripts > Other Script (Ctrl+F12), or from a shell: illustrator.exe /run script.jsx",
+               "Tool letters are ignored while a text field or the Type tool is editing; press Esc, then click the artboard or select the object first.",
+               "Ctrl+Y toggles Outline and Preview; Space (outside text editing) gives the Hand tool temporarily.",
+               "Paste in Front is Ctrl+F, Paste in Back Ctrl+B, Paste in Place Shift+Ctrl+V; clipping mask and outlines have no default key.",
+               "Default fill and stroke is D, swap is Shift+X, toggle fill/stroke focus is X.",
+               "Ctrl+D repeats the last transform (Transform Again) and also repeats a perspective transformation."]},
+    {"app": "Premiere Pro", "exe": ["adobe premiere pro.exe"], "title": [],
+     "keys": {"new project": "ctrl+alt+n", "new sequence": "ctrl+n", "import media": "ctrl+i",
+              "export media": "ctrl+m", "send to media encoder": "alt+shift+m", "paste attributes": "ctrl+alt+v",
+              "ripple delete": "shift+delete", "duplicate": "ctrl+shift+/", "deselect all": "ctrl+shift+a",
+              "edit original": "ctrl+e", "make subclip": "ctrl+u", "audio gain": "g", "speed duration": "ctrl+r",
+              "insert": ",", "overwrite": ".", "enable clip": "shift+e", "link clips": "ctrl+l",
+              "group clips": "ctrl+g", "ungroup clips": "ctrl+shift+g", "render in to out": "enter",
+              "match frame": "f", "reverse match frame": "shift+r", "add edit": "ctrl+k",
+              "add edit all tracks": "ctrl+shift+k", "trim edit": "shift+t", "extend edit": "e",
+              "video transition": "ctrl+d", "default transition": "shift+d", "lift": ";", "extract": "'",
+              "zoom in": "=", "zoom out": "-", "snap": "s", "mark in": "i", "mark out": "o", "mark clip": "x",
+              "mark selection": "/", "go to in": "shift+i", "go to out": "shift+o",
+              "clear in and out": "ctrl+shift+x", "add marker": "m", "next marker": "shift+m",
+              "previous marker": "ctrl+shift+m", "new text layer": "ctrl+t", "new bin": "ctrl+b",
+              "editing workspace": "alt+shift+6", "effects workspace": "alt+shift+7",
+              "color workspace": "alt+shift+5", "timeline panel": "shift+3"},
+     "tips": ["Premiere has no JSX; automate with the UXP/ExtendScript panel scripting or Media Encoder queue, otherwise drive it with keystrokes.",
+               "Shortcuts act on the focused panel: click the Timeline (or Program Monitor) first, otherwise Ctrl+K or Shift+Delete may hit another panel.",
+               "Tool letters (Selection, Razor, Ripple) are not listed on Adobe's default page; hover a tool in the Tools panel to read its key.",
+               "Ctrl+K adds an edit at the playhead on selected clips (or all targeted tracks); Ctrl+Shift+K adds it to all tracks.",
+               "I and O set In/Out; Ctrl+M opens Export Media; Shift+Delete ripple-deletes the selected clip and closes the gap.",
+               "Edit > Keyboard Shortcuts (Ctrl+Alt+K) shows every binding; custom layouts may change defaults."]},
+    {"app": "After Effects", "exe": ["afterfx.exe"], "title": [],
+     "keys": {"selection tool": "v", "hand tool": "h", "zoom tool": "z", "rotation tool": "w",
+              "pan behind tool": "y", "camera tool": "c", "shape tool": "q", "type tool": "ctrl+t", "pen tool": "g",
+              "brush tool": "ctrl+b", "puppet tool": "ctrl+p", "new composition": "ctrl+n",
+              "composition settings": "ctrl+k", "new solid": "ctrl+y", "new null": "ctrl+alt+shift+y",
+              "new adjustment layer": "ctrl+alt+y", "new text layer": "ctrl+alt+shift+t",
+              "split layer": "ctrl+shift+d", "precompose": "ctrl+shift+c", "duplicate": "ctrl+d",
+              "lock layer": "ctrl+l", "unlock all layers": "ctrl+shift+l", "import file": "ctrl+i",
+              "render queue": "ctrl+alt+0", "project panel": "ctrl+0", "effect controls": "f3",
+              "effects panel": "ctrl+5", "work area start": "b", "work area end": "n", "trim in point": "alt+[",
+              "trim out point": "alt+]", "go to in point": "i", "go to out point": "o", "next keyframe": "k",
+              "previous keyframe": "j", "go to start": "home", "go to end": "end", "play pause": "space",
+              "next frame": "pagedown", "previous frame": "pageup", "easy ease": "f9", "show position": "p",
+              "show scale": "s", "show rotation": "r", "show opacity": "t", "show anchor point": "a",
+              "show keyframes": "u", "zoom to fit": "shift+/", "zoom 100": "/"},
+     "tips": ["Scripting: run JSX with afterfx.exe -r script.jsx, or File > Scripts > Run Script File; aerender.exe renders from the command line.",
+               "Space starts and stops preview when the Composition or Timeline panel is focused; the numeric keypad 0 also previews.",
+               "Property keys P S R T A U show only that property; press the key twice quickly (TT) for mask opacity.",
+               "Alt+Shift plus a property key adds or removes a keyframe at the current time.",
+               "Tool letters do not work while typing in a field or editing text; click a panel or press Esc to leave text editing.",
+               "Ctrl+Alt+0 toggles the Render Queue panel; zoom keys act on the active Composition panel."]},
+    {"app": "Acrobat", "exe": ["acrord32.exe", "acrobat.exe"], "title": [],
+     "keys": {"hand tool": "h", "select tool": "v", "marquee zoom": "z", "cycle zoom tools": "shift+z",
+              "zoom in": "ctrl+=", "zoom out": "ctrl+-", "next page": "ctrl+pagedown",
+              "previous page": "ctrl+pageup", "first page": "home", "last page": "end", "next screen": "pagedown",
+              "previous screen": "pageup", "go to page": "ctrl+shift+n", "find in document": "ctrl+f",
+              "next tab": "ctrl+tab", "previous tab": "ctrl+shift+tab", "read out loud": "ctrl+shift+y",
+              "read this page": "ctrl+shift+v", "read document": "ctrl+shift+b", "toggle task pane": "shift+f4",
+              "highlight text": "shift+u", "insert blank page": "ctrl+shift+t", "delete pages": "ctrl+shift+d",
+              "touch up text": "shift+t", "reading order tool": "ctrl+shift+u", "reflow": "ctrl+4",
+              "reading settings": "ctrl+shift+5", "navigation pane": "ctrl+shift+f5", "open help": "f1",
+              "highlight fields": "shift+l", "show tab order": "shift+n", "cycle form tools": "shift+f",
+              "exit full screen": "esc, esc", "return to hand tool": "esc"},
+     "tips": ["Automation: Acrobat Pro exposes COM (CreateObject AcroExch.App / AcroExch.AVDoc); Reader has a much smaller COM surface.",
+               "Several shortcuts (Delete pages, Insert blank page, form tools) work only in Acrobat Pro, not Reader.",
+               "Keys act on the document pane: click the page first so Page Up/Down, Home and End scroll the PDF and not a side panel.",
+               "Space is a temporary Hand tool; H and V switch Hand and Select; Esc returns to Hand or Select.",
+               "Single-key tool shortcuts must be enabled in Preferences > General > Use single-key accelerators to access tools.",
+               "Full screen is toggled from View > Full Screen Mode; press Esc twice to leave it."]},
+    {"app": "Lightroom Classic", "exe": ["lightroom.exe"], "title": [],
+     "keys": {"loupe view": "e", "grid view": "g", "compare view": "c", "survey view": "n", "develop module": "d",
+              "library module": "ctrl+alt+1", "open develop": "ctrl+alt+2", "map module": "ctrl+alt+3",
+              "book module": "ctrl+alt+4", "slideshow module": "ctrl+alt+5", "print module": "ctrl+alt+6",
+              "web module": "ctrl+alt+7", "crop tool": "r", "spot removal tool": "q", "adjustment brush": "k",
+              "graduated filter": "m", "white balance tool": "w", "flag pick": "p", "flag reject": "x",
+              "unflag photo": "u", "remove rating": "0", "add to quick collection": "b", "hide side panels": "tab",
+              "hide all panels": "shift+tab", "toggle toolbar": "t", "cycle screen mode": "f", "lights out": "l",
+              "info overlay": "i", "import photos": "ctrl+shift+i", "export photos": "ctrl+shift+e",
+              "export with previous": "ctrl+alt+shift+e", "edit in photoshop": "ctrl+e", "auto tone": "ctrl+u",
+              "auto white balance": "ctrl+shift+u", "copy settings": "ctrl+shift+c",
+              "paste settings": "ctrl+shift+v", "reset all settings": "ctrl+shift+r", "before and after": "y",
+              "show clipping": "j", "zoom 100": "ctrl+alt+0", "rotate right": "ctrl+]", "rotate left": "ctrl+[",
+              "virtual copy": "ctrl+'", "toggle zoom": "z", "new collection": "ctrl+n", "add keywords": "ctrl+k",
+              "rename photo": "f2", "secondary window": "f11"},
+     "tips": ["Rating keys 1-5, 0, P, X, U need the Library or Develop module focused and no text field active.",
+               "D opens the selected photo in Develop; G returns to Grid; E opens Loupe; Spacebar or Z toggles zoom.",
+               "Lightroom Classic has no built-in scripting for users; drive it with keystrokes or use Export dialog presets.",
+               "Ctrl+Shift+E opens Export; Ctrl+Alt+Shift+E repeats the last export without the dialog.",
+               "Crop tool R, Spot Removal Q, Brush K and Graduated Filter M work from any module; pressing the key again closes the tool.",
+               "Ctrl+Alt+1..7 switch modules; Shift+Tab hides all panels for a clean preview."]},
+    {"app": "Canva", "exe": ["canva.exe"], "title": ["Canva"],
+     "keys": {"redo": "ctrl+y", "add text": "t", "add rectangle": "r", "add line": "l", "add circle": "c",
+              "add elbow line": "shift+\\", "add link": "ctrl+k", "add sticky note": "s", "quick actions": "/",
+              "add page": "ctrl+enter", "delete page": "ctrl+backspace", "show layers": "alt+1",
+              "toggle side panel": "ctrl+/", "go to page": "alt+ctrl+g", "duplicate": "ctrl+d", "group": "ctrl+g",
+              "ungroup": "ctrl+shift+g", "lock element": "alt+shift+l", "bring forward": "ctrl+]",
+              "send backward": "ctrl+[", "bring to front": "alt+ctrl+]", "send to back": "alt+ctrl+[",
+              "tidy up": "alt+shift+t", "bold": "ctrl+b", "italic": "ctrl+i", "underline": "ctrl+u",
+              "strikethrough": "ctrl+shift+s", "align left": "ctrl+shift+l", "align center": "ctrl+shift+c",
+              "align right": "ctrl+shift+r", "bigger font": "ctrl+shift+.", "smaller font": "ctrl+shift+,",
+              "uppercase": "ctrl+shift+k", "bulleted list": "ctrl+shift+8", "numbered list": "ctrl+shift+7",
+              "copy text style": "alt+ctrl+c", "paste text style": "alt+ctrl+v", "find and replace": "ctrl+f",
+              "open font menu": "ctrl+shift+f", "rotate right": "alt+.", "rotate left": "alt+,", "zoom in": "ctrl+=",
+              "zoom out": "ctrl+-", "actual size": "ctrl+0", "zoom to fit": "alt+ctrl+0", "show rulers": "shift+r",
+              "grid view": "alt+ctrl+3", "present": "alt+ctrl+p", "add comment": "alt+ctrl+n", "play pause": "space"},
+     "tips": ["Canva has no scripting API for the editor UI; use browser automation or keystrokes. In the web editor focus must be on the canvas.",
+               "Click an empty part of the canvas or press Ctrl+F2 to move focus to the canvas before using tool letters like T, R, L, C.",
+               "Press / or Ctrl+E for Quick actions, type the feature name, then Enter: the fastest way to reach any tool.",
+               "Tool letters are ignored while a text box is being edited; press Esc first.",
+               "Space plays or pauses a selected video; M mutes it; Ctrl+Enter adds a page after the current page.",
+               "Download/Share use the top-right menu (no default shortcut); in the desktop app the window title is Canva."]},
+    {"app": "Figma", "exe": ["figma.exe"], "title": ["Figma"],
+     "keys": {"move tool": "v", "hand tool": "h", "frame tool": "f", "rectangle tool": "r", "ellipse tool": "o",
+              "line tool": "l", "text tool": "t", "pen tool": "p", "scale tool": "k",
+              "frame selection": "ctrl+alt+g", "ungroup": "ctrl+shift+g", "create component": "ctrl+alt+k",
+              "detach instance": "ctrl+alt+b", "go to main component": "ctrl+alt+shift+k",
+              "add auto layout": "shift+a", "remove auto layout": "alt+shift+a",
+              "suggest auto layout": "ctrl+alt+shift+a", "duplicate": "ctrl+d", "paste to replace": "ctrl+shift+r",
+              "bring forward": "ctrl+]", "bring to front": "ctrl+shift+]", "send backward": "ctrl+[",
+              "send to back": "ctrl+shift+[", "align top": "alt+w", "align left": "alt+a", "align bottom": "alt+s",
+              "align right": "alt+d", "align vertical centers": "alt+v", "align horizontal centers": "alt+h",
+              "flip horizontal": "shift+h", "flip vertical": "shift+v", "zoom to fit": "shift+1",
+              "zoom to selection": "shift+2", "zoom in": "ctrl+=", "zoom out": "ctrl+-", "pixel grid": "ctrl+'",
+              "pixel preview": "ctrl+alt+p", "layout guides": "ctrl+shift+4", "export": "ctrl+shift+e",
+              "present": "ctrl+alt+enter", "hide ui": "ctrl+\\", "minimize ui": "ctrl+shift+\\", "file tab": "alt+1",
+              "assets tab": "alt+2", "libraries": "alt+3", "keyboard shortcuts": "ctrl+shift+/",
+              "resize to fit": "ctrl+alt+shift+r"},
+     "tips": ["Figma has no desktop scripting; automate with the Plugin API (plugins) or keystrokes. Focus must be on the canvas, not a text field.",
+               "Press Esc to leave a text layer or field before pressing tool letters such as R, T, F, O; otherwise they type characters.",
+               "In the desktop app click the canvas first; Ctrl+Shift+/ opens the in-app shortcuts panel that lists every key.",
+               "Shift+A adds auto layout to the selection; Ctrl+Alt+G wraps the selection in a frame; Ctrl+Alt+K makes a component.",
+               "Shift+1 zooms to fit all content, Shift+2 to the selection; Ctrl+\\ hides all UI for presenting.",
+               "Enter selects a child, Shift+Enter selects the parent, Tab and Shift+Tab move between siblings."]},
+    {"app": "Visual Studio Code", "exe": ["code.exe"], "title": [],
+     "keys": {"command palette": "ctrl+shift+p", "quick open": "ctrl+p", "open settings": "ctrl+,",
+              "keyboard shortcuts": "ctrl+k, ctrl+s", "move line up": "alt+up", "move line down": "alt+down",
+              "copy line down": "shift+alt+down", "copy line up": "shift+alt+up", "delete line": "ctrl+shift+k",
+              "insert line below": "ctrl+enter", "insert line above": "ctrl+shift+enter", "indent line": "ctrl+]",
+              "outdent line": "ctrl+[", "fold region": "ctrl+shift+[", "unfold region": "ctrl+shift+]",
+              "toggle comment": "ctrl+/", "block comment": "shift+alt+a", "word wrap": "alt+z",
+              "go to line": "ctrl+g", "go to symbol": "ctrl+shift+o", "show problems": "ctrl+shift+m",
+              "next error": "f8", "go back": "alt+left", "replace": "ctrl+h", "select next match": "ctrl+d",
+              "select all occurrences": "ctrl+shift+l", "select line": "ctrl+l", "format document": "shift+alt+f",
+              "go to definition": "f12", "peek definition": "alt+f12", "quick fix": "ctrl+.", "rename symbol": "f2",
+              "show references": "shift+f12", "split editor": "ctrl+\\", "new file": "ctrl+n",
+              "save all": "ctrl+k, s", "close editor": "ctrl+f4", "reopen closed editor": "ctrl+shift+t",
+              "next editor": "ctrl+tab", "toggle sidebar": "ctrl+b", "show explorer": "ctrl+shift+e",
+              "show search": "ctrl+shift+f", "source control": "ctrl+shift+g", "show debug": "ctrl+shift+d",
+              "show extensions": "ctrl+shift+x", "toggle terminal": "ctrl+`", "new terminal": "ctrl+shift+`",
+              "zen mode": "ctrl+k, z", "toggle breakpoint": "f9", "start debugging": "f5"},
+     "tips": ["CLI: `code <path>` opens a file or folder, `code -r` reuses the window, `code -g file:line:col` jumps to a position, `code --install-extension <id>`.",
+               "Ctrl+Shift+P opens the Command Palette: type any command name, then Enter; this is the most reliable way to reach any feature.",
+               "Ctrl+K chords are two steps: press Ctrl+K, release, then the second key (e.g. ctrl+k, z for Zen mode).",
+               "Ctrl+` focuses the integrated terminal (creating it if hidden); Ctrl+Shift+` always creates a new one; focus the editor again with Ctrl+1.",
+               "Ctrl+P accepts a file name, `:line` for line, `@symbol` for symbols in file, `>` for commands.",
+               "Terminal tab keys (Ctrl+C, Ctrl+V) act on the terminal when it has focus; use Ctrl+Shift+C/V only if sending to the shell is blocked."]},
+    {"app": "CapCut", "exe": ["capcut.exe"], "title": [],
+     "keys": {"play pause": "space", "reverse play": "j", "pause playback": "k", "play forward": "l",
+              "next frame": "right", "previous frame": "left", "forward five frames": "shift+right",
+              "back five frames": "shift+left", "go to start": "home", "go to end": "end", "split clip": "ctrl+b",
+              "split all tracks": "ctrl+shift+b", "split mode": "b", "select mode": "a", "delete clip": "delete",
+              "delete and close gap": "ctrl+shift+d", "trim left": "q", "trim right": "w", "duplicate": "ctrl+d",
+              "zoom in timeline": "ctrl+=", "zoom out timeline": "ctrl+-", "fit timeline": "shift+z",
+              "main track magnet": "p", "auto snapping": "n", "mute": "m", "extract audio": "ctrl+shift+s",
+              "toggle linkage": "shift+`", "keyframe panel": "alt+k", "add keyframe": "shift+alt+k",
+              "previous keyframe": "alt+j", "next keyframe": "alt+l", "add text": "ctrl+t",
+              "text template": "ctrl+shift+t", "speed panel": "ctrl+r", "rotate clip": "r", "crop": "ctrl+shift+c",
+              "nudge clip left": "alt+left", "nudge clip right": "alt+right", "import media": "ctrl+i",
+              "new project": "ctrl+n", "open project": "ctrl+o", "export video": "ctrl+e", "mark in": "i",
+              "mark out": "o"},
+     "tips": ["CapCut has no scripting API; drive it with keystrokes. Windows keys use Ctrl and Alt where the Mac list uses Cmd and Option.",
+               "Shortcuts act on the timeline: click a clip or the timeline first; B enters Split mode (every click cuts) and A returns to the select arrow.",
+               "Ctrl+B splits the selected clip at the playhead; Q and W trim everything left or right of the playhead.",
+               "To select all clips click a timeline clip first, then Ctrl+A.",
+               "Help > Shortcut (or the Shortcut icon top right) shows and remaps every key in the installed version.",
+               "Ctrl+E opens Export; I and O set the In and Out markers to export just a part."]},
+]
+# --- end app guides ---
+BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe"}
+_GUIDES_LIVE = [True]  # the selftest turns the front window off, so it runs the same whatever is open
+_GUIDE_RISKY = re.compile(r"\b(?:delete|remove|discard|erase|clear|empty|uninstall|block|report|sign out|log ?out|"
+                          r"quit|exit|send|post|publish|leave|end (?:call|meeting)|hang up)\b")
+_GUIDE_ALIAS = {"powerpoint": ("power point", "ppt"), "excel": ("spreadsheet",), "word": ("word document",),
+                "photoshop": ("ps",), "illustrator": ("ai",), "premiere pro": ("premiere",),
+                "visual studio code": ("vs code", "vscode"), "file explorer": ("explorer", "my files"),
+                "acrobat reader": ("acrobat", "pdf reader", "adobe reader"), "after effects": ("ae",),
+                "lightroom classic": ("lightroom",), "google docs": ("docs",), "google sheets": ("sheets",),
+                "google slides": ("slides",), "google drive": ("drive",), "google meet": ("meet",),
+                "google calendar": ("calendar",)}
+
+
+def combo_keys(combo):
+    """'ctrl+shift+n' -> ['ctrl', 'shift', 'n']; the + key itself is written as is ('+', 'ctrl++')."""
+    c = combo.strip().lower()
+    if c == "+":
+        return ["+"]
+    return c[:-2].split("+") + ["+"] if c.endswith("++") else c.split("+")
+
+
+def key_steps(v):
+    """A shortcut or several in a row ('alt, n, p'; 'g then i') -> [[keys], ...], or None if one isn't a key."""
+    steps = [combo_keys(c) for c in re.split(r",\s+|\s+then\s+", v.strip()) if c.strip()]
+    ok = steps and all(k in pyautogui.KEYBOARD_KEYS for s in steps for k in s)
+    return steps if ok else None
+
+
+def guide_named(name):
+    """The guide for an app named in words ('powerpoint', 'vs code', 'google docs'), or None."""
+    n = fold(name).strip()
+    for g in APP_GUIDES:
+        a = g["app"].lower()
+        if n in (a, *_GUIDE_ALIAS.get(a, ())) or n.replace(" ", "") == a.replace(" ", ""):
+            return g
+    return None
+
+
+def guides_in(text):
+    """The guides for the apps a request names ('in photoshop add a layer')."""
+    t = " " + fold(text) + " "
+    return [g for g in APP_GUIDES if any(f" {w} " in t for w in (g["app"].lower(), *_GUIDE_ALIAS.get(g["app"].lower(), ()))
+                                         if len(w) > 2)]
+
+
+def front_guides(h=None):
+    """The guides for the window in front: the web app in a browser tab (Gmail, Docs...), then the program itself,
+    then Windows (its keys work everywhere)."""
+    if not (_GUIDES_LIVE[0] and sys.platform == "win32"):
+        return []
+    h = h or u32.GetForegroundWindow()
+    exe, title = (process_exe(h) or "").lower(), (window_text(h) or "").lower()
+    out = [g for g in APP_GUIDES if g.get("title") and exe in BROWSERS
+           and any(re.search(rf"(?:^|[\s\-–|·]){re.escape(w.lower())}(?:$|[\s\-–|·])", title) for w in g["title"])]
+    out += [g for g in APP_GUIDES if exe and exe in g.get("exe", ()) and g.get("when", "") in title  # a slide show:
+            and not (g.get("unless") and g["unless"] in title)]  # its own keys, not the editor's
+    return out + [g for g in APP_GUIDES if g["app"] == "Windows"]
+
+
+def _text_has_focus():
+    """A text box has the keyboard (a single-letter shortcut there would just type the letter)."""
+    with contextlib.suppress(Exception):
+        import uiautomation as auto
+        with uia_thread():
+            return auto.GetFocusedControl().ControlTypeName in ("EditControl", "ComboBoxControl")
+    return False
+
+
+_GUIDE_PLAIN = {"copy", "paste", "cut", "save", "print", "close", "open", "read", "lock", "minimize", "maximize", "refresh",
+                "reload", "undo", "redo", "select", "new", "pause", "send"}  # said alone, these mean the everyday key
+
+
+def guide_key(said, guides):
+    """(phrase, keys, app) for what was said, from the front app's own shortcuts: 'make it bold', 'new slide',
+    'brush tool'. None for anything that deletes, sends or leaves (the planner asks first), and for a one-letter key
+    while you're typing in a box."""
+    t = " ".join(said.split())
+    plain = re.sub(r"^(?:press|hit|use|do|select|choose|pick|go to|switch to)\s+", "", t)
+    plain = re.sub(r"^make (?:it|this|that|the (?:text|word|words|selection|line))\s+", "", plain)
+    plain = re.sub(r"\s+(?:it|this|that|please)$", "", plain)
+    plain = " ".join(w for w in plain.split() if w not in ("a", "an", "the"))
+    words = plain.split()
+    for part in (False, True):  # its own name first, in any app; then a short way of saying one ("split", "export")
+        for g in guides:
+            bare = {" ".join(w for w in p.split() if w not in ("a", "an", "the")): p for p in g["keys"]}
+            if not part:
+                p = t if t in g["keys"] else bare.get(plain) or bare.get(t)
+                if not p and (near := difflib.get_close_matches(plain, list(bare), 1, 0.92)):  # "new slid", not "open filter"
+                    p = bare[near[0]]
+            elif words and words[0] not in _GUIDE_PLAIN and len(plain) > 3:  # it starts with what was said and
+                lead = lambda b: b.split()[1:] if b.split()[0] in {"toggle", "add", "play"} - {words[0]} else b.split()
+                p = next((q for b, q in bare.items() if (bw := lead(b))[:len(words)] == words  # says little more
+                          and len(bw) <= len(words) + 2), None)  # the first: each guide has its most used first
+            if not p:
+                continue
+            if _GUIDE_RISKY.search(p):
+                return None
+            keys = g["keys"][p]
+            if re.fullmatch(r"(?:shift\+)?[^+\s]", keys) and _text_has_focus():
+                return None
+            return p, keys, g["app"]
+    return None
+
+
+def guide_text(g, n=30):
+    """One app's keys and tips, compact, for a brain."""
+    keys = "; ".join(f"{p}={k}" for p, k in list(g["keys"].items())[:n])
+    return f"{g['app']} keys: {keys}\n{g['app']} tips: " + " | ".join(g.get("tips", ())) + "\n"
+
+
+def guides_for(text, n=2):
+    """The front app's guide and the apps the request names, for a planner's prompt."""
+    got = []
+    for g in [x for x in front_guides() if x["app"] != "Windows"] + guides_in(text):
+        if g not in got:
+            got.append(g)
+    return "".join(guide_text(g) for g in got[:n])
+
+
+def app_guide_answer(name):
+    """The app_guide tool: an app's every key and tip, by name or for the window in front."""
+    g = guide_named(name) if name.strip() else next(iter(front_guides()), None)
+    if not g:
+        known = ", ".join(x["app"] for x in APP_GUIDES)
+        return f"no guide for '{name}'. Guides: {known}. Others: ui_map, then shortcuts from the app's menus."
+    return guide_text(g, n=999)
+
+
 # everyday commands that need no AI, so they are instant, work with no key and no internet, and never misfire
 QUICK_KEYS = {"go back": "alt+left", "back": "alt+left", "go forward": "alt+right", "forward": "alt+right",
               "refresh": "f5", "reload": "f5", "new tab": "ctrl+t", "open new tab": "ctrl+t", "close tab": "ctrl+w",
@@ -2345,8 +3469,10 @@ def office_command(t, apps):
         f"$a.Visible = $true; {add}; 'opened a blank {what}'")}, {"switch": app}]
 
 
-def _quick_one(t, text, apps):
+def _quick_one(t, text, apps, guides=()):
     """One everyday command, already lower-cased and cleaned: (what to show, [actions]) or None."""
+    if guides and (hit := guide_key(t, guides)):  # the app in front's own key: "new slide", "make it bold"
+        return f"{hit[0][:1].upper()}{hit[0][1:]} ({hit[2]})", [{"press": hit[1]}]
     if t in QUICK_KEYS:
         return t.capitalize(), [{"press": QUICK_KEYS[t]}]
     if t in QUICK_WORDS:
@@ -2517,9 +3643,12 @@ def send_now():
     return "sent (Enter)"
 
 
-def quick_command(text, apps):
+def quick_command(text, apps, guides=None):
     """(what to show, [actions]) for "scroll down", "click", "open youtube", "click on videos", "go back",
-    "type hello", and chains like "open youtube and click on trending"; None when it needs the AI."""
+    "type hello", the front app's own shortcuts ("new slide", "bold") and chains like "open youtube and click on
+    trending"; None when it needs the AI."""
+    guides = front_guides() if guides is None else guides
+
     def one(part):
         t = " ".join(re.sub(r"[^\w\s']", " ", re.sub(r"(?<=\w)\.(?=\w)", " dot ", part.lower())).split())
         t = re.sub(r"^((please|hey|hi|hello|ok|okay|can you|could you|would you|just|now) )+", "", t)
@@ -2529,7 +3658,7 @@ def quick_command(text, apps):
             t = "click"  # Vosk's small model writes a short "click" as "like"
         for heard, word in SPLIT_WORDS:  # "you tube" -> "youtube"
             t = re.sub(rf"\b{heard}\b", word, t)
-        got = _quick_one(t, part, apps)
+        got = _quick_one(t, part, apps, guides)
         if not got:  # a small mishearing: "scroll dawn", "double clic"
             near = difflib.get_close_matches(t, QUICK_PHRASES, 1, 0.86)
             got = _quick_one(near[0], near[0], apps) if near and near[0] != t else None
@@ -3770,8 +4899,11 @@ WEB_JS = r"""var __z = (() => {
         text = t.length ? t.map(seen).join('\n') : seen(r); }
       else if (probe) text = after(probe);
       const last = rs[rs.length - 1];
+      const turn = last && last.closest('article, [data-testid^="conversation-turn"], model-response');
+      const copied = !!turn && [...turn.querySelectorAll('button, [role="button"]')].some(b => vis(b)
+        && /\bcopy\b/i.test(label(b)) && !/code/i.test(label(b)) && !b.closest('pre, code-block, .code-block'));
       return {n: rs.length, text, busy: !!near(STOP, box()),
-              complete: !!(rs.length > before && last.hasAttribute('data-message-complete'))}; }
+              complete: !!(rs.length > before && (last.hasAttribute('data-message-complete') || copied))}; }
   };
 })();
 """
@@ -3868,7 +5000,7 @@ def contact_key(name):
     return " ".join(re.sub(r"^(?:my|the|to)\s+", "", (name or "").lower().strip(" .,'\"")).split())
 
 
-_THEN = r"(?:,?\s+(?:saying|that says|that|about|to say|and say|and tell (?:him|her|them)|telling (?:him|her|them)|with the message)\s+|\s*:\s*)"
+_THEN = r"(?:,?\s+(?:saying|that says|that|about|to say|and say|and tell (?:him|her|them)|telling (?:him|her|them)|with the message|to)\s+|\s*:\s*)"
 _MAIL = r"(?:e-?mail|mail)"
 _WA = r"(?:the )?what'?s ?app"  # "call mom on the whatsapp"
 COMMS = [  # (kind, pattern): matched whole, on what you said (wake words already off)
@@ -3881,13 +5013,29 @@ COMMS = [  # (kind, pattern): matched whole, on what you said (wake words alread
                r"(?: now)?|hang up(?: now)?"),
     ("forget", r"(?:forget everything|(?:delete|clear|erase|wipe|reset|forget) (?:all )?(?:of )?(?:your |my |the |zehen'?s? )?"
                r"(?:saved |old |chat |conversation )?(?:memory|memories|history|conversations?)(?: of (?:me|us))?)"),
+    ("fact", r"(?:please |zehen |hey )?(?:remember|note|keep in mind|don'?t forget|memorize|memorise)(?: (?:this|that|it))?"
+             r"[,:]?\s+(?:that\s+)?(?P<v>(?!(?:me|this|that|it)$).{3,240})"),
+    ("recall", r"(?:what do you (?:remember|know)(?: about me)?|what have you remembered|what did i (?:tell you to remember|ask you to remember)|"
+               r"(?:show|list|read|tell me)(?: me)? (?:my |your |all )*(?:memories|memory|things you remember|what you remember))"),
+    ("unfact", r"(?:please )?(?:forget|delete|remove|erase) (?:that |about |the (?:fact|note) (?:that |about )?)(?P<v>.{3,200})"),
+    ("ask", r"(?:what|when|where|who|which|whats|how many|how old)(?:'s| is| are| was| were| does| do)?(?: my| our) (?P<v>.{2,80})"),
     ("meet", r"(?:please |can you )?(?:book|schedule|set up|arrange|create|add|plan|fix)\s+(?:a |an |the )?(?:quick )?(?P<what>call|meeting|meet|video call|event|appointment)\b(?P<rest>.*)"),
     ("wcall", rf"(?:open {_WA},? (?:and |then )?)?(?P<video>video )?call (?P<who>[\w ]{{1,30}}?)(?: on {_WA})?"),
     ("wcall", rf"(?:{_WA}|make a {_WA}) (?P<video>video )?call (?:to )?(?P<who>[\w ]{{1,30}}?)"),
     ("wmsg", rf"(?:send |open {_WA},? (?:and |then )?send )?(?:a )?(?:{_WA} )?(?:message|text|msg)\s+(?:to )?(?P<who>[\w ]{{1,30}}?)\s+on {_WA}{_THEN}?(?P<msg>.+)"),
     ("wmsg", rf"(?:send |open {_WA},? (?:and |then )?send )?(?:a )?(?:{_WA} )?(?:message|text|msg) (?:to )?(?P<who>[\w ]{{1,30}}?)(?: on {_WA})?{_THEN}(?P<msg>.+)"),
     ("wmsg", rf"(?:send )?(?P<who>[\w ]{{1,30}}?) an? {_WA}(?: message)?{_THEN}(?P<msg>.+)"),
-    ("wmsg", rf"(?:send an? )?{_WA}(?: message)? (?:to )?(?P<who>[\w ]{{1,30}}?){_THEN}(?P<msg>.+)"),
+    ("wmsg", rf"(?:send (?:an? )?)?{_WA}(?: message)? (?:to )?(?P<who>[\w ]{{1,30}}?){_THEN}(?P<msg>.+)"),
+    # said the way people talk: "send message on whatsapp to X hi", "tell X on whatsapp hi", "message X hello how are
+    # you" (no "saying": the name is one word, the rest the message), and Hinglish "X ko message karo ki hi"
+    ("wmsg", rf"(?:open {_WA},? (?:and |then )?)?(?:send )?(?:an? )?(?:message|text|msg)? ?(?:on|via|through|in|using) {_WA} (?:to )?"
+             rf"(?P<who>[\w ]{{1,30}}?){_THEN}(?P<msg>.+)"),
+    ("wmsg", rf"(?:open {_WA},? (?:and |then )?)?(?:send )?(?:an? )?(?:message|text|msg)? ?(?:on|via|through|in|using) {_WA} (?:to )?"
+             rf"(?P<who>[a-z]+)\s+(?P<msg>\S.+)"),
+    ("wmsg", rf"(?:open {_WA},? (?:and |then )?)?(?:tell|ping) (?P<who>[\w ]{{1,30}}?) on {_WA}{_THEN}?(?P<msg>.+)"),
+    ("wmsg", rf"(?:open {_WA},? (?:and |then )?)?(?:send )?(?:an? )?(?:{_WA} )?(?:message|msg|ping) (?:to )?(?P<who>[a-z]+)\s+(?P<msg>\S.+)"),
+    ("wmsg", rf"(?P<who>[\w ]{{1,30}}?) ko (?:{_WA} (?:pe |par )?)?(?:message|msg|text|massage)(?: (?:karo|kar do|bhejo|send karo|bhej do))?"
+             rf"(?:,? (?:ki|ke|that|bolo))? (?P<msg>.+)"),
     ("mail", rf"(?:please |can you )?(?:send|write|compose|draft)\s+(?:an? )?{_MAIL}\s+to\s+(?P<who>[\w.@ ]+?)(?:{_THEN}(?P<msg>.+))?"),
     ("mail", rf"(?:please |can you )?(?:send|write) (?P<who>[\w.@ ]{{1,40}}?) an? {_MAIL}(?:{_THEN}(?P<msg>.+))?"),
     ("mail", rf"(?:please |can you )?{_MAIL} (?:to )?(?P<who>[\w.@ ]{{1,40}}?)(?:{_THEN}(?P<msg>.+))?"),
@@ -3906,7 +5054,8 @@ def parse_comm(text):
         for kind, rx in COMMS:
             if m := rx.fullmatch(said):
                 d = {k: (v or "").strip(" ,.") for k, v in m.groupdict().items()}
-                if "who" in d and (len(d["who"].split()) > 4 or not d["who"] or contact_key(d["who"]).split()[0] in
+                if "who" in d and (len(d["who"].split()) > 4 or not d["who"] or re.search(_WA, d["who"], re.I) or  # "on whatsapp"
+                                   contact_key(d["who"]).split()[0] in ("on", "via", "in", "through", "using") or contact_key(d["who"]).split()[0] in
                                    ("me", "it", "this", "that", "back", "him", "her", "them", "us", "you", "here", "there", "now")):
                     continue
                 if kind == "remind" and said == tail and verbs:  # "mom said call her, and remind me at 6": the what
@@ -3970,25 +5119,57 @@ def hang_up():
     return "There's no call going on."
 
 
-def wa_top_result(who):
-    """Is WhatsApp's first search result the chat called who? Its rows read "[View status] [N unread messages] Mom
-    9:34 pm ..."; a group that only mentions Mom has its own name first."""
+def wa_open_row(who, enter=False):
+    """Open the chat called who from WhatsApp's search results: the row whose name is closest to who (the ear writes
+    "Priyansu" for Priyanshu), never one that is only near. Rows read "[View status] [N unread messages] Mom 9:34 pm
+    ..."; a group that only mentions Mom has its own name first. -> the chat's name as WhatsApp writes it, or "".
+    enter=True opens the top row with Enter (WhatsApp's own way); a lower row is pressed."""
     import uiautomation as auto
-    first, t0 = "", time.monotonic()
+    rows, t0 = [], time.monotonic()
     with contextlib.suppress(Exception), uia_thread():
         for c, _ in auto.WalkControl(_uia_top(auto, None), maxDepth=45):
-            if time.monotonic() - t0 > 4:
+            if time.monotonic() - t0 > 4 or len(rows) >= 10:
                 break
             if c.ControlTypeName == "DataItemControl" and c.Name and c.Name.strip().lower() not in (
                     "chats", "contacts", "messages", "groups", "groups in common", "calls"):  # section headings
-                first = c.Name
-                break
-    return wa_row_is(first, who)
+                rows.append(c)
+        scored = [(wa_row_score(c.Name, who), -i, c) for i, c in enumerate(rows)]
+        best = max(scored, key=lambda x: x[:2], default=None)
+        if not best or best[0] < 0.8:
+            return ""
+        name = wa_row_name(best[2].Name, who)
+        if best[1] == 0 and enter:
+            pyautogui.press("enter")
+        elif not ui_press(best[2]):
+            best[2].Click(simulateMove=False)
+        return name
+    return ""
+
+
+def _wa_row_words(row):
+    return re.sub(r"^(?:view status |\d+ unread messages? )+", "", " ".join(row.lower().split())).split()
+
+
+def wa_row_score(row, who):
+    """How surely a search result row is the chat called who: 1.0 when its name starts with who, else how alike the
+    names sound (spelling), 0 for a different chat."""
+    want, words = contact_key(who).split(), _wa_row_words(row)
+    if not want or not words:
+        return 0.0
+    if words[:len(want)] == want:
+        return 1.0
+    a, b = "".join(want), "".join(re.sub(r"\W", "", w) for w in words[:len(want)])
+    return difflib.SequenceMatcher(None, a, b).ratio() if a[:1] == b[:1] else 0.0  # same first letter: a name
+
+
+def wa_row_name(row, who):
+    """The chat's own name in a result row, as many words as who has: "Priyanshu" for who "priyansu"."""
+    words = re.sub(r"^(?:View status |\d+ unread messages? )+", "", " ".join(row.split()), flags=re.I).split()
+    return " ".join(words[:max(1, len(contact_key(who).split()))])
 
 
 def wa_row_is(row, who):
-    row = re.sub(r"^(?:view status |\d+ unread messages? )+", "", " ".join(row.lower().split()))
-    return bool(who.strip()) and re.match(re.escape(contact_key(who)) + r"\b", row) is not None
+    return bool(who.strip()) and wa_row_score(row, who) >= 0.8
 
 
 def yes_no(t):
@@ -4464,17 +5645,18 @@ def _web_send_once(key, prompt, new_chat=False, image=None):
         return {"key": key, "port": port, "page": page, "before": before, "probe": " ".join(prompt.split())[:60]}
 
 
-def web_settled(text, busy, last, same, busy_seen):
-    """One poll of an answer being written: (finished?, same-count). Finished once Stop is gone and the words stopped
-    changing (two polls in a row; four when this site never showed a Stop button, so a pause can't end it). A tab
-    kept minimized can leave its Stop button up long after the answer is done (Gemini redraws it only when shown):
-    words that haven't moved for 20 polls are finished anyway."""
+def web_settled(text, busy, last, same, busy_seen, complete=False):
+    """One poll of an answer being written: (finished?, same-count). Finished once the page marks it finished (its
+    Copy button) and the words held still; else once Stop is gone and they held for three polls; six when this site
+    never showed a Stop button, so a pause in the writing can't end it half way. A tab kept minimized can leave its
+    Stop button up long after the answer is done (Gemini redraws it only when shown): words that haven't moved for 20
+    polls are finished anyway."""
     if not text or WEB_WAIT.fullmatch(text):
         return False, 0
     same = same + 1 if text == last else 0
     if busy:
         return same >= 20, same
-    return same >= (1 if busy_seen else 3), same
+    return same >= (1 if complete else 2 if busy_seen else 5), same
 
 
 def _web_stop(port, page):
@@ -4522,7 +5704,7 @@ def web_wait(h, cancel=None, step=lambda s: None, timeout=600):
             _web_stop(port, page)
             trace(f"{site['name']}: no words after 90 s, stopped it")
             return False, ""
-        done, same = web_settled(text, r.get("busy"), last, same, busy_seen)
+        done, same = web_settled(text, r.get("busy"), last, same, busy_seen, bool(r.get("complete")))
         step("Writing answer…" if text and not WEB_WAIT.fullmatch(text) else "Thinking…")
         last = text
         if done:
@@ -5058,6 +6240,20 @@ def css_color(name):
     return None
 
 
+_TEXT_BOLD = re.compile(r"\b(?:bold|weight|style)\s*[:=]\s*(?:bold|yes|true|1)\b", re.I)
+
+
+def text_words(words):
+    """A text shape's words without the colour, size and weight parse_draw keeps on the end."""
+    return re.sub(r"\s*\b(?:(?:color|fill)=#[0-9a-f]{6}|size=\d+|bold=1)\b", "", words or "").strip()
+
+
+def text_size(words):
+    """A text shape's (letter height on the 1600x900 canvas, bold)."""
+    m = re.search(r"\bsize=(\d+)\b", words or "")
+    return (int(m[1]) if m else 25), bool(re.search(r"\bbold=1\b", words or ""))
+
+
 def draw_style(words):
     """A shape's (outline, fill) colours as '#rrggbb' or None."""
     get = lambda k: (re.search(k + r"=(#[0-9a-f]{6})", words or "") or [None, None])[1]
@@ -5083,10 +6279,14 @@ def parse_draw(script):
         rest = _DRAW_STYLE.sub(" ", rest)  # colour names hold letters read as numbers (O, l)
         look = " ".join(f"{k}={v}" for k, v in sorted(style.items()))
         if kind == "text":
+            big = re.search(r"\bsize\s*[:=]\s*(\d{1,3})\b", rest, re.I)
+            look = " ".join([look] + ([f"size={min(200, max(6, int(big[1])))}"] if big else []) +
+                            (["bold=1"] if _TEXT_BOLD.search(rest) else [])).strip()
+            rest = _TEXT_BOLD.sub(" ", re.sub(r"\bsize\s*[:=]\s*\d{1,3}\b", " ", rest, flags=re.I))
             mm = re.match(r"[\s,:(\[]*(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)[\s,:)\]]+(.+)", rest)
             words = mm and mm[3].strip(" \"'`")
             if words:
-                shapes.append(("text", [float(mm[1]), float(mm[2])], words[:60]))
+                shapes.append(("text", [float(mm[1]), float(mm[2])], f"{words[:60]} {look}".strip()))
             continue
         nums = [min(1700.0, max(-100.0, float(n))) for n in re.findall(r"-?\d+(?:\.\d+)?",
                                                                         re.sub(r"[Oo]", "0", re.sub(r"[lI|]", "1", rest)))]
@@ -5196,8 +6396,15 @@ def board_spot(img, new_wh, old_h, ui=(70, 165, 70, 80), gap=60):
 
 def fit_drawing(shapes, margin=60):
     """Scale and centre the whole drawing to fill the 1600 x 900 canvas (keeping its shape), so "a house" drawn small
-    in a corner comes out big in the middle, and a scene drawn edge to edge stays edge to edge. Text keeps its size."""
-    xs, ys = draw_bounds(shapes)
+    in a corner comes out big in the middle, and a scene drawn edge to edge stays edge to edge. Text keeps its size,
+    and its letters count, not just its middle: a title at the top stays on the page, clear of the line under it."""
+    xs, ys = draw_bounds([s for s in shapes if s[0] != "text"])
+    for kind, n, words in shapes:
+        if kind == "text":
+            size = text_size(words)[0]
+            half = len(text_words(words)) * size * 0.28
+            xs += [n[0] - half, n[0] + half]
+            ys += [n[1] - size * 0.7, n[1] + size * 0.7]
     if not xs:
         return shapes
     w, h = max(xs) - min(xs), max(ys) - min(ys)
@@ -5264,7 +6471,9 @@ def excalidraw_clip(shapes, scale=0.8):
     """The shapes as Excalidraw's own clipboard JSON (tested on excalidraw.com: Ctrl+V draws them all at once)."""
     els, S = [], (lambda v: round(v * scale, 1))
     for i, (kind, n, words) in enumerate(shapes):
-        line, fill = draw_style(words) if kind != "text" else (None, None)
+        line, fill = draw_style(words) if kind != "text" else (draw_style(words)[0], None)
+        words_in = words
+        words = text_words(words) if kind == "text" else words
         base = {"id": f"zehen{i}x{random.randrange(1 << 30)}", "seed": random.randrange(1 << 30),
                 "strokeColor": line or "#1e1e1e", "backgroundColor": fill or "transparent", "fillStyle": "solid",
                 "strokeWidth": 2, "roughness": 1}
@@ -5277,7 +6486,7 @@ def excalidraw_clip(shapes, scale=0.8):
             els.append({**base, "type": "rectangle", "x": S(min(x, x + w)), "y": S(min(y, y + h)), "width": S(abs(w)),
                         "height": S(abs(h))})
         elif kind == "text":
-            fs = 20
+            fs = round(text_size(words_in)[0] * scale)
             w = round(fs * sum(0.36 if c == " " else 0.74 if c.isupper() or c.isdigit() else 0.6 for c in words), 1)
             h = fs * 1.25  # wide enough for capitals, or Excalidraw cuts the ends off
             els.append({**base, "type": "text", "x": round(S(n[0]) - w / 2, 1), "y": round(S(n[1]) - h / 2, 1),
@@ -5296,9 +6505,10 @@ def excalidraw_clip(shapes, scale=0.8):
 
 
 def paint_tools(h):
-    """Paint's Pencil, Fill and Text buttons and its palette, read once: ({name: (x, y)}, [((r, g, b), (x, y))])."""
+    """Paint's Pencil, Fill, Text and Fit to window buttons, its palette and its picture's size, read once:
+    ({name: (x, y)}, [((r, g, b), (x, y))], (w, h) or None)."""
     import uiautomation as auto
-    tools, items, picks = {}, [], []
+    tools, items, picks, size = {}, [], [], None
     with uia_thread():
         for c, _ in auto.WalkControl(auto.ControlFromHandle(h), maxDepth=30):
             try:
@@ -5306,20 +6516,141 @@ def paint_tools(h):
             except Exception:
                 continue
             mid = ((r.left + r.right) // 2, (r.top + r.bottom) // 2)
-            if k == "ButtonControl" and n in ("Pencil", "Fill", "Text"):
+            if k == "ButtonControl" and n in ("Pencil", "Fill", "Text", "Fit to window"):
                 tools.setdefault(n, mid)
+            elif k == "TextControl" and (m := re.fullmatch(r"(\d+)\s*[×x]\s*(\d+)\s*px", n.strip())):
+                size = int(m[1]), int(m[2])  # the status bar: "1152 × 648px"
             elif k == "RadioButtonControl" and re.match(r"colou?r [12]\b", n, re.I):
                 picks.append(r)  # "Colour 1: Black", "Colour 2: White": the palette sits right beside them
             elif k == "ListItemControl" and n and n != "Empty":
-                items.append((r.left, r.top, r.bottom, mid))
+                items.append((r.left, r.top, r.bottom, mid, n))
     if not picks:
-        return tools, []  # the Shapes gallery is list items too: without the colour pickers, no guessing
+        return tools, [], size  # the Shapes gallery is list items too: without the colour pickers, no guessing
     right, top, bottom = max(r.right for r in picks), min(r.top for r in picks), max(r.bottom for r in picks)
-    found = [mid for l, t, b, mid in items if right <= l <= right + 60 * 12 and t >= top - 8 and b <= bottom + 8]
+    found = [(mid, n) for l, t, b, mid, n in items if right <= l <= right + 60 * 12 and t >= top - 8 and b <= bottom + 8]
     if not found:
-        return tools, []
+        return tools, [], size
     img, (l, t, _, _) = screen_shot(front_window_rect())
-    return tools, [(img.getpixel((x - l, y - t))[:3], (x, y)) for x, y in found]  # the swatch's real colour
+    out = []
+    for (x, y), n in found:  # Paint's own name first: her card can sit over the palette, and the shot blacks it out
+        rgb = PAINT_SWATCHES.get(n.lower().replace("gray", "grey"))
+        if rgb is None and not any(a <= x <= c and b <= y <= d for a, b, c, d in list(_hud_boxes)):
+            rgb = img.getpixel((x - l, y - t))[:3]  # another language: the swatch's real colour, where it shows
+        if rgb is not None:
+            out.append((tuple(rgb), (x, y)))
+    return tools, out, size
+
+
+PAINT_SWATCHES = {n: tuple(bytes.fromhex(v)) for n, v in (  # Paint's 20 colours, as it names them (read on Windows 11)
+    ("black", "000000"), ("grey", "7f7f7f"), ("dark red", "880015"), ("red", "ed1c24"), ("orange", "ff7f27"),
+    ("yellow", "fff200"), ("green", "22b14c"), ("turquoise", "00a2e8"), ("indigo", "3f48cc"), ("purple", "a349a4"),
+    ("white", "ffffff"), ("light grey", "c3c3c3"), ("brown", "b97a57"), ("rose", "ffaec9"), ("gold", "ffc90e"),
+    ("light yellow", "efe4b0"), ("lime", "b5e61d"), ("light turquoise", "99d9ea"), ("blue-grey", "7092be"),
+    ("lavender", "c8bfe7"))}
+
+
+def paint_text_look(h, tap, pt, bold, back):
+    """Paint's text bar, for the text box just dragged out: centred, bold or not, pt points (each only applies to
+    what's typed after it), then the caret back in the box at back. False when the caret isn't in the box, so nothing
+    gets typed anywhere else."""
+    import uiautomation as auto
+    with uia_thread():
+        bar = auto.ControlFromHandle(h).WindowControl(searchDepth=6, AutomationId="TextToolbarPopup")
+        if not bar.Exists(1):
+            return True  # no bar (an older Paint): the words go in as they are
+        at = None
+        for _ in range(12):  # it slides in beside the box: its buttons are tapped once it's still
+            r = bar.BoundingRectangle
+            if at == (r.left, r.top):
+                break
+            at = (r.left, r.top)
+            time.sleep(0.08)
+        cen = thick = size = None
+        for c, _ in auto.WalkControl(bar, maxDepth=2):
+            n = c.Name or ""
+            if re.fullmatch(r"cent(?:re|er) align", n, re.I):
+                cen = c
+            elif n == "Bold":
+                thick = c
+            elif c.AutomationId == "FontSizeComboBox":
+                size = c
+        mid = lambda r: ((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+        for _ in range(2):  # centred in a box centred on x: the words sit centred, whatever the font
+            try:
+                if not cen or cen.GetTogglePattern().ToggleState == 1:
+                    break  # Paint keeps it from the last box: a tap only when it's off, then checked
+            except Exception:
+                tap(*mid(cen.BoundingRectangle))  # an older Paint that doesn't say: one tap
+                break
+            tap(*mid(cen.BoundingRectangle))
+        with contextlib.suppress(Exception):
+            if thick and bool(thick.GetTogglePattern().ToggleState) != bold:
+                tap(*mid(thick.BoundingRectangle))
+        with contextlib.suppress(Exception):
+            for _ in range(2):  # from its own list (typed into the box, a second size is lost), checked
+                if not size or size.GetValuePattern().Value.strip() == str(pt):
+                    break
+                paint_pick_size(h, size, pt, tap)
+                time.sleep(0.2)
+        f = auto.GetFocusedControl()
+        if not (f and f.ControlTypeName == "EditControl" and f.Name != getattr(size, "Name", None)):
+            tap(*back)  # the caret back in the box
+        f = auto.GetFocusedControl()
+        return bool(f) and f.ControlTypeName == "EditControl" and not (size and f.Name == size.Name)
+
+
+def paint_text_box():
+    """Where Paint's text box with the caret is (screen pixels), or None."""
+    with contextlib.suppress(Exception):
+        import uiautomation as auto
+        with uia_thread():
+            f = auto.GetFocusedControl()
+            if f and f.ControlTypeName == "EditControl":
+                r = f.BoundingRectangle
+                return r.left, r.top, r.right, r.bottom
+    return None
+
+
+PAINT_SIZES = (8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72, 96, 128, 172)  # its font size list
+
+
+def paint_pick_size(h, size, pt, tap):
+    """Pick pt in Paint's font size list the way a hand does: open it, wheel it until pt shows, tap it. Its list
+    scrolls only by wheel (UI Automation can't), and a size typed into the box is taken only the first time."""
+    import uiautomation as auto
+    r = size.BoundingRectangle
+    tap(r.right - 22, (r.top + r.bottom) // 2)  # the arrow: the list opens under it
+    time.sleep(0.4)
+    for _ in range(8):
+        items = {}
+        for c, _d in auto.WalkControl(auto.ControlFromHandle(h), maxDepth=40):
+            if c.ControlTypeName == "ListItemControl" and (c.Name or "").isdigit():
+                items.setdefault(int(c.Name), c)
+        if not items:
+            break
+        with contextlib.suppress(Exception):
+            if size.GetExpandCollapsePattern().ExpandCollapseState != 1:
+                return False  # it closed: a tap where its item was would land on the page
+        near = items[min(items, key=lambda n: abs(n - pt))]
+        q = near.BoundingRectangle
+        time.sleep(0.1)
+        if near.BoundingRectangle.top != q.top:
+            continue  # still gliding from the wheel: read it again once it's still
+        if q.width() and q.height() > 20 and q.top >= r.bottom - 4:  # shown (its rect is the part in view): tap
+            tap((q.left + q.right) // 2, (q.top + q.bottom) // 2)
+            return True
+        shown = [n for n, c in items.items() if c.BoundingRectangle.height() > 20]
+        if not shown:
+            break
+        v = items[shown[len(shown) // 2]].BoundingRectangle
+        pen((v.left + v.right) // 2, (v.top + v.bottom) // 2)  # over the list, then the wheel: toward pt
+        time.sleep(0.05)
+        pyautogui.scroll(-240 if pt > max(shown) else 240)
+        time.sleep(0.25)
+    with contextlib.suppress(Exception):
+        if size.GetExpandCollapsePattern().ExpandCollapseState == 1:
+            pyautogui.press("esc")  # not found: the list closes, the size stays
+    return False
 
 
 def nearest_color(want, colors):
@@ -5382,9 +6713,22 @@ def fill_spilled(before, after, outline, origin=(0, 0)):
     return int(out.sum()) > max(40, a.shape[0] * a.shape[1] // 400)
 
 
-def paint_canvas(rect):
-    """The white drawing area inside Paint's window (screen pixels), found in a screenshot: Paint's canvas is the
-    one large pure-white block; its toolbars and background are tinted."""
+def paint_canvas(rect, h=None):
+    """The drawing area inside Paint's window (screen pixels). Paint says where its page is (UI Automation), the part
+    in view; else it's found in a screenshot as the one large pure-white block (toolbars and background are tinted),
+    which a page already drawn on isn't."""
+    with contextlib.suppress(Exception):
+        import uiautomation as auto
+        with uia_thread():
+            view = None
+            for c, _ in auto.WalkControl(auto.ControlFromHandle(h), maxDepth=8) if h else ():
+                if c.AutomationId == "scrollViewer":
+                    view = c.BoundingRectangle
+                elif c.AutomationId == "image" and c.ControlTypeName == "GroupControl" and view:
+                    r = c.BoundingRectangle
+                    l, t, r_, b = max(r.left, view.left), max(r.top, view.top), min(r.right, view.right), min(r.bottom, view.bottom)
+                    if r_ - l >= 120 and b - t >= 120:
+                        return l + 4, t + 4, r_ - 4, b - 4  # off its edge handles, as below
     from PIL import ImageGrab
     l, t = rect[:2]
     white = np.asarray(ImageGrab.grab(bbox=rect).convert("RGB")).min(axis=2) >= 251
@@ -6107,7 +7451,56 @@ def dpi_scale():
 # what the Claude window shows around an answer that isn't the answer: the usage banner, its avatar read as "(T)"
 CLAUDE_CHROME = re.compile(r"you'?ve used \d+\s*(?:%|percent)|\b(?:weekly|session|daily|\d-hour) limit\b|get more usage|"
                            r"upgrade (?:to|your) |claude can make mistakes|^\W*(?:\(\w\)|x)\W*$", re.I)
-MEMORY_JUNK = re.compile(r"asked by voice through zehen|be fast: the answer first|answered, but i couldn't read it|"
+FACTS_FILE = DATA / "facts.json"  # "remember that ...": kept until you say forget, used in every answer it fits
+FACT_STOP = {"the", "and", "that", "this", "with", "for", "you", "your", "are", "was", "is", "my", "me", "what", "when",
+             "where", "who", "which", "how", "about", "from", "have", "has", "had", "will", "its", "it", "of", "to", "in",
+             "on", "at", "a", "an", "do", "does", "did", "remember", "know", "tell", "please", "be", "i", "am"}
+
+
+def load_facts():
+    try:
+        items = json.loads(FACTS_FILE.read_text(encoding="utf-8"))
+        return [str(x) for x in items if str(x).strip()] if isinstance(items, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_facts(facts):
+    DATA.mkdir(exist_ok=True)
+    tmp = FACTS_FILE.with_suffix(".tmp")  # written whole, then swapped in: a crash never leaves half a memory
+    tmp.write_text(json.dumps(facts[-300:], ensure_ascii=False, indent=0), encoding="utf-8")
+    os.replace(tmp, FACTS_FILE)
+
+
+def fact_you(text):
+    """What you said, turned to her side: "my birthday is 5 June" -> "your birthday is 5 June"."""
+    swap = {"my": "your", "mine": "yours", "i": "you", "me": "you", "am": "are", "i'm": "you're", "im": "you're",
+            "myself": "yourself", "our": "your", "we": "you", "us": "you"}
+    t = " ".join(swap.get(w.lower(), w) for w in str(text).strip(" .,!").split())
+    return t[:1].upper() + t[1:]
+
+
+def fact_words(text):
+    """A sentence's content words, each cut to 5 letters ("birthdays" and "birthday" meet)."""
+    return {w[:5] for w in re.findall(r"[a-z0-9]+", fold(text)) if w not in FACT_STOP and len(w) > 1}
+
+
+def fact_replaces(new, old):
+    """Does a new fact take an old one's place? "Your favourite colour is red" replaces "... is blue": same subject."""
+    subj = lambda f: fact_words(re.split(r"\b(?:is|are|was|were)\b", f, maxsplit=1)[0]) if re.search(r"\b(?:is|are|was|were)\b", f) else None
+    a, b = subj(new), subj(old)
+    return bool(fact_words(old) and fact_words(old) <= fact_words(new)) or bool(a and a == b)
+
+
+def facts_about(text, facts=None, k=4):
+    """The remembered facts that share the most content words with text, best first."""
+    want = fact_words(text)
+    scored = [(len(want & fact_words(f)), -i, f) for i, f in enumerate(reversed(facts if facts is not None else load_facts()))]
+    return [f for n, _, f in sorted(scored, reverse=True) if n][:k]
+
+
+MEMORY_JUNK = re.compile(
+r"asked by voice through zehen|be fast: the answer first|answered, but i couldn't read it|"
                          r"you'?ve used \d+\s*(?:%|percent) of|get more usage|\(T\)|\b\d+s\s*[>›]\s*(?:$|you'?ve)", re.I)
 CLAUDE_STEP_TAIL = re.compile(r"\b\d+s\s*[>›]?\s*$")  # "Checking computer status 6s >": a tool step still running
 
@@ -6131,13 +7524,24 @@ def claude_reply(img, request, sent="", found=None):
 def spoken_summary(answer, sent=""):
     """What she says: the app's own answer, which its brief already asks for in one to three short plain sentences
     in her voice. Code blocks and unprompted app self-mentions are left out (kept when you specifically asked about
-    Claude/Antigravity/Gemini); a long answer is cut to its first three sentences."""
+    Claude/Antigravity/Gemini). All of it is read, whole sentences only: a very long one stops at a sentence's end
+    and says the rest is in the app, never part way through a word."""
     answer = re.sub(r"```.*?```", " ", answer, flags=re.S)
     user_q = (sent or "").split("(Asked by voice through ZEHEN")[0]
     ask_app = bool(re.search(r"\b(?:antigravity|claude|claud|clawd|cloud|gemini|chat ?gpt|openai)\b", user_q, re.I))
     keep = [x for x in split_sentences(clean_for_speech(answer)) if (ask_app or not APP_WORDS.search(x))
             and not _echo(x, sent) and "asked by voice through zehen" not in x.lower()]  # never her own message
-    return " ".join(keep[:3])[:500] or "Done."
+    said, n = [], 0
+    for x in keep:
+        if said and n + len(x) > SPOKEN_MAX:
+            said.append("The rest is in the app.")
+            break
+        said.append(x)
+        n += len(x) + 1
+    return " ".join(said) or "Done."
+
+
+SPOKEN_MAX = 1400  # about a minute and a half of her voice: past that, the screen reads better than she does
 
 
 def cloud_ears(cfg):
@@ -6285,6 +7689,7 @@ class Voice:
         self.aec, self._in_latency = None, 0.03  # her voice taken out of the mic (see EchoCanceller)
         self.words, self.tts_ok = wake_vosk_words(cfg), True
         self.oww = None  # the trained "Hey Zehen" detector, when ~/.zehen/hey_zehen.onnx is there
+        self.kws, self._kws_try = None, 0.0  # the keyword spotter for your own wake name (KeywordWake)
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
@@ -6468,13 +7873,14 @@ class Voice:
             except Exception:
                 rate = 48000
         block_samples = max(self.FRAME, int(round(rate * 0.032)))
+        down = MicResampler(rate) if rate != 16000 else None
         carry = bytearray()
         frame_bytes = self.FRAME * 2
 
         def cb(indata, frames, time_info, status):
             raw = bytes(indata)
-            if rate != 16000:
-                raw = resample_pcm16(raw, rate, 16000)
+            if down is not None:
+                raw = down(raw)
             carry.extend(raw)
             while len(carry) >= frame_bytes:
                 chunk = bytes(carry[:frame_bytes])
@@ -6587,7 +7993,19 @@ class Voice:
                 self.level = self.level * 0.55 + 0.45 * min(1.0, math.sqrt(rms / 2200.0))
                 p = self._vad.prob(filt_f32)
                 preroll.append(filt_pcm)
-                oww_hit = False
+                oww_hit = kws_hit = False
+                if WAKE_CORE and not (self.muted or self.enroll_left):
+                    self._kws_sync()
+                    if self.kws is not None:
+                        if getattr(self, "_kws_stale", False):
+                            self.kws.reset()  # what came in while she spoke (her own "say Hey Jarvis") isn't you
+                            self._kws_stale = False
+                        try:
+                            kws_hit = self.kws.feed(filt_f32)
+                        except Exception:
+                            self.kws = None
+                elif self.kws is not None:
+                    self._kws_stale = True
                 if self.oww is not None:
                     if self.muted or self.enroll_left or WAKE_CORE:
                         self.oww.reset()  # her own voice ("say Hey Zehen") or another phrase: never a wake
@@ -6729,12 +8147,13 @@ class Voice:
                         speech_frames = 0
                     continue
 
-                if not (in_speech or (prev_in and not in_speech)):
+                if not (in_speech or (prev_in and not in_speech) or kws_hit):
                     continue
 
                 woke, pre, cut, confirm, strict = False, b"", None, False, False
-                if oww_hit:  # the trained detector heard "Hey Zehen": the surest wake there is
-                    woke, pre = True, b"".join(speech_buf) or b"".join(list(preroll)[-30:])
+                if oww_hit or kws_hit:  # a trained detector heard the wake word: the surest wake there is
+                    woke, pre = True, b"".join(speech_buf) or b"".join(list(preroll)[-45:])
+                    strict = kws_hit and not oww_hit  # a sound-alike ("Jarred is...") wakes it 1 time in 150: Whisper must hear your name too
                 vosk_acc.extend(filt_pcm)
                 if len(vosk_acc) >= 3072 or (prev_in and not in_speech and vosk_acc):
                     vchunk = bytes(vosk_acc)
@@ -6745,7 +8164,7 @@ class Voice:
                         stable = 0 if stable >= 0 else stable
                     early = (WAKE_CORE and in_speech  # your own phrase: "hey" alone is too soon to judge its name
                              and all(w in WAKE_GREET for w in getattr(self, "_wake_heard", [])))
-                    if stable >= WAKE_STABLE and not woke and not early:  # the trained detector decided: no second guess
+                    if stable >= WAKE_STABLE and not woke and not early and self.kws is None:  # the trained detector decided: no second guess
                         cand_pcm = b"".join(speech_buf)
                         like = self._wake_like(model, cand_pcm)
                         if like == "wait":
@@ -6755,7 +8174,7 @@ class Voice:
                         else:
                             stable = -10 ** 6
 
-                if not woke and self.tpl:
+                if not woke and self.tpl and self.kws is None:
                     do_dtw = False
                     if speech_frames == 18 and not checked_18:
                         checked_18 = do_dtw = True
@@ -6811,6 +8230,29 @@ class Voice:
         if not words:
             return False
         return self._wake_start(words) or (words[0] in {"hey", "ok", "okay"} and len(words) == 1)
+
+    def _kws_sync(self):
+        """The spotter for the wake name now in use: built when its files are here, fetched once (in the background)
+        when not. None for "Hey Zehen" (Vosk and her trained detector hear that) or while it can't be had."""
+        if not WAKE_CORE:
+            self.kws = None
+            return
+        if self.kws is not None and self.kws.core == WAKE_CORE:
+            return
+        if time.monotonic() < self._kws_try:
+            return
+        self._kws_try, self.kws = time.monotonic() + 60, None
+        if all((KWS_DIR / f).exists() for f in KWS_FILES):
+            try:
+                self.kws = KeywordWake(WAKE_CORE)
+            except Exception as e:  # no sherpa-onnx yet (Setup adds it): the older checks still wake her
+                print("wake name spotter:", e, file=sys.stderr or open(os.devnull, "w"))
+        else:
+            def get():
+                with contextlib.suppress(Exception):  # offline: the next try comes in a minute
+                    fetch_kws()
+                self._kws_try = 0.0  # here now: built on the next sound
+            threading.Thread(target=get, daemon=True).start()
 
     def _wake_start(self, words):
         """Does what Vosk heard begin with the wake phrase (one to four words)?"""
@@ -7101,10 +8543,19 @@ class Voice:
 
                     def produce():
                         try:
-                            for sent in chunks:
+                            made = 0
+                            for k, sent in enumerate(chunks):
                                 if self._stop_speak.is_set():
                                     break
-                                samples, rate = tts.create(tts_phonemes(tts, sent), voice=style, speed=speed, is_phonemes=True)
+                                try:
+                                    samples, rate = tts.create(tts_phonemes(tts, sent), voice=style, speed=speed,
+                                                               is_phonemes=True)
+                                except Exception:
+                                    if made or k < len(chunks) - 1:  # one odd sentence: the rest is still said
+                                        trace("voice skipped a sentence:", sent[:60])
+                                        continue
+                                    raise  # not a word came out: Windows' own voice says it all instead
+                                made += 1
                                 s = np.asarray(samples, dtype=np.float32).reshape(-1)
                                 fade = min(240, len(s) // 4)
                                 if fade > 1:
@@ -7311,6 +8762,7 @@ def make_detector():
 
 SETUP_MODULES = {"vosk": "vosk", "sounddevice": "sounddevice", "faster_whisper": "faster-whisper",
                  "kokoro_onnx": "kokoro-onnx", "uiautomation": "uiautomation", "PIL": "pillow", "livekit": "livekit",
+                 "sherpa_onnx": "sherpa-onnx==2.0.4",
                  "winrt.windows.media.ocr": "winrt-Windows.Media.Ocr==3.2.1",
                  "winrt.windows.graphics.imaging": "winrt-Windows.Graphics.Imaging==3.2.1",
                  "winrt.windows.storage.streams": "winrt-Windows.Storage.Streams==3.2.1"}
@@ -8151,15 +9603,17 @@ class Tracker:
         self._request = text  # what was asked, for a drawing that comes back too thin
         windows = "; ".join(t[:40] for _, t in list_windows()[:10]) or "none"
         earlier = "".join(f"Earlier: {e}\n" for e in self.memory)  # so "now click the first one" makes sense
+        known = "".join(f"The user told you to remember: {f}\n" for f in facts_about(text, k=3))  # "message my brother": who that is
         screen, image = self._look(text)
+        guide = guides_for(text)  # the front app's own shortcuts and how-tos, and those of any app you named
         if brain:  # what the app needs and no more: matching apps, a few window titles, the task
             near = brain_apps(self.apps, text)
             ask = ((f"Matching installed apps: {', '.join(near)}\n" if near else "")
                    + f"Open windows: {'; '.join(t[:30] for _, t in list_windows()[:6]) or 'none'}\n{screen[:1200]}"
-                   + f"Task: {text}")
+                   + known + guide + f"Task: {text}")
             self._brain_look = bool(SCREEN_ASK.search(fold(text)) or LOOK_Q.search(fold(text)))  # about the screen
         else:
-            ask = (f"Installed apps: {', '.join(n for n, _ in self.apps[:80])}\nOpen windows: {windows}\n{screen}{earlier}"
+            ask = (f"Installed apps: {', '.join(n for n, _ in self.apps[:80])}\nOpen windows: {windows}\n{screen}{earlier}{known}{guide}"
                    + (f"Another transcript of the same audio: {alts[0]}\n" if alts else "") + missed
                    + f"Request (from speech recognition): {text}")
         msgs = [{"role": "system", "content": ASK_SYSTEM},
@@ -8348,13 +9802,14 @@ class Tracker:
         if now - self.mcp_stop_at < MCP_STOP_S:
             return {"content": [{"type": "text", "text": "The user pressed Esc to stop ZEHEN. Stop here and ask them "
                                                          "before doing anything more."}], "isError": True}
+        self.stop_now.clear()  # that stop is over: an old Esc (or a voice "stop") doesn't stop this new job
         t = next((x for x in MCP_TOOLS if x[0] == tool), None)
         where = Path(str(args.get("path") or "ZEHEN")).name or "a folder"
         desc = {"screenshot": "Looking at the screen", "show_plan": "Planning", "speak": "Speaking",
                 "write_file": f"Writing {where}", "read_file": f"Reading {where}", "list_folder": f"Looking in {where}",
-                "open_file": f"Opening {where}"}.get(tool) or (
+                "open_file": f"Opening {where}", "app_guide": f"Reading the {args.get('app') or 'app'} guide"}.get(tool) or (
             self._describe(t[1], str(args.get(t[2], "")) if t[2] else "") if t else tool[:30] or "Working")
-        client = str(job.get("client") or "AI app")[:14]
+        client = mcp_client_name({"name": job.get("client")})  # a bridge from older code sends "local-agent-mo"
         try:
             app, icon, tint = mcp_app_face(job.get("pid"), client)
         except Exception:
@@ -8675,16 +10130,41 @@ class Tracker:
             return self._remind(c["rest"], c.get("before", ""))
         if kind == "hangup":
             return hang_up()
+        if kind == "fact":
+            facts, v = load_facts(), fact_you(c["v"])
+            if v.lower() not in (f.lower() for f in facts):
+                save_facts([f for f in facts if not fact_replaces(v, f)] + [v])
+            return f"Got it. I'll remember: {v[:1].lower() + v[1:]}."
+        if kind == "recall":
+            facts = load_facts()
+            if not facts:
+                return "Nothing yet. Say: remember that, and anything you want me to keep."
+            return f"You asked me to remember {len(facts)} thing{'s' if len(facts) != 1 else ''}. " + " ".join(
+                f"{f.rstrip('.')}." for f in facts[-6:])
+        if kind == "unfact":
+            facts = load_facts()
+            gone = facts_about(c["v"], facts, k=1)
+            if not gone or len(fact_words(c["v"]) & fact_words(gone[0])) < max(1, len(fact_words(c["v"])) // 2):
+                return "" if not facts else "I don't have that remembered."
+            save_facts([f for f in facts if f != gone[0]])
+            return f"Forgotten: {gone[0][:1].lower() + gone[0][1:]}."
+        if kind == "ask":  # "what's my wifi name": answered from what you asked her to remember, else not hers
+            hit = facts_about(c["v"], k=1)
+            need = fact_words(c["v"])
+            if hit and need and len(need & fact_words(hit[0])) >= max(1, (len(need) + 1) // 2):
+                return f"You told me: {hit[0][:1].lower() + hit[0][1:]}."
+            return ""
         if kind == "forget":
             def forget():
                 self.memory, self.ai_chats = [], {}
+                save_facts([])
                 self.cfg.pop("ai_threads", None)
                 save_config(self.cfg)
                 with contextlib.suppress(OSError):
                     (DATA / "memory.json").unlink()
-                return "Done. I've forgotten our conversations. Your contacts and reminders are still saved."
+                return "Done. I've forgotten our conversations and what you asked me to remember. Your contacts and reminders are still saved."
             self._ready(forget, "forgetting our conversations", "Okay, I kept everything.")
-            return "Forget everything we talked about? Your contacts and reminders stay. Say yes, or cancel."
+            return "Forget everything we talked about, and everything you asked me to remember? Your contacts and reminders stay. Say yes, or cancel."
         if kind == "reminders":
             due = sorted(self.cfg.get("reminders", []), key=lambda r: r["at"])
             if not due:
@@ -8714,8 +10194,9 @@ class Tracker:
             num = self._contact(who, "phone")
             msg = c.get("msg", "")
             if not num:  # no saved number: find them by name in WhatsApp's own chat search
-                if not self._wa_find(who):
+                if not (found := self._wa_find(who)):
                     return f"I couldn't find {name} in WhatsApp. Say: {name}'s number is, and the number."
+                name = found[:1].upper() + found[1:]  # the chat it really opened, so you hear who gets it
                 if msg:
                     type_text(msg)
             else:
@@ -8781,26 +10262,33 @@ class Tracker:
         return ""
 
     def _wa_find(self, who):
-        """Open someone's chat by name, through WhatsApp's search box (the top match), like you would."""
+        """Open someone's chat by name, through WhatsApp's search box, like you would. -> the chat's name as WhatsApp
+        writes it ("Priyanshu" when the ear wrote "Priyansu"), or "" when there's no such chat."""
         with contextlib.suppress(OSError):
             os.startfile("whatsapp:")
-        for _ in range(12):
-            if self._front(r"^whatsapp$"):
+        for _ in range(40):  # a cold start of WhatsApp takes 5-15 s
+            if self._front(r"^(?:\(\d+\) )?whatsapp$"):
                 break
             time.sleep(0.5)
         else:
-            return False
-        if str(ui_click("Search or start a new chat") or "").startswith("no "):
-            return False
-        pyautogui.hotkey("ctrl", "a")
-        type_text(who)
-        time.sleep(1.5)  # results come in as you type
-        if not wa_top_result(who):  # never a different chat: no match, no Enter
-            pyautogui.press("escape")
-            return False
-        pyautogui.press("enter")
-        time.sleep(1.0)
-        return True
+            return ""
+        for _ in range(10):  # its chat list loads after the window shows
+            if not str(ui_click("Search or start a new chat") or "").startswith("no "):
+                break
+            time.sleep(0.8)
+        else:
+            return ""
+        key = contact_key(who)
+        for q in dict.fromkeys((key, key.split()[0][:4] if len(key) > 5 else key)):  # misheard: its first letters
+            pyautogui.hotkey("ctrl", "a")
+            type_text(q)
+            time.sleep(1.5)  # results come in as you type
+            if name := wa_open_row(who, enter=True):
+                time.sleep(1.0)
+                return name
+        pyautogui.press("escape")  # never a different chat: no match, nothing opened
+        return ""
+
 
     def _remind(self, rest, before=""):
         start, _, left = parse_when(rest)
@@ -8925,7 +10413,7 @@ class Tracker:
             pyautogui.hotkey("ctrl", "a")
             pyautogui.press("delete")
             time.sleep(0.3)
-        canvas = paint_canvas(front_window_rect(h))
+        canvas = paint_canvas(front_window_rect(h), h)
         from PIL import ImageDraw, ImageGrab
         blank = False  # no white canvas at all: a picture fills it, so it's treated as yours
         if canvas:
@@ -8950,29 +10438,34 @@ class Tracker:
             focus_window(h)
             u32.ShowWindow(h, 3)  # full size, as above
             time.sleep(1.2)
-            canvas = paint_canvas(front_window_rect(h))
+            canvas = paint_canvas(front_window_rect(h), h)
             if not canvas:
                 return "couldn't find the new Paint window's canvas"
         if h != mine:
             self._paint_h = h
             self.cfg["paint_h"] = int(h)
             save_config(self.cfg)
+        def tap(x, y):  # a held press: Paint ignores a click it doesn't see go down
+            with clear_of_me(x, y):  # her own card or pill over that spot steps aside for it
+                pen(x, y)
+                time.sleep(0.05)
+                pen(x, y, 0x0002)
+                time.sleep(0.06)
+                pen(x, y, 0x0004)
+            time.sleep(0.2)
+        tools, swatches, pic = paint_tools(h)
+        if pic and (canvas[2] - canvas[0] + 8) / pic[0] < 0.9 and "Fit to window" in tools:  # opened small, then
+            tap(*tools["Fit to window"])  # maximised: the page stayed shrunk, its lines coarse
+            time.sleep(0.6)
+            canvas = paint_canvas(front_window_rect(h), h) or canvas
         x0, y0, x1, y1 = canvas
+        zoom = (x1 - x0 + 8) / pic[0] if pic else 1.0  # screen pixels to one of the picture's
         kp = min((x1 - x0) / DRAW_CW, (y1 - y0) / DRAW_CH)  # Paint's page is wide too: the picture fills it
         ox, oy = x0 + (x1 - x0 - DRAW_CW * kp) / 2, y0 + (y1 - y0 - DRAW_CH * kp) / 2
-        to_px = lambda x, y: (min(x1 - 4, max(x0 + 3, int(ox + min(DRAW_CW, max(0, x)) * kp))),  # never on a handle
-                             min(y1 - 4, max(y0 + 3, int(oy + min(DRAW_CH, max(0, y)) * kp))))
+        to_px = lambda x, y: (min(x1 - 6, max(x0 + 6, int(ox + min(DRAW_CW, max(0, x)) * kp))),  # off its edge, where
+                             min(y1 - 6, max(y0 + 6, int(oy + min(DRAW_CH, max(0, y)) * kp))))  # a press resizes it
         strokes, texts = draw_paths(shapes)
-        tools, swatches = paint_tools(h)
         from PIL import ImageColor, ImageGrab
-
-        def tap(x, y):  # a held press: Paint ignores a click it doesn't see go down
-            pen(x, y)
-            time.sleep(0.05)
-            pen(x, y, 0x0002)
-            time.sleep(0.06)
-            pen(x, y, 0x0004)
-            time.sleep(0.2)
         now = {"tool": None, "ink": None}
 
         def use(tool=None, ink=None):
@@ -8984,16 +10477,17 @@ class Tracker:
                 tap(*at_)
                 now["ink"] = ink  # ponytail: Paint's 20 colours, the nearest one; custom colours if that's not enough
         use("Pencil", "#000000")
+        paused0 = self.paused  # already paused (voice resting) when asked: the pause button stops it only from now
         verb = "Painting" if any(draw_style(look)[1] for kind, _, look in shapes if kind != "text") else "Drawing"
         for done, (kind, n, look) in enumerate(shapes):
-            if self.paused or self.stop_now.is_set() or self._draw_gen != self._drawing_gen:
+            if (self.paused and not paused0) or self.stop_now.is_set() or self._draw_gen != self._drawing_gen:
                 use("Pencil")
                 self._say("Stopped.")
                 return "stopped drawing"
             self._say(f"{verb} {done + 1}/{len(shapes)}", (done + 1) / len(shapes))  # the pill shows it, with a bar
             if kind == "text":
                 continue
-            if self.paused or self.stop_now.is_set() or self._draw_gen != self._drawing_gen:
+            if (self.paused and not paused0) or self.stop_now.is_set() or self._draw_gen != self._drawing_gen:
                 use("Pencil")
                 return "stopped drawing"
             if u32.GetForegroundWindow() != h:  # you moved to another window: her pen never draws on it
@@ -9020,15 +10514,45 @@ class Tracker:
                         pyautogui.hotkey("ctrl", "z")  # it found a gap: take the spill straight back
                         trace("fill spilled out of", kind, "- undone")
                         time.sleep(0.2)
-        if texts:
-            use(ink="#000000")
         for x, y, words in texts:
-            if self.paused or self.stop_now.is_set() or ("Text" not in tools and ui_click("Text").startswith("no '")):
+            if (self.paused and not paused0) or self.stop_now.is_set() or ("Text" not in tools and ui_click("Text").startswith("no '")):
                 break
             now["tool"] = None
             use("Text")
+            use(ink=draw_style(words)[0] or "#000000")  # its own colour: white words show on a dark fill
+            size, bold = text_size(words)
+            words = text_words(words)
+            pt = min(PAINT_SIZES, key=lambda n: abs(n - 0.75 * size * kp / zoom))  # the nearest size Paint lists
+            em = pt / 0.75 * zoom  # its letters' height on screen
+            wide = em * sum(0.25 if c == " " else 0.62 if c.isupper() else 0.52 for c in words) * (1.08 if bold else 1)
             px_, py_ = to_px(x, y)
-            tap(px_ - 4 * len(words), py_ - 9)
+            half = max(8, min(wide * 0.55 + 12, px_ - x0 - 8, x1 - 8 - px_))  # a box centred on x, wide enough
+            t_ = max(y0 + 8, int(py_ - (em * 1.3 + 14) / 2))  # and tall enough: Paint's box doesn't grow, it clips
+            l_, r_, b_ = int(px_ - half), int(px_ + half), min(y1 - 8, int(t_ + em * 1.3 + 14))  # (a box pressed
+            # out within ~7 px of the page's edge isn't made at all)
+            for again in (False, True):  # Paint makes a new box big enough for the size it still has (the last
+                with clear_of_me(l_, t_):  # words'), from its left: one grown off centre is taken back and made again
+                    pen(l_, t_)
+                    time.sleep(0.05)
+                    pen(l_, t_, 0x0002)
+                    for f in (0.5, 1.0):
+                        time.sleep(0.05)
+                        pen(int(l_ + (r_ - l_) * f), int(t_ + (b_ - t_) * f))
+                    time.sleep(0.05)
+                    pen(r_, b_, 0x0004)
+                time.sleep(0.3)
+                ok = paint_text_look(h, tap, pt, bold, (px_, (t_ + b_) // 2))
+                box = ok and not again and paint_text_box()
+                trace("paint text box", words[:20], "dragged", (l_, t_, r_, b_), "got", box, "ok", ok, "again", again)
+                if not box or (abs(box[0] - l_) <= 10 and abs(box[1] - t_) <= 10 and box[2] - box[0] <= r_ - l_ + 12
+                               and box[3] - box[1] <= b_ - t_ + 12):  # where it was dragged, and no bigger
+                    break
+                pyautogui.press("esc")  # still empty: it goes, and the next one is made at the size now set
+                time.sleep(0.3)
+            if not ok:
+                trace("paint text: the caret isn't in the text box, skipped", words[:30])
+                tap(x0 + 3, y0 + 3)
+                continue
             type_text(words)
             time.sleep(0.15)
             tap(x0 + 3, y0 + 3)  # a click outside the box keeps the words (picking a tool would throw them away)
@@ -9040,6 +10564,11 @@ class Tracker:
         two pixels wide, which Paint's fill can't slip through (it pours 8-way, through a thin line's diagonal steps;
         backwards, the second pass would land on different pixels and leave gaps) and which shows up better."""
         pts = [(int(x), int(y)) for x, y in pts]
+        with clear_of_me(*pts[0]):  # Paint holds the pointer once it's pressed: only the press must miss her card
+            self._pen_strokes(pts)
+
+    @staticmethod
+    def _pen_strokes(pts):
         for dx in (0, 1):
             pen(pts[0][0] + dx, pts[0][1])
             time.sleep(0.02)
@@ -9103,6 +10632,8 @@ class Tracker:
         if self.memory and ref_earlier:  # never in front of the request: it answered the memory once, not you
             hist = "\n".join(f"- {m}" for m in self.memory[-4:])
             prompt += f"\n\n(Earlier with me, in case this refers to it:\n{hist})"
+        if fs := facts_about(request, k=3):  # "message my brother": the app knows who that is
+            prompt += "\n\n(The user asked me to remember, in case it helps: " + "; ".join(fs) + ")"
         recent = time.monotonic() - getattr(self, "_drew_at", -1e9) < 900  # "make the sun bigger", just after one
         draw = bool(DRAW_JOB.search(fold(request)) or (recent and DRAW_EDIT.search(fold(request))))
         briefed = self.__dict__.setdefault("_draw_briefed", set())
@@ -9334,6 +10865,10 @@ class Tracker:
     def _describe(kind, v, past=False):
         """One honest phrase for an action: "Opening Spotify" while it runs, "Opened Spotify" when it has."""
         host = urllib.parse.urlparse(v).netloc.removeprefix("www.") if kind == "open_url" else v
+        if kind == "powershell":  # "Running make_deck.py", "Running python": not four rows of "Running a command"
+            g = (re.search(r"[\w.-]+\.(?:py|ps1|js|bat|cmd)\b", v)  # a script by name first, else the program
+                 or re.search(r"\b(?:python|pip|node|npm|npx|git|blender|ffmpeg|winget)\b|\b[A-Z][a-z]+-[A-Z]\w+", v))
+            return ("Ran {}" if past else "Running {}").format(g[0][:30]) if g else ("Ran the command" if past else "Running a command")
         now, then = {"open_app": ("Opening {}", "Opened {}"), "focus_window": ("Switching to {}", "Switched to {}"),
                      "open_url": ("Opening {}", "Opened {}"), "search_web": ("Searching for {}", "Searched for {}"),
                      "type": ("Typing", "Typed it"), "send": ("Sending", "Sent"), "press": ("Pressing {}", "Pressed {}"),
@@ -9425,8 +10960,9 @@ class Tracker:
             time.sleep(0.3)  # the app shows its Send button once there is text
             return send_now()
         elif kind == "press":
-            keys = [k.strip().lower() for k in v.split("+")]
-            if all(k in pyautogui.KEYBOARD_KEYS for k in keys):
+            for i, keys in enumerate(key_steps(v) or []):  # "alt, n, p": Office's key tips, one after another
+                if i:
+                    time.sleep(0.12)
                 pyautogui.hotkey(*keys)
         elif kind == "window":
             cmd = {"maximize": "max", "minimize": "min", "close window": "close"}.get(v.lower().strip(), v.lower().strip())
@@ -16275,6 +17811,9 @@ def main(forced_camera=None):
     gc.freeze()   # thread corrupts Tcl's memory ("alloc: invalid block"); what exists now is never garbage
     if sys.platform == "win32":
         unghost_ai_apps()
+    for k in ("TCL_LIBRARY", "TK_LIBRARY"):
+        if k in os.environ and not Path(os.environ[k]).is_dir():
+            del os.environ[k]
     root = tk.Tk()
     root.tk.call("tk", "appname", "ZEHEN")  # Tk names every window "tk" otherwise (taskbar, Alt+Tab)
     if (BASE / "zehen.ico").exists():
@@ -16413,8 +17952,10 @@ def mcp_call(t, name, args):
         if new and new.suffix.lower() in MCP_RUNS:
             return [{"type": "text", "text": f"Not done: the latest download, {new.name}, is a program. Running it "
                                               f"needs the user's OK: ask them, then call again with confirm: true."}], True
-    if kind == "press" and not all(k.strip().lower() in pyautogui.KEYBOARD_KEYS for k in v.split("+")):
-        return [{"type": "text", "text": f"no key like '{v}' (e.g. enter, ctrl+n, alt+tab, win+d)"}], True
+    if kind == "press" and not key_steps(v):
+        return [{"type": "text", "text": f"no key like '{v}' (e.g. enter, ctrl+n, alt+tab, win+d, or 'alt, n, p')"}], True
+    if kind == "app_guide":
+        return [{"type": "text", "text": app_guide_answer(v)}], False
     label = _SOM_MAP.get(int(re.sub(r"\D", "", v) or -1), {}).get("name", "") if kind == "click_id" else v
     if kind in ("click", "click_text", "click_id") and MCP_DISCARD.search(label) and args.get("confirm") is not True:
         return [{"type": "text", "text": f"Not done: '{label[:40]}' would throw away the user's work. Leave it for the "
@@ -16426,7 +17967,7 @@ def mcp_call(t, name, args):
         return [{"type": "text", "text": f"Not done: this would {reason}. Ask the user first, and call again with "
                                           f"confirm: true only if they agree."}], True
     try:
-        kw = {"timeout": max(5, min(int(args.get("timeout") or 30), 600))} if kind == "powershell" else {}
+        kw = {"timeout": max(5, min(int(args.get("timeout") or 60), 600))} if kind == "powershell" else {}
         out = t._do(kind, v, confirmed=safety == "needs_confirmation", **kw)
     except Exception as e:
         return [{"type": "text", "text": f"{type(e).__name__}: {e}"}], True
@@ -16573,6 +18114,7 @@ def mcp_connect():
 
 
 def selftest():
+    _GUIDES_LIVE[0] = False  # the same answers whatever window is in front while it runs
     def hand(up, thumb_on_index=False):
         P = lambda x, y: SimpleNamespace(x=x, y=y, z=0.0)
         lm = [P(0.5, 0.5) for _ in range(21)]
@@ -16826,6 +18368,17 @@ def selftest():
     assert qc("switch to the SAM 7 TFPB tab")[1] == [{"tab": "sam 7 tfpb"}]
     assert qc("go to youtube tab")[1] == [{"tab": "youtube"}] and qc("switch to tab 2")[1] == [{"press": "ctrl+2"}]
     assert qc("switch to chrome")[1] == [{"switch": "chrome"}] and qc("new tab")[1] == [{"press": "ctrl+t"}]
+    w_, p_, g_ = guide_named("word"), guide_named("ppt"), guide_named("gmail")
+    assert guide_key("make it bold", [w_]) == ("bold", "ctrl+b", "Word") and guide_key("new slid", [p_])[1] == "ctrl+m"
+    assert guide_key("delete", [g_]) is None and guide_key("pen tool", [p_]) is None  # deletes / slide show only
+    assert guide_key("go to inbox", [g_])[1] == "g, i" and quick_command("new slide", [], guides=[p_])[1] == [{"press": "ctrl+m"}]
+    c_ = guide_named("capcut")  # a short way of saying one, but never for the everyday keys (copy is ctrl+c)
+    assert guide_key("split", [c_])[1] == "ctrl+b" and guide_key("export", [c_])[1] == "ctrl+e"
+    assert guide_key("copy", [w_]) is None and guide_key("save", [guide_named("paint")]) is None
+    assert key_steps("alt, n, p") == [["alt"], ["n"], ["p"]] and key_steps("ctrl++") == [["ctrl", "+"]]
+    assert key_steps("ctrl+banana") is None and "new slide=ctrl+m" in app_guide_answer("PowerPoint")
+    assert all(key_steps(k) for g in APP_GUIDES for k in g["keys"].values())  # every shortcut is one she can press
+    assert [g["app"] for g in guides_in("open powerpoint and excel")] == ["Excel", "PowerPoint"]
     assert qc("go to youtube")[1] == [{"open_url": "https://www.youtube.com"}]  # "go to" a site still opens the site
     assert qc("opened Jupyter Notebook")[1] and qc("search for flights to goa")[1] == [{"search_web": "flights to goa"}]
     assert qc("skip the ad")[1] == [{"click": "Skip"}] and qc("skip this ad")[1] == [{"click": "Skip"}]
@@ -17044,6 +18597,14 @@ def selftest():
     r48 = (np.sin(2 * np.pi * 500 * np.arange(4800) / 48000.0) * 10000).astype(np.int16).tobytes()
     r16 = resample_pcm16(r48, 48000, 16000)
     assert len(r16) == 1600 * 2
+    mr, t48 = MicResampler(48000), np.arange(48000) / 48000.0  # a 500 Hz tone stays; a 12 kHz hiss doesn't fold to 4 kHz
+    mic = lambda f: b"".join(mr((np.sin(2 * np.pi * f * t48[i:i + 1536]) * 10000).astype(np.int16).tobytes()) for i in range(0, 48000, 1536))
+    tone = np.frombuffer(mic(500), np.int16)
+    assert abs(len(tone) - 16000) <= 2 and 8500 < np.abs(tone[2000:]).max() < 11000
+    mr = MicResampler(48000)
+    assert np.abs(np.frombuffer(mic(12000), np.int16)[2000:]).max() < 300
+    pcs = {"\u2581HE": -4.0, "\u2581JA": -6.0, "Y": -5.0, "R": -5.0, "VI": -7.0, "S": -4.0, "\u2581": -3.0}
+    assert kws_tokens("Hey Jarvis", pcs) == ["\u2581HE", "Y", "\u2581JA", "R", "VI", "S"]
     svad = SileroStreamVAD()
     assert svad.prob(np.zeros(512, dtype=np.float32)) < 0.25
     svad.reset()
@@ -17130,10 +18691,20 @@ def selftest():
     assert board_spot(_Bi.new("RGB", (1200, 800), (18, 18, 18)), (200, 150), 150) == (600, 442)  # empty, dark theme
     _Bd.Draw(board).rectangle([300, 120, 500, 680], fill=(242, 245, 254))  # a chart with a pale backdrop, top to bottom
     assert board_spot(board, (200, 150), 560)  # still room beside it: the board is white, not the backdrop
+    inked = fit_drawing(parse_draw("rect 0 0 1600 900 fill=navy\ntext 800 60 Plan color=#5eead4\ntext 800 200 Go"))
+    assert [(draw_style(w)[0], text_words(w)) for _, _, w in draw_paths(inked)[1]] == [("#5eead4", "Plan"), (None, "Go")]
+    assert mcp_client_name({"name": "local-agent-mode-zehen"}) == "Claude"  # Claude's task mode
+    big = [w for _, _, w in draw_paths(parse_draw("text 800 48 size=44 bold=yes INFINITE ONE color=#3f48cc\n"
+                                                  "text 10 10 Be bold, size it right"))[1]]
+    assert [(text_words(w), text_size(w), draw_style(w)[0]) for w in big] == [
+        ("INFINITE ONE", (44, True), "#3f48cc"), ("Be bold, size it right", (25, False), None)]
+    assert mcp_client_name({"name": mcp_client_name({"name": "local-agent-mode-x"[:14]})}) == "Claude"
+    assert PAINT_SWATCHES["lavender"] == (200, 191, 231) and len(PAINT_SWATCHES) == 20
+    assert Tracker._describe("powershell", "python make_deck.py") == "Running make_deck.py"
     tinted = parse_draw("circle 500 500 100 fill gold color dark red\npolygon 1 2 3 4 5 6 fill #228B22\n"
                         "text 500 700 HOME color red\nrect 10 10 50 50 fill sky blue")
     assert tinted[0][2] == "color=#8b0000 fill=#ffd700" and tinted[1][1] == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
-    assert tinted[2] == ("text", [500.0, 700.0], "HOME") and draw_style(tinted[3][2]) == (None, "#87ceeb")
+    assert tinted[2] == ("text", [500.0, 700.0], "HOME color=#ff0000") and draw_style(tinted[3][2]) == (None, "#87ceeb")
     ex = json.loads(excalidraw_clip(tinted))["elements"]
     assert ex[0]["backgroundColor"] == "#ffd700" and ex[0]["strokeColor"] == "#8b0000" and ex[1]["polygon"]
     from PIL import Image as _Im, ImageDraw as _Dr
@@ -17181,6 +18752,8 @@ def selftest():
     small = fit_drawing(parse_draw("rect 300 300 200 200; line 300 300 400 200; line 500 300 400 200"))
     xs = [v for _, n, _ in small for v in (n[0::2] if _ != "rect" else [n[0], n[0] + n[2]])]
     assert round(min(xs)) == 520 and round(max(xs)) == 1060 and round(small[1][1][3]) == 60  # fills the canvas, centred
+    top = fit_drawing(parse_draw("text 800 46 size=44 bold=yes A TITLE\nline 420 88 1180 88\nrect 40 130 1520 746"))
+    assert top[0][1][1] - 44 * 0.7 >= -1 and top[1][1][1] - top[0][1][1] > 40  # its letters on the page, over the line
     assert not DRAW_JOB.search("make a new folder in documents") and not DRAW_JOB.search("open paint")
     # speak back: smart answers questions and trouble, does tasks quietly
     assert not speak_back("smart", "open spotify", "Opened Spotify.")
@@ -17363,6 +18936,18 @@ def selftest():
     assert wa_row_is("View status Mom 9:34 pm Hi", "mom") and wa_row_is("Mom 9:34 pm", "My Mom")
     assert not wa_row_is("4 unread messages SEM_VIII 10:55 am ~ Abid Momin & Mom are also in", "Mom")
     assert not wa_row_is("Momin Mariyam 9:00 am", "mom") and not wa_row_is("", "mom")
+    assert wa_row_is("Priyanshu 9:34 pm Hi", "priyansu") and wa_row_name("2 unread messages Priyanshu 9:34 pm", "priyansu") == "Priyanshu"
+    assert not wa_row_is("Prashant 9:34 pm", "priyanshu") and not wa_row_is("Riya 1:00 pm", "priya")
+    assert parse_comm("message to priyanshu to come home") == {"kind": "wmsg", "who": "priyanshu", "msg": "come home"}
+    assert parse_comm("send message on whatsapp to priyanshu hello")["who"] == "priyanshu"
+    assert parse_comm("message priyanshu hello how are you")["msg"] == "hello how are you"
+    assert parse_comm("priyanshu ko message karo ki main aa raha hoon")["msg"] == "main aa raha hoon"
+    assert fact_you("my brother's name is Rohan") == "Your brother's name is Rohan" and parse_comm("remember that I am vegetarian")["v"] == "I am vegetarian"
+    assert fact_replaces("Your favourite colour is red", "Your favourite colour is blue") and not fact_replaces("Your car is red", "Your bike is red")
+    assert facts_about("what's my brother's name", ["You are vegetarian", "Your brother's name is Rohan"]) == ["Your brother's name is Rohan"]
+    assert parse_comm("what do you remember")["kind"] == "recall" and parse_comm("forget that my wifi password")["kind"] == "unfact"
+    assert parse_comm("remember mom's number is 98765 43210")["kind"] == "save" and parse_comm("forget everything")["kind"] == "forget"
+    assert not parse_comm("text size bigger") and not parse_comm("tell me a joke") and not parse_comm("open whatsapp")
     assert parse_comm("Hello. Call Mom. Thank you Mom.") == {"kind": "wcall", "video": "", "who": "Mom"}
     assert parse_comm("Hello, delete your saved memory.")["kind"] == "forget" and parse_comm("forget everything")["kind"] == "forget"
     assert parse_comm("Hello, Open WhatsApp, Call Mom.") == {"kind": "wcall", "video": "", "who": "Mom"}
@@ -17389,8 +18974,14 @@ def selftest():
     assert web_settled("", False, "", 0, True) == (False, 0) and web_settled("ChatGPT said: Thinking…", False, "", 0, True)[0] is False
     assert web_settled("Tokyo.", True, "Tokyo.", 3, True) == (False, 4)  # still writing
     assert web_settled("Tokyo.", True, "Tokyo.", 19, True) == (True, 20)  # a stale Stop button in a minimized tab
-    assert web_settled("Tokyo.", False, "Tok", 0, True) == (False, 0) and web_settled("Tokyo.", False, "Tokyo.", 0, True) == (True, 1)
-    assert web_settled("Tokyo.", False, "Tokyo.", 1, False) == (False, 2)  # never saw Stop: waits longer
+    assert web_settled("Tokyo.", False, "Tok", 0, True) == (False, 0) and web_settled("Tokyo.", False, "Tokyo.", 1, True) == (True, 2)
+    assert web_settled("Tokyo.", False, "Tokyo.", 0, True, True) == (True, 1)  # the page marked it finished
+    assert web_settled("Tokyo.", False, "Tokyo.", 3, False) == (False, 4)  # never saw Stop: a pause isn't the end
+    long_answer = " ".join(f"Point number {i} is a full sentence about the plan." for i in range(60))
+    said = spoken_summary(long_answer)
+    assert said.endswith("The rest is in the app.") and len(said) < 1500 and " sentence about the plan. The rest" in said
+    three = "Yes, I know you. You build me. What are we working on tonight? And one more thing."
+    assert spoken_summary(three) == three  # every sentence, not the first three
     assert "__z.read" not in WEB_JS and WEB_JS.rstrip().endswith("})();") and BROWSER_DIR.parent == DATA
     assert ai_route("tell anti-gravity to fix the failing tests", "hybrid", ())[:2] == ("antigravity", "fix the failing tests")
     assert ai_route("Claude, what's a good name for my cat?")[:2] == ("claude", "what's a good name for my cat?")
@@ -17560,7 +19151,7 @@ def selftest():
         globals()["_ag_controls"] = real_ag
     said = spoken_summary("I can see your code editor with the ZEHEN project open. Antigravity is idle. "
                           "Three tests failed. ```x = 1``` The rest pass. And more.")
-    assert said == "I can see your code editor with the ZEHEN project open. Three tests failed. The rest pass.", said
+    assert said == "I can see your code editor with the ZEHEN project open. Three tests failed. The rest pass. And more.", said
     assert spoken_summary("") == "Done."
     # Claude window: never her own brief, the usage banner or a step still running as the answer
     shot = SimpleNamespace(size=(1000, 1000))
@@ -17702,11 +19293,11 @@ def selftest():
     assert not any([ev(0xA2, True, 1), ev(0x56, True, 1.05), ev(0x56, False, 1.1), ev(0xA2, False, 1.15)])  # Ctrl+V
     assert not any([ev(0xA3, True, 2), ev(0xA3, True, 2.3), ev(0xA3, False, 2.5)])  # held: no
     assert not ev(0xA3, True, 3) and ev(0xA3, False, 3.1) and not ev(0x41, True, 4) and not ev(0x41, False, 4.1)
-    assert len(json.dumps(mcp_tool_list())) < 9500 and len(MCP_SKILL) < 2000  # sent with every chat: kept short
+    assert len(json.dumps(mcp_tool_list())) < 9600 and len(MCP_SKILL) < 2000  # sent with every chat: kept short
     risky = "Remove-Item C:\\zehen-selftest-nothing.txt"  # checked, never run
     assert call("run_powershell", {"command": risky})[1] and call("run_powershell", {"command": risky, "confirm": "yes"})[1]
     assert call("run_powershell", {"command": risky, "confirm": True}) == (
-        [{"type": "text", "text": f"powershell={risky} (confirmed) 30s"}], False)
+        [{"type": "text", "text": f"powershell={risky} (confirmed) 60s"}], False)
     assert call("run_powershell", {"command": "Get-Date", "timeout": 9999})[0][0]["text"] == "powershell=Get-Date 600s"
     assert call("run_powershell", {"command": "Clear-Disk -Number 99"})[0][0]["text"].startswith("Action blocked")
     assert call("fill_field", {"id": "4", "text": "hi"})[0][0]["text"] == "fill_id=4: hi"

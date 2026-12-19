@@ -2,6 +2,14 @@
 
 All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.com), versions: [SemVer](https://semver.org).
 
+## [0.5.10] - 2026-12-19
+
+### Fixed
+- Connect now adds ZEHEN to Claude Code inside the Claude desktop app (its Code tab) too: the app ships its own
+  Claude Code, which isn't on PATH, so it was skipped before.
+- After Connect, the panel says "quit and reopen" first, so it isn't cut off when many apps are listed; the README
+  and the site say how to fully quit Claude (it keeps running in the tray).
+
 ## [0.5.9] - 2026-12-19
 
 ### Added

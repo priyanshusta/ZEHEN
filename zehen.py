@@ -54,7 +54,7 @@ from pathlib import Path
 from tkinter import messagebox
 from types import SimpleNamespace
 sys.coinit_flags = 0  # COM threads join the shared apartment (comtypes reads this when first imported): see uia_thread
-VERSION = "0.5.9"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.5.10"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 
 # --- MCP bridge (python zehen.py --mcp). Claude Desktop, Claude Code, Antigravity, Cursor and VS Code start it and talk
 # JSON-RPC to it over stdin/stdout. It is plain standard library, so it idles at a few MB: it carries each job to the
@@ -13541,7 +13541,7 @@ class HUD:
             try:
                 apps, _ = mcp_connect()
                 self._mcp_linked = mcp_linked()
-                self._mcp_note = (f"added to {', '.join(apps)} · restart them" if apps else
+                self._mcp_note = (f"done · quit and reopen {', '.join(apps)}" if apps else
                                   "no AI app found: get Claude or Antigravity")
             except Exception as e:
                 self._mcp_note = f"didn't work: {type(e).__name__}"
@@ -16426,7 +16426,9 @@ def mcp_connect():
             apps.append(name)
         except Exception as e:
             notes.append(f"{name}: left as it was ({type(e).__name__}: {e})"[:120])
-    claude = shutil.which("claude")
+    claude = shutil.which("claude") or max((Path(os.environ.get("APPDATA", Path.home())) / "Claude/claude-code")
+                                           .glob("*/*/claude.exe"), key=lambda q: q.stat().st_mtime, default=None)
+    # (the desktop app's Code tab runs its own copy of Claude Code, which isn't on PATH)
     if claude:  # Claude Code (and the desktop app's Code tab): through its own command, never by editing its file
         run = lambda *a: subprocess.run([claude, "mcp", *a], capture_output=True, text=True, timeout=60,
                                         creationflags=0x08000000)

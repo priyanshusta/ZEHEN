@@ -252,7 +252,7 @@ def zehen_start():
         cmd = [str(exe)]
     else:
         w = exe.with_name("pythonw.exe")
-        cmd = [str(w if w.exists() else exe), str(Path(__file__).resolve())]
+        cmd = [str(w if w.exists() else exe), "-m", "zehen"]  # a module reuses its __pycache__: no ~1 s compile
     for away in (0x01000000, 0):  # CREATE_BREAKAWAY_FROM_JOB: she stays open when the AI app closes (not every job lets her)
         try:
             subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent), stdin=subprocess.DEVNULL,
@@ -1621,7 +1621,7 @@ def _unload_when_idle():
     global _local
     while _local is not None:
         time.sleep(20)
-        if time.monotonic() - _local_used > 60 and _local_lock.acquire(blocking=False):
+        if time.monotonic() - _local_used > 180 and _local_lock.acquire(blocking=False):
             try:
                 brain, _local = _local, None
                 try:
@@ -2211,36 +2211,109 @@ _tts_used = _stt_used = 0.0
 
 
 def trim_memory():
-    """Hand idle pages back to Windows so Task Manager shows what ZEHEN really needs right now."""
-    if sys.platform == "win32":
-        k = ctypes.windll.kernel32
-        k.SetProcessWorkingSetSize(k.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+    """Hand idle pages back to Windows so Task Manager shows what ZEHEN really needs right now. True when it did."""
+    if sys.platform != "win32":
+        return False
+    k = ctypes.WinDLL("kernel32")  # its own copy: the types set here stay out of every other kernel32 call
+    k.GetCurrentProcess.restype = ctypes.c_void_p  # a 64-bit HANDLE: passed as an int it was cut short (error 6)
+    k.SetProcessWorkingSetSize.argtypes = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t
+    return bool(k.SetProcessWorkingSetSize(k.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1)))
 
 
 def memory_keeper():
-    """Runs for the life of the app: her voice and ear (about 300 MB between them) are dropped after two idle minutes
+    """Runs for the life of the app: her voice and ear (about 300 MB between them) are dropped after five idle minutes
     and reload in 1 to 2 s, which is hidden behind you speaking; after a quiet minute the working set is trimmed."""
-    global _tts, _stt, _stt_hi
+    trimmed = False
     while True:
         time.sleep(20)
-        now = time.monotonic()
-        if _tts is not None and now - _tts_used > 900 and _tts_lock.acquire(blocking=False):
-            try:
-                _tts = None
-            finally:
-                _tts_lock.release()
-        if _stt is not None and now - _stt_used > 900 and _stt_lock.acquire(blocking=False):
-            try:
-                _stt = None
-            finally:
-                _stt_lock.release()
-        if _stt_hi is not None and now - _stt_hi_used > 900 and _stt_hi_lock.acquire(blocking=False):
-            try:
-                _stt_hi = None
-            finally:
-                _stt_hi_lock.release()
-        if now - max(_tts_used, _stt_used, _stt_hi_used, _local_used) > 60:
-            trim_memory()
+        trimmed = forget_idle(time.monotonic(), trimmed)
+
+
+def forget_idle(now, trimmed):
+    """One pass of memory_keeper. A quiet stretch is trimmed once, and again after something is dropped: trimming
+    every 20 s would make Windows fault the pages she keeps using (her wake word, the HUD) straight back in.
+    Returns whether this quiet stretch is trimmed."""
+    global _tts, _stt, _stt_hi
+    dropped = False
+    if _tts is not None and now - _tts_used > 300 and _tts_lock.acquire(blocking=False):
+        try:
+            _tts, dropped = None, True
+        finally:
+            _tts_lock.release()
+    if _stt is not None and now - _stt_used > 300 and _stt_lock.acquire(blocking=False):
+        try:
+            _stt, dropped = None, True
+        finally:
+            _stt_lock.release()
+    if _stt_hi is not None and now - _stt_hi_used > 300 and _stt_hi_lock.acquire(blocking=False):
+        try:
+            _stt_hi, dropped = None, True
+        finally:
+            _stt_hi_lock.release()
+    quiet = now - max(_tts_used, _stt_used, _stt_hi_used, _local_used) > 60
+    if quiet and (dropped or not trimmed):
+        trim_memory()
+    return quiet
+
+
+def physical_cores():
+    """CPU cores, not threads: hyper-threading doubles os.cpu_count(), and a core's second thread adds little to
+    maths like her voice's. Asked of Windows; elsewhere, half the threads."""
+    try:
+        k, n, ptr = ctypes.WinDLL("kernel32"), ctypes.c_ulong(0), ctypes.sizeof(ctypes.c_void_p)
+        k.GetLogicalProcessorInformation(None, ctypes.byref(n))  # first call: how big the list is
+        buf = ctypes.create_string_buffer(n.value)
+        if k.GetLogicalProcessorInformation(buf, ctypes.byref(n)):
+            raw = buf.raw[:n.value]  # entries: a pointer-sized mask, Relationship (0 = one core), a 16-byte union
+            return sum(raw[i + ptr] == 0 for i in range(0, len(raw), 2 * ptr + 16)) or 1
+    except (OSError, AttributeError):
+        pass
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+OLD_VOSK = DATA / "vosk-model-en-us-0.22-lgraph"  # 205 MB an early build fetched: the wake word uses the small model
+
+
+def drop_old_models():
+    """Disk ZEHEN no longer uses, removed once: nothing has read the big Vosk model since the small one took over."""
+    if OLD_VOSK.is_dir():
+        shutil.rmtree(OLD_VOSK, ignore_errors=True)
+        print(f"removed the unused {OLD_VOSK.name} (205 MB)", file=sys.stderr)
+
+
+def _selftest_lifecycle():
+    """Memory and launch: a trim Windows really does, idle unloads on time, the voice's cores, the old model's
+    clean-up, and "-m zehen" finding this file."""
+    import importlib.util
+    import tempfile
+    global _tts, _stt, _stt_hi, _tts_used, _stt_used, _stt_hi_used, _local_used, OLD_VOSK, trim_memory
+    assert trim_memory() is (sys.platform == "win32")  # it once failed every time (error 6) and trimmed nothing
+    assert 1 <= physical_cores() <= (os.cpu_count() or 1)
+    saved = _tts, _stt, _stt_hi, _tts_used, _stt_used, _stt_hi_used, _local_used, OLD_VOSK, trim_memory
+    trims, now = [], time.monotonic()
+    try:
+        trim_memory = lambda: trims.append(1) or True
+        _tts, _stt, _stt_hi = object(), object(), None
+        _tts_used, _stt_used, _stt_hi_used, _local_used = now - 299, now - 301, 0.0, 0.0
+        assert forget_idle(now, False) and trims == [1]  # a quiet minute: trimmed
+        assert _tts is not None and _stt is None  # the ear went after five minutes, the voice not yet
+        assert forget_idle(now + 1, True) and trims == [1]  # still quiet, nothing dropped: not trimmed again
+        assert forget_idle(now + 2, True) and _tts is None and trims == [1, 1]  # the voice dropped: trimmed again
+        _tts_used = now + 2  # you spoke
+        assert not forget_idle(now + 3, True) and trims == [1, 1]
+        assert forget_idle(now + 70, False) and trims == [1, 1, 1]  # the next quiet stretch
+        with tempfile.TemporaryDirectory() as tmp:
+            OLD_VOSK = Path(tmp) / "vosk-model-en-us-0.22-lgraph"
+            (OLD_VOSK / "graph").mkdir(parents=True)
+            (OLD_VOSK / "graph" / "HCLr.fst").write_bytes(b"x")
+            with contextlib.redirect_stderr(io.StringIO()) as log:
+                drop_old_models()
+                drop_old_models()  # already gone: nothing more to do or say
+            assert not OLD_VOSK.exists() and Path(tmp).is_dir() and log.getvalue().count("removed") == 1
+    finally:
+        _tts, _stt, _stt_hi, _tts_used, _stt_used, _stt_hi_used, _local_used, OLD_VOSK, trim_memory = saved
+    if not getattr(sys, "frozen", False):  # every launch is "pythonw -m zehen" from this folder
+        assert Path(importlib.util.find_spec("zehen").origin).resolve() == Path(__file__).resolve()
 
 
 def tts_engine():
@@ -2249,10 +2322,15 @@ def tts_engine():
         _tts_used = time.monotonic()
         if _tts is None:
             from kokoro_onnx import Kokoro
+            import onnxruntime as ort
             for name in KOKORO_FILES:
                 if not (DATA / name).exists():
                     fetch(KOKORO_URL + name, DATA / name)
-            tts = Kokoro(str(DATA / KOKORO_FILES[0]), str(DATA / KOKORO_FILES[1]))
+            so = ort.SessionOptions()  # left alone, one sentence kept ~5.5 cores busy, much of it spin-waiting
+            so.intra_op_num_threads = min(4, max(1, physical_cores() - 1))  # a core stays free for her ears, the HUD
+            so.add_session_config_entry("session.intra_op.allow_spinning", "0")  # idle threads sleep: half the CPU
+            sess = ort.InferenceSession(str(DATA / KOKORO_FILES[0]), so, providers=["CPUExecutionProvider"])
+            tts = Kokoro.from_session(sess, str(DATA / KOKORO_FILES[1]))
             tts_phonemes(tts, "Hello, ज़ेहेन.")  # both languages' espeak set up now, once, not halfway through a reply
             _tts = tts
         return _tts
@@ -3716,7 +3794,7 @@ def _chat_local(messages, note):
         out = local_llm(note).create_chat_completion(  # json_object: the decoder can only write valid JSON
             messages=messages[:-1] + [last], max_tokens=300, temperature=0.1, response_format={"type": "json_object"})
     global _local_used
-    _local_used = time.monotonic()  # the quiet minute starts when she finishes, not when she started
+    _local_used = time.monotonic()  # the quiet three minutes start when she finishes, not when she started
     return out["choices"][0]["message"]["content"]
 
 
@@ -17861,6 +17939,7 @@ def main(forced_camera=None):
 
     def update_later():
         time.sleep(45)  # after she's up and talking, so the check never slows the start
+        drop_old_models()
         if tag := self_update():
             t._say(f"I updated myself to {tag.lstrip('v')}. The new version starts next time you open me.")
     threading.Thread(target=update_later, daemon=True).start()

@@ -204,7 +204,8 @@ def stop_running_zehen():
     """An open ZEHEN holds its libraries; close it so they can be updated."""
     subprocess.run(["powershell", "-NoProfile", "-Command",
                     "Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' or Name='python.exe'\" | "
-                    "Where-Object { $_.CommandLine -like ('*' + $env:ZHOME + '*') } | "  # only the installed copy
+                    "Where-Object { $_.CommandLine -like ('*' + $env:ZHOME + '*') -or "  # the installed copy, old style
+                    r"$_.CommandLine -match '\s-m\s+zehen(\s+\d+)?\s*$' } | "  # pythonw -m zehen: her app, no --mcp
                     "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"],
                    env={**os.environ, "ZHOME": str(HOME / "zehen.py")}, creationflags=NO_WINDOW)
 
@@ -315,11 +316,11 @@ def install(note, progress, want_desktop=True, step=lambda i, state, text: None)
     step(3, "work", "adding…")
     note("Adding shortcuts…")
     pyw, icon = Path(py).with_name("pythonw.exe"), HOME / "zehen.ico"
-    shortcut(START_MENU / "ZEHEN.lnk", pyw, f'"{HOME / "zehen.py"}"', icon)
+    shortcut(START_MENU / "ZEHEN.lnk", pyw, "-m zehen", icon)  # run from HOME as a module: no compiling on every start
     blocked = False
     if want_desktop:
         try:
-            shortcut(desktop() / "ZEHEN.lnk", pyw, f'"{HOME / "zehen.py"}"', icon)
+            shortcut(desktop() / "ZEHEN.lnk", pyw, "-m zehen", icon)
         except subprocess.CalledProcessError:  # e.g. Windows' ransomware protection guards a OneDrive Desktop
             blocked = True
     step(3, "done", "Start menu" + (" and desktop" if want_desktop and not blocked else
@@ -744,7 +745,7 @@ class App:
             subprocess.Popen(f'explorer /select,"{START_MENU / "ZEHEN.lnk"}"')
 
         def open_it():
-            subprocess.Popen([str(what), str(HOME / "zehen.py")], cwd=str(HOME))
+            subprocess.Popen([str(what), "-m", "zehen"], cwd=str(HOME))
             self.root.destroy()
         self.go.config(state="normal", text="Open ZEHEN", command=open_it)
         self.open_app, self.installed = open_it, True

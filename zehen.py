@@ -18145,6 +18145,383 @@ def mcp_connect():
     return list(dict.fromkeys(apps)), notes
 
 
+class _MemCounters(ctypes.Structure):  # PROCESS_MEMORY_COUNTERS_EX
+    _fields_ = [("cb", ctypes.c_ulong), ("faults", ctypes.c_ulong)] + [(n, ctypes.c_size_t) for n in (
+        "peak_ws", "ws", "peak_paged", "paged", "peak_nonpaged", "nonpaged", "pagefile", "peak_pagefile", "priv")]
+
+
+def mem_stats():
+    """This process's working set and private bytes (in bytes) and its thread count (native threads too: onnx and
+    mediapipe start their own). Cheap: one call and one Toolhelp snapshot of processes, no walk over threads."""
+    k = ctypes.WinDLL("kernel32")  # its own handle: these declarations touch no one else's
+    k.GetCurrentProcess.restype = k.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    k.K32GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+    pmc = _MemCounters(cb=ctypes.sizeof(_MemCounters))
+    k.K32GetProcessMemoryInfo(k.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb)
+
+    class PE(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [("size", ctypes.c_ulong), ("use", ctypes.c_ulong), ("pid", ctypes.c_ulong), ("heap", ctypes.c_size_t),
+                    ("mod", ctypes.c_ulong), ("threads", ctypes.c_ulong), ("ppid", ctypes.c_ulong), ("pri", ctypes.c_long),
+                    ("flags", ctypes.c_ulong), ("exe", ctypes.c_wchar * 260)]
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(PE)]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    threads, snap = 0, k.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS: each process carries its thread count
+    if snap and snap != ctypes.c_void_p(-1).value:
+        try:
+            e, me = PE(size=ctypes.sizeof(PE)), os.getpid()
+            ok = k.Process32FirstW(snap, ctypes.byref(e))
+            while ok and e.pid != me:
+                ok = k.Process32NextW(snap, ctypes.byref(e))
+            threads = e.threads if ok else 0
+        finally:
+            k.CloseHandle(snap)
+    return {"ws": pmc.ws, "priv": pmc.priv, "threads": threads}
+
+
+def stats_logger(every=30.0):
+    """ZEHEN_STATS=1: a line every 30 s on stderr (~/.zehen/zehen.log under pythonw), to watch her memory and CPU:
+    'stats 12:00:00 ws=123MB priv=456MB threads=37 cpu=1.2%' (cpu: her share of the whole PC since the last line).
+    Off by default, and then nothing at all runs."""
+    if os.environ.get("ZEHEN_STATS") != "1":
+        return
+
+    def run():
+        cores, cpu0, t0 = os.cpu_count() or 1, time.process_time(), time.monotonic()  # process_time: every thread
+        while True:
+            time.sleep(every)
+            cpu, now, s = time.process_time(), time.monotonic(), mem_stats()
+            print(f"stats {time.strftime('%H:%M:%S')} ws={s['ws'] >> 20}MB priv={s['priv'] >> 20}MB "
+                  f"threads={s['threads']} cpu={(cpu - cpu0) / (now - t0) / cores * 100:.1f}%", file=sys.stderr, flush=True)
+            cpu0, t0 = cpu, now
+    threading.Thread(target=run, daemon=True, name="stats").start()
+
+
+def _selftest_stats():
+    if sys.platform == "win32":
+        s = mem_stats()
+        assert s["ws"] > 1 << 20 and s["priv"] > 1 << 20 and s["threads"] >= threading.active_count(), s
+    before, was = threading.active_count(), os.environ.pop("ZEHEN_STATS", None)
+    try:
+        stats_logger()
+        assert threading.active_count() == before  # off: no thread, no cost
+    finally:
+        if was is not None:
+            os.environ["ZEHEN_STATS"] = was
+
+
+# --- golden tests: what she does today, locked in, so a faster core (or a port) can be held to the same answers.
+# Each _selftest_golden_<topic>() runs with python zehen.py --test and needs no window, mic, mouse, keys or network.
+# A deliberate change updates its golden value here, in the same commit. Tables are JSON, for a port to read as is.
+
+# sha256 of tools/list (canonical JSON). Update it (and MCP_GOLDEN_TOOLS) only on a deliberate tool change: every AI
+# app that has ZEHEN sees the change.
+MCP_GOLDEN_SHA = "0e85822e8c960554a74396e1962bf5c8f8f189ba8cec7c7ac8d229864a7eaa15"
+MCP_GOLDEN_TOOLS = {  # each tool's own sha256[:12], so a mismatch can name the tools that changed
+    "show_plan": "81a1d671ab8e", "open_app": "83b3029769dd", "open_url": "a25fcbd4809c", "search_web": "e7cd24ea810b",
+    "read_screen": "cdf57ab84211", "ui_map": "3651fc6c483f", "ui_list": "d8e7d1948e9f",
+    "click_element": "860a6ac15f04", "click_name": "99f4c4c5093a", "click_text": "2e0579c99ebc",
+    "fill_field": "4a712668a6e9", "fill_form": "ca84ee1504bc", "type_text": "eb7c4a06dd99",
+    "press_keys": "2517638cdc3b", "app_guide": "7943f770a9c7", "focus_input": "29e4ec8795b3", "send": "f8efd94d7ec9",
+    "focus_window": "35cadc3c108f", "switch_to": "80368c82f26f", "window": "662606de9db7", "scroll": "4e5217682cdb",
+    "zoom": "94420af380f7", "move_to": "3a10a40cf1fe", "wait": "b356ab73f6c5", "extract": "0f6d90b59189",
+    "play_video": "1efcaa85368c", "media": "483ace9983d0", "volume": "b04f5cea3f96", "open_folder": "c325785e8038",
+    "open_download": "4e7de18507d2", "clipboard": "974ff1632bea", "system_info": "623045fbb6ff",
+    "network": "66048c1e6376", "timer": "64ae4d927973", "workflow": "be5ae02914a2", "draw": "98ea06b3e37a",
+    "write_file": "e0555ef9c5d3", "read_file": "cbd72aaa101b", "list_folder": "0f49867d7db6",
+    "open_file": "babcecda21f9", "run_powershell": "42c14e6be09f", "speak": "75169e41e177",
+    "screenshot": "4e8ccdec28dd",
+}
+
+
+def _canon(x):
+    return json.dumps(x, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _selftest_golden_mcp():
+    tools = mcp_reply({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, lambda n, a: ([], True))["result"]["tools"]
+    each = {t["name"]: hashlib.sha256(_canon(t).encode()).hexdigest()[:12] for t in tools}
+    got = hashlib.sha256(_canon(tools).encode()).hexdigest()
+    assert got == MCP_GOLDEN_SHA, (
+        f"MCP tools/list changed (sha256 {got}): changed {[n for n in each if MCP_GOLDEN_TOOLS.get(n, each[n]) != each[n]]}"
+        f", added {[n for n in each if n not in MCP_GOLDEN_TOOLS]}, removed {[n for n in MCP_GOLDEN_TOOLS if n not in each]}"
+        f"{', same tools in a new order' if each == MCP_GOLDEN_TOOLS else ''}")
+
+
+_GOLDEN_APPS = [("Spotify", "s"), ("Notepad", "n"), ("Excel", "x"), ("WhatsApp", "w"), ("Calculator", "c")]
+_GOLDEN_NOW = datetime.datetime(2026, 12, 17, 10, 30)  # a Thursday morning: "at 5 pm", "tomorrow" land the same each run
+
+
+def _golden_route(said):
+    """What her offline router makes of one thing said, from the pure parsers alone (nothing on the PC is touched):
+    the wake word taken off, the quick command, the mail / WhatsApp / reminder / memory parse (and its when, or the
+    fact as she keeps it), the switch of AI app, the route to one, and the yes or no to a question she asked."""
+    rest, woke = strip_wake_prefix(said)
+    got, comm = {"wake": rest} if woke else {}, parse_comm(rest)
+    for key, v in (("quick", quick_command(rest, _GOLDEN_APPS, guides=())), ("comm", comm), ("switch", ai_switch(rest)),
+                   ("route", ai_route(rest, "hybrid", ("claude", "antigravity"))), ("yes_no", yes_no(rest))):
+        if v:
+            got[key] = v
+    if comm and comm["kind"] in ("remind", "meet"):
+        when, mins, left = parse_when(comm.get("rest", ""), _GOLDEN_NOW)
+        got["when"] = [when and when.isoformat(), mins, left]
+    if comm and comm["kind"] == "fact":
+        got["fact"] = fact_you(comm["v"])
+    return json.loads(json.dumps(got, ensure_ascii=False))
+
+
+GOLDEN_ROUTES = json.loads(r"""{
+    "Hey Zehen, open Spotify": {"wake": "open Spotify", "quick": ["Opening Spotify", [{"open_app": "Spotify"}]]},
+    "open spotify": {"quick": ["Opening Spotify", [{"open_app": "Spotify"}]]},
+    "Zehen scroll down a lot": {"wake": "scroll down a lot", "quick": ["Scrolling down", [{"scroll": "down 15"}]]},
+    "scroll up": {"quick": ["Scrolling up", [{"scroll": "up 6"}]]},
+    "Hey Zehen": {"wake": ""},
+    "Wake up, go back": {"wake": "go back", "quick": ["Go back", [{"press": "alt+left"}]]},
+    "Zehenopen notepad": {"wake": "open notepad", "quick": ["Opening Notepad", [{"open_app": "Notepad"}]]},
+    "the hen zoom in": {"wake": "zoom in", "quick": ["Zoom in", [{"zoom": "in"}]]},
+    "Okay Zehen, next song": {"wake": "next song", "quick": ["Media: next song", [{"media": "nexttrack"}]]},
+    "new tab": {"quick": ["New tab", [{"press": "ctrl+t"}]]},
+    "close tab": {"quick": ["Close tab", [{"press": "ctrl+w"}]]},
+    "turn it down": {"quick": ["Volume down", [{"volume": "down"}]]},
+    "louder": {"quick": ["Volume up", [{"volume": "up"}]]},
+    "pause": {"quick": ["Media: pause", [{"media": "playpause"}]]},
+    "snap right": {"quick": ["Snap right", [{"press": "win+right"}]]},
+    "task manager": {"quick": ["Task manager", [{"press": "ctrl+shift+esc"}]]},
+    "show desktop": {"quick": ["Show desktop", [{"press": "win+d"}]]},
+    "take a screenshot": {"quick": ["Take a screenshot", [{"press": "win+shift+s"}]]},
+    "lock pc": {"quick": ["Lock pc", [{"press": "win+l"}]]},
+    "open file explorer": {"quick": ["Open file explorer", [{"press": "win+e"}]]},
+    "maximize": {"quick": ["Maximize", [{"window": "max"}]]},
+    "select all": {"quick": ["Select all", [{"press": "ctrl+a"}]]},
+    "close this window": {"quick": ["Closing", [{"window": "close"}]]},
+    "minimise this": {"quick": ["Minimize", [{"window": "min"}]]},
+    "right click": {"quick": ["Right click", [{"mouse": "right"}]]},
+    "scrawl dawn": {"quick": ["Scrolling down", [{"scroll": "down 6"}]]},
+    "go to the bottom": {"quick": ["Scrolling to the bottom", [{"scroll": "bottom"}]]},
+    "open google.com": {"quick": ["Opening google.com", [{"open_url": "https://google.com"}]]},
+    "open github": {"quick": ["Opening github", [{"open_url": "https://github.com"}]]},
+    "switch to tab 3": {"quick": ["Tab 3", [{"press": "ctrl+3"}]]},
+    "switch to chrome": {"quick": ["Switching to chrome", [{"switch": "chrome"}]]},
+    "go to the gmail tab": {"quick": ["Switching to the gmail tab", [{"tab": "gmail"}]]},
+    "skip the ad": {"quick": ["Skipping the ad", [{"click": "Skip"}]]},
+    "play the second video": {"quick": ["Playing video second", [{"play": "second"}]]},
+    "click on sign in": {"quick": ["Clicking sign in", [{"click": "sign in"}]]},
+    "move the mouse to the search button": {"quick": ["Moving to search button", [{"move": "search button"}]]},
+    "open display settings": {"quick": ["Opening display settings", [{"open_url": "ms-settings:display"}]]},
+    "open downloads": {"quick": ["Opening downloads", [{"open_folder": "downloads"}]]},
+    "open the unknown thing": {},
+    "empty the recycle bin": {"quick": ["Empty recycle bin", [{"empty_recycle_bin": ""}]]},
+    "open a blank spreadsheet": {"quick": ["Opening a blank spreadsheet in Excel", [{"powershell": "$a = try { [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application') } catch { New-Object -ComObject Excel.Application }; $a.Visible = $true; $a.UserControl = $true; $null = $a.Workbooks.Add(); $a.WindowState = -4137; 'opened a blank spreadsheet'"}, {"switch": "Excel"}]]},
+    "search for cheap flights to goa": {"quick": ["Searching", [{"search_web": "cheap flights to goa"}]]},
+    "search youtube for python tutorials": {"quick": ["Searching YouTube for python tutorials", [{"open_url": "https://www.youtube.com/results?search_query=python%20tutorials"}]]},
+    "find running shoes on amazon": {"quick": ["Searching Amazon for running shoes", [{"open_url": "https://www.amazon.com/s?k=running%20shoes"}]]},
+    "what's the weather in mumbai tomorrow": {"quick": ["Checking the weather", [{"search_web": "weather in mumbai tomorrow"}]]},
+    "play lofi beats on youtube": {"quick": ["Playing lofi beats", [{"open_url": "https://www.youtube.com/results?search_query=lofi%20beats"}, {"wait": "4.5"}, {"play": "1"}]]},
+    "open notepad and then type hello world": {"quick": ["Opening Notepad, then typing", [{"open_app": "Notepad"}, {"wait": "3.5"}, {"type": "hello world"}]]},
+    "open notepad, then type hello world": {},
+    "go back and then scroll down": {"quick": ["Go back, then scrolling down", [{"press": "alt+left"}, {"scroll": "down 6"}]]},
+    "open github and scroll down": {"quick": ["Opening github, then scrolling down", [{"open_url": "https://github.com"}, {"wait": "3.5"}, {"scroll": "down 6"}]]},
+    "open whatsapp and click on search": {"quick": ["Opening WhatsApp, then text box", [{"open_app": "WhatsApp"}, {"wait": "3.5"}, {"focus_input": "search"}]]},
+    "what is 12 times 12": {"quick": ["It's 144.", []]},
+    "calculate 2 to the power of 10": {"quick": ["It's 1024.", []]},
+    "15 percent of 200": {"quick": ["15% of 200 is 30.", []]},
+    "what's 7 divided by 2": {"quick": ["It's 3.5.", []]},
+    "100 minus 1 plus 5": {"quick": ["It's 104.", []]},
+    "use Claude": {"switch": "claude"},
+    "switch to Gemini from now on": {"quick": ["Switching to gemini from now on", [{"switch": "gemini from now on"}]], "switch": "gemini"},
+    "go back to hybrid": {"switch": "hybrid"},
+    "use antigravity": {"switch": "antigravity"},
+    "use auto mode": {"switch": "hybrid"},
+    "ask Claude to write a cover letter for a design job": {"route": ["claude", "write a cover letter for a design job", true]},
+    "tell Antigravity to fix the failing tests": {"route": ["antigravity", "fix the failing tests", true]},
+    "write an essay about climate change for my class": {"route": ["antigravity", "write an essay about climate change for my class", false]},
+    "build a landing page for my bakery": {"route": ["antigravity", "build a landing page for my bakery", false]},
+    "Claude, what's a good name for a cat": {"route": ["claude", "what's a good name for a cat", true]},
+    "explain how vaccines work": {},
+    "open claude": {"quick": ["Opening claude", [{"open_url": "https://claude.ai"}]]},
+    "yes": {"yes_no": "yes"},
+    "yes send it": {"yes_no": "yes"},
+    "no": {"yes_no": "no"},
+    "cancel": {"quick": ["Cancel", [{"press": "esc"}]], "yes_no": "no"},
+    "don't send": {"yes_no": "no"},
+    "go ahead": {"yes_no": "yes"},
+    "nope": {"yes_no": "no"},
+    "sure": {"yes_no": "yes"},
+    "hello send it": {"quick": ["Sending", [{"send": ""}]], "yes_no": "yes"},
+    "confirm": {"yes_no": "yes"},
+    "stop": {"yes_no": "no"},
+    "stop scrolling": {"quick": ["Stopped scrolling", [{"autoscroll": "off"}]], "yes_no": "no"},
+    "okay stop it": {},
+    "never mind": {},
+    "shut up": {},
+    "keep scrolling": {"quick": ["Scrolling down till you say stop", [{"autoscroll": "down"}]]},
+    "stop music": {"quick": ["Media: stop music", [{"media": "playpause"}]], "yes_no": "no"},
+    "start dictation": {"quick": ["Ready to type", [{"dictate": "on"}]]},
+    "type hello there and send it": {"quick": ["Typing and sending", [{"type": "hello there"}, {"send": ""}]]},
+    "start typing": {"quick": ["Ready to type", [{"dictate": "on"}]]},
+    "take dictation": {"quick": ["Ready to type", [{"dictate": "on"}]]},
+    "Type Dear Sir, comma.": {"quick": ["Typing", [{"type": "Dear Sir, comma"}]]},
+    "remind me at 5 pm to call the bank": {"comm": {"kind": "remind", "rest": "at 5 pm to call the bank"}, "when": ["2026-12-17T17:00:00", null, "to call the bank"]},
+    "remind me in 10 minutes to stretch": {"comm": {"kind": "remind", "rest": "in 10 minutes to stretch", "before": ""}, "when": ["2026-12-17T10:40:00", null, "to stretch"]},
+    "set a reminder for tomorrow at 9 am to pay rent": {"comm": {"kind": "remind", "rest": "for tomorrow at 9 am to pay rent"}, "when": ["2026-12-18T09:00:00", null, "for to pay rent"]},
+    "what are my reminders": {"comm": {"kind": "reminders"}},
+    "cancel my reminders": {"comm": {"kind": "unremind"}, "yes_no": "no"},
+    "book a meeting with Priya tomorrow at 4 pm for 30 minutes": {"comm": {"kind": "meet", "what": "meeting", "rest": "with Priya tomorrow at 4 pm for 30 minutes"}, "when": ["2026-12-18T16:00:00", 30, "with priya"]},
+    "remember that my wifi name is HomeNet": {"comm": {"kind": "fact", "v": "my wifi name is HomeNet"}, "fact": "Your wifi name is HomeNet"},
+    "remember my brother's name is Rohan": {"comm": {"kind": "fact", "v": "my brother's name is Rohan"}, "fact": "Your brother's name is Rohan"},
+    "what do you remember": {"comm": {"kind": "recall"}},
+    "forget that my wifi name": {"comm": {"kind": "unfact", "v": "my wifi name"}},
+    "what's my brother's name": {"comm": {"kind": "ask", "v": "brother's name"}},
+    "forget everything": {"comm": {"kind": "forget"}},
+    "message Mom on WhatsApp I'll be late": {"comm": {"kind": "wmsg", "who": "Mom", "msg": "I'll be late"}},
+    "call Rahul on WhatsApp": {"comm": {"kind": "wcall", "video": "", "who": "Rahul"}},
+    "video call Priya": {"comm": {"kind": "wcall", "video": "video", "who": "Priya"}},
+    "send a whatsapp message to Rahul saying the meeting moved": {"comm": {"kind": "wmsg", "who": "Rahul", "msg": "the meeting moved"}},
+    "tell Aarav on whatsapp come downstairs": {"comm": {"kind": "wmsg", "who": "Aarav", "msg": "come downstairs"}},
+    "Mom's number is 98765 43210": {"comm": {"kind": "save", "who": "Mom", "v": "98765 43210"}},
+    "Rahul's email is rahul dot sharma at gmail dot com": {"comm": {"kind": "save", "who": "Rahul", "v": "rahul dot sharma at gmail dot com"}},
+    "email Rahul saying the invoice is ready": {"comm": {"kind": "mail", "who": "Rahul", "msg": "the invoice is ready"}},
+    "hang up": {"comm": {"kind": "hangup"}},
+    "Hey Zehen, call Dad": {"wake": "call Dad", "comm": {"kind": "wcall", "video": "", "who": "Dad"}, "yes_no": "yes"},
+    "Rahul ko message karo ki main aa raha hoon": {"comm": {"kind": "wmsg", "who": "Rahul", "msg": "main aa raha hoon"}},
+    "Dad ko whatsapp pe message karo ki khana ready hai": {"comm": {"kind": "wmsg", "who": "Dad", "msg": "khana ready hai"}},
+    "हे ज़ेहन, यूट्यूब खोलो": {"wake": "यूट्यूब खोलो"},
+    "youtube kholo": {},
+    "gaana chalao": {},
+    "मौसम कैसा है": {},
+    "volume badhao": {},
+    "kya time hai": {}
+}""")  # said -> what the router made of it ({}: none of them: the planner gets it)
+
+
+def _selftest_golden_router():
+    set_wake(DEFAULT_WAKE)
+    bad = {s: g for s, want in GOLDEN_ROUTES.items() if (g := _golden_route(s)) != want}
+    assert not bad, "router changed:\n" + "\n".join(f"  {s!r}: {json.dumps(g, ensure_ascii=False)}\n    was "
+                                                    f"{json.dumps(GOLDEN_ROUTES[s], ensure_ascii=False)}" for s, g in bad.items())
+
+
+GOLDEN_PLANS = json.loads(r"""[
+    ["{\"say\": \"Checking your disk.\", \"do\": [{\"powershell\": \"Get-PSDrive C\"}], \"done\": false}", ["Checking your disk.", [{"powershell": "Get-PSDrive C"}], false]],
+    ["Here is the plan:\n```json\n{\"say\": \"Searching.\", \"do\": [{\"search_web\": \"weather in pune\"}]}\n```\nLet me know!", ["Searching.", [{"search_web": "weather in pune"}], true]],
+    ["{\"say\": \"Hmm.\", \"do\": \"open_app Spotify\"}", ["Hmm.", [], true]],
+    ["{\"say\": \"Waiting.\", \"do\": [{\"wait\": 2}, {\"wait\": \"2\"}]}", ["Waiting.", [{"wait": "2"}], true]],
+    ["{\"say\": \"On it.\", \"do\": [{\"launch_rocket\": \"now\"}, {\"press\": \"enter\"}]}", ["On it.", [{"press": "enter"}], true]],
+    ["{\"say\": \"Step one.\", \"do\": [], \"done\": \"false\"}", ["Step one.", [], true]],
+    ["{\"say\": \"a\", \"do\": []} {\"say\": \"b\", \"do\": [{\"press\": \"enter\"}]}", ["a", [{"press": "enter"}], true]],
+    ["{\"say\": \"Opening YouTube and searching\", \"do\": [{\"open_url\": \"https://www.youtube.com\"}, {\"wait\": \"3\"", ["Opening YouTube and searching", [{"open_url": "https://www.youtube.com"}], true]],
+    ["{'say': 'Hi', 'do': []}", ["Sorry, I couldn't work that one out.", [], true]],
+    ["{\"do\": [{\"press\": \"enter\"}]}", ["", [{"press": "enter"}], true]],
+    ["{\"say\": \"She said \\\"hi\\\" twice.\", \"do\": [{\"type\": \"line one\\nline two\"}], \"done\": true}", ["She said \"hi\" twice.", [{"type": "line one\nline two"}], true]],
+    ["{\"say\": \"I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. \", \"do\": []}", ["I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I ope", [], true]],
+    ["say: Opening Notepad.\ndo: open_app Notepad\ndone: yes", ["Opening Notepad.", [{"open_app": "Notepad"}], true]],
+    ["SAY: Typing it.\nDO: type hello\nDONE: not yet", ["Typing it.", [{"type": "hello"}], false]],
+    ["SAY: Saving.\nDO: press ctrl+s\nDO: fill_id 2: Aarav\nDONE: yes", ["Saving.", [{"press": "ctrl+s"}, {"fill_id": "2: Aarav"}], true]],
+    ["SAY: Many.\nDO: wait 0\nDO: wait 1\nDO: wait 2\nDO: wait 3\nDO: wait 4\nDO: wait 5\nDO: wait 6\nDONE: no", ["Many.", [{"wait": "0"}, {"wait": "1"}, {"wait": "2"}, {"wait": "3"}, {"wait": "4"}], false]],
+    ["SAY: Hmm.\nDO: launch rocket\nDONE: yes", ["Hmm.", [], true]],
+    ["- SAY: Done.\n- DO: open_url https://github.com\n- DONE: yes", ["Done.", [{"open_url": "https://github.com"}], true]],
+    ["<think>the user wants paint</think>\nSAY: Drawing.\nDO: draw circle 800 450 200\nDONE: yes", ["Drawing.", [{"draw": "circle 800 450 200"}], true]],
+    ["SAY: Hi there. DO: open app Spotify DO: wait 2 DONE: no", ["Hi there.", [{"open_app": "Spotify"}, {"wait": "2"}], false]],
+    ["SAY: Hi {\"do\": []}", ["Hi {\"do\": []}", [], true]],
+    ["The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. ", ["The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lim", [], true]],
+    ["", ["", [], true]],
+    ["<think>\nlong thought, never closed", ["", [], true]],
+    ["{\"say\": \"Clicking.\", \"do\": [{\"click_id\": \"4\"}, {\"fill_form\": \"Name=Bob | Email: b@c.com\"}, {\"extract\": \"csv\"}]}", ["Clicking.", [{"click_id": "4"}, {"fill_form": "Name=Bob | Email: b@c.com"}, {"extract": "csv"}], true]]
+]""")  # [a model's reply, [say, actions, done] as parse_plan reads it]
+
+
+def _selftest_golden_planner():
+    bad = [(r, g, want) for r, want in GOLDEN_PLANS if (g := json.loads(json.dumps(parse_plan(r)))) != want]
+    assert not bad, "planner parsing changed:\n" + "\n".join(f"  {r!r}: {g}\n    was {w}" for r, g, w in bad)
+
+
+def _selftest_golden_safety():
+    """Each blocked and confirm pattern catches what it is for and lets a harmless look-alike through; the MCP file
+    sandbox, open_file and the confirm: true gate hold. Checked, never run."""
+    patterns = [("blocked", p, why) for p, why in BLOCKED_PATTERNS] + [("needs_confirmation", p, why)
+                                                                        for p, why in CONFIRM_PATTERNS]
+    examples = [  # in the order of the two lists: (what it must catch, a harmless one it must let through)
+        (["Format-Volume -DriveLetter D", "format d: /q", "Initialize-Disk 1", "Clear-Disk -Number 2 -RemoveData"],
+         ["Get-Volume", "Get-Date | Format-Table", "Get-Disk"]),
+        (["Remove-Item -Recurse -Force C:\\Windows", "Remove-Item C:\\*", "Remove-Item -Force C:\\", "rmdir /s /q C:\\Windows"],
+         ["Remove-Item D:\\builds\\old -Recurse", "Get-ChildItem C:\\Windows"]),
+        (["Set-MpPreference -DisableRealtimeMonitoring $true", "reg add HKLM\\x /v DisableAntiSpyware /d 1"],
+         ["Get-MpPreference", "Get-MpComputerStatus"]),
+        (["Remove-Item -Recurse C:\\Users\\*", "Remove-Item C:\\Users*"], ["Get-ChildItem C:\\Users\\*"]),
+        (["Remove-Item notes.txt", "del /q build\\*.obj", "rd /s /q build", "erase a.tmp", "Clear-Content app.log",
+          "rmdir old"], ["Get-Content notes.txt", "Write-Output model", "Get-ChildItem -Recurse"]),
+        (["Stop-Computer -Force", "Restart-Computer", "shutdown /s /t 0", "shutdown.exe /r /t 60"],
+         ["shutdown /a", "Get-ComputerInfo"]),
+        (["Stop-Process -Name notepad", "taskkill /im notepad.exe /f", "taskkill.exe /pid 4242"],
+         ["Get-Process", "Start-Process notepad"])]
+    assert len(examples) == len(patterns), "every new pattern needs its examples here"
+    for (verdict, pat, why), (hits, misses) in zip(patterns, examples):
+        for cmd in hits:  # the first pattern that matches decides, and a blocked one wins over a confirm
+            assert audit_action_safety("powershell", cmd) == (verdict, why), (cmd, audit_action_safety("powershell", cmd))
+        for cmd in misses:
+            assert not re.search(pat, cmd, re.I), (cmd, why)
+    for cmd in ("Get-Volume", "Get-Disk", "Get-MpComputerStatus", "Get-Content notes.txt", "shutdown /a", "Get-Process"):
+        assert audit_action_safety("powershell", cmd) == ("safe", None), cmd
+    assert audit_action_safety("type", "Remove-Item x") == ("safe", None)  # only commands she runs are read
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        w = Path(td) / "work"
+        for p in ("game/index.html", ".env", str(Path.home() / "Documents" / "notes.txt"), "~/Music/a.mp3"):
+            mcp_path(p, w)  # inside her folder, or the user's own files
+        env = os.environ.get
+        for p in (r"%APPDATA%\Code\User\settings.json", r"%LOCALAPPDATA%\Temp\x.txt", r"%ProgramData%\x.txt",
+                  str(Path(env("ProgramFiles", r"C:\Program Files")) / "x" / "x.exe"), "~\\.ssh\\config",
+                  "~/.config/x.json", str(Path(env("SystemRoot", r"C:\Windows")) / "System32" / "x.dll").upper(),
+                  '"' + str(Path(env("SystemRoot", r"C:\Windows")) / "x.ini") + '"'):  # quoted, upper case: still off
+            with contextlib.suppress(PermissionError):
+                mcp_path(p, w)
+                raise AssertionError(f"MCP sandbox let {p} through")
+        for tool in ("write_file", "read_file", "list_folder", "open_file"):  # every file tool goes through it
+            out, err = mcp_file(tool, {"path": r"%APPDATA%\zehen-selftest.txt", "text": "x"}, w)
+            assert err and "off limits" in out, (tool, out)
+
+        opened, real_start = [], getattr(os, "startfile", None)
+        os.startfile = lambda p, *a, **k: opened.append(p)  # nothing is ever really opened here
+        try:
+            w.mkdir(parents=True, exist_ok=True)
+            for ext in sorted(MCP_RUNS) + [".txt.exe"]:
+                (w / f"x{ext.upper()}").write_text("echo")
+                out, err = mcp_file("open_file", {"path": f"x{ext.upper()}"}, w)
+                assert err and "is a program" in out, (ext, out)
+            assert mcp_file("open_file", {"path": "nowhere.html"}, w)[1] and not opened
+            (w / "page.html").write_text("<p>hi</p>")
+            assert mcp_file("open_file", {"path": "page.html"}, w) == (f"opened {w / 'page.html'}", False)
+            assert opened == [str(w / "page.html")]  # a page opens; a program never does
+        finally:
+            if real_start is not None:
+                os.startfile = real_start
+
+        class _T:  # a stand-in that runs nothing and says what it was asked
+            def _do(self, kind, v, confirmed=False, **kw):
+                return f"{kind}={v}" + (" (confirmed)" if confirmed else "")
+        call = lambda n, a: mcp_call(_T(), n, a)
+        risky = "Stop-Process -Name zehen-selftest-none"
+        for almost in ("true", "True", 1, 1.0, [True], {"ok": True}, None, False):  # only a real true counts
+            assert call("run_powershell", {"command": risky, "confirm": almost})[1], almost
+            assert call("click_text", {"text": "Discard", "confirm": almost})[1], almost
+            assert mcp_file("write_file", {"path": "page.html", "text": "x", "confirm": almost}, w)[1], almost
+        assert call("run_powershell", {"command": risky, "confirm": True}) == (
+            [{"type": "text", "text": f"powershell={risky} (confirmed)"}], False)
+        assert call("run_powershell", {"command": "Get-Date", "confirm": True})[0][0]["text"] == "powershell=Get-Date"
+        assert call("run_powershell", {"command": "Format-Volume -DriveLetter D", "confirm": True}) == (
+            [{"type": "text", "text": f"Action blocked: {BLOCKED_PATTERNS[0][1]}."}], True)  # blocked stays blocked
+        assert call("click_text", {"text": "Discard", "confirm": True}) == ([{"type": "text", "text": "click_text=Discard"}], False)
+        assert not mcp_file("write_file", {"path": "page.html", "text": "x", "confirm": True}, w)[1]
+        real_latest = globals()["latest_download"]
+        try:
+            globals()["latest_download"] = lambda: Path("setup.EXE")  # a downloaded program: only with a real OK
+            assert call("open_download", {"confirm": "true"})[1] and not call("open_download", {"confirm": True})[1]
+            globals()["latest_download"] = lambda: Path("photo.jpg")
+            assert call("open_download", {}) == ([{"type": "text", "text": "open_download="}], False)
+        finally:
+            globals()["latest_download"] = real_latest
+
+
 def selftest():
     _GUIDES_LIVE[0] = False  # the same answers whatever window is in front while it runs
     def hand(up, thumb_on_index=False):
@@ -19423,6 +19800,7 @@ if __name__ == "__main__":
             crash_log.write(f"--- ZEHEN {VERSION} started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")  # kept across restarts
             faulthandler.enable(crash_log, all_threads=True)
             CRASH_LOG = crash_log
+            stats_logger()  # ZEHEN_STATS=1: her memory and CPU in the log every 30 s
             try:
                 main(int(arg) if arg else None)
             except Exception as e:  # never a frozen window: say what went wrong, then really end

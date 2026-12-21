@@ -287,11 +287,11 @@ flowchart LR
 
 **Connect:** open the panel › **AI APPS** › **05 · Let AI apps use ZEHEN** › **CONNECT** (or run `python zehen.py --connect` in the ZEHEN folder; an installed copy lives in `%LOCALAPPDATA%\ZEHEN`), then quit the AI app and open it again (Claude keeps running in the tray: right-click its icon › Quit). It adds ZEHEN to whichever of Claude Desktop, Claude Code, Antigravity, Codex, Cursor, Windsurf, Kiro and VS Code you have, keeps their other servers and settings, and installs ZEHEN's skill (how to plan, act and check) in `~/.zehen/skills` and for Claude Code. The **MCP ↗** button beside it opens the [setup guide](https://zehen.cloud/#mcp). To paste it in by hand instead, `python zehen.py --mcp-config` prints the block (Codex takes the same command under `[mcp_servers.zehen]` in `~/.codex/config.toml`).
 
-**Light on your AI plan:** everything the AI app reads costs it tokens, so ZEHEN keeps that small. Her 43 tools and playbook come to about 2,800 tokens per chat, she reads the screen on-device as text (`read_screen`, `ui_map`) before anyone needs a picture, and a `screenshot` is a 1280-pixel JPEG (about 1,200 image tokens instead of about 1,900).
+**Light on your AI plan:** everything the AI app reads costs it tokens, so ZEHEN keeps that small. Her 45 tools and playbook come to about 2,900 tokens per chat, she reads the screen on-device as text (`read_screen`, `ui_map`) before anyone needs a picture, and a `screenshot` is a 1280-pixel JPEG (about 1,200 image tokens instead of about 1,900).
 
-**What the AI app gets** (43 tools):
-- Plan and talk: `show_plan`, `speak`, `app_guide` (the shortcuts and how-tos of the app in front)
-- Make things: `write_file`, `read_file`, `list_folder`, `open_file` (its files go in `%USERPROFILE%\ZEHEN-Projects`), `run_powershell` (python, node, git, `blender --background`…), `draw` (Paint, in colour)
+**What the AI app gets** (45 tools):
+- Plan and talk: `show_plan`, `speak`, `ask_user` (asks you out loud and returns your spoken or typed answer; never passwords, codes or payment details), `app_guide` (the shortcuts and how-tos of the app in front)
+- Make things: `write_file`, `read_file`, `list_folder`, `open_file` (its files go in `%USERPROFILE%\ZEHEN-Projects`), `run_powershell` (python, node, git, `blender --background`…), `draw` (Paint, in colour), `build_3d` (a Blender model from her 3D kit, opened live; an edit changes the open scene)
 - See: `read_screen`, `screenshot`, `ui_map`, `ui_list`, `extract`, `system_info`, `network`, `clipboard`
 - Act: `open_app`, `open_url`, `search_web`, `click_element`, `click_name`, `click_text`, `fill_field`, `fill_form`, `type_text`, `press_keys`, `focus_input`, `send`, `focus_window`, `switch_to`, `window`, `scroll`, `zoom`, `move_to`, `wait`, `play_video`, `media`, `volume`, `open_folder`, `open_download`, `timer`, `workflow`
 
@@ -307,7 +307,7 @@ ZEHEN's safety rules stay in charge: disk formats and similar commands are block
 | **Cost** | Free tiers on Groq, Gemini, OpenRouter and NVIDIA; Ollama is free forever | Free forever, zero rate limits |
 | **Data Leaving PC** | Spoken text after wake word, window/app names, and tool outputs | Nothing leaves your PC |
 
-API key prefixes (`gsk_` Groq, `AIza` Gemini, `sk-or-` OpenRouter, `nvapi-` NVIDIA, `sk-` OpenAI) are auto-detected and verified on entry. If a cloud key expires or hits a rate limit, ZEHEN falls back cleanly to the offline brain.
+API key prefixes (`gsk_` Groq, `AIza` Gemini, `sk-or-` OpenRouter, `nvapi-` NVIDIA, `sk-` OpenAI) are auto-detected and verified on entry. If a cloud key expires or hits a rate limit, ZEHEN falls back cleanly to the offline brain; a long job (a 3D model, a long piece of writing) first waits out the free minute.
 
 #### Free AI brains you can plug in (checked December 2026)
 

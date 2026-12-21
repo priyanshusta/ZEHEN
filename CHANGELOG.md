@@ -2,6 +2,35 @@
 
 All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.com), versions: [SemVer](https://semver.org).
 
+## [Unreleased]
+
+### Added
+- Real 3D in Blender: "make a red sports car in Blender", "build a robot waving its arm". She builds it with her
+  own 3D kit (rounded bodies, wheels, lathe, loft, tubes) and opens it, animated where it moves, in its own Blender
+  window. "Make it blue" or "add two trees" then changes the scene you have open and saves it, instead of starting
+  over.
+- "Add a tree in this picture" draws on the Paint picture in front of you, with no wipe and no new window.
+- Big jobs (a 3D model, long writing) go to the brain you pick under AI APPS › Who does the big jobs (Claude,
+  Antigravity, ChatGPT, Gemini, Hybrid or ZEHEN only). If that app can't do it, she writes it with your key.
+- Two MCP tools, 45 in all. `ask_user`: Claude or Antigravity asks you something out loud and gets your spoken or
+  typed answer, never a password, code or payment detail. `build_3d`: a Blender model built or edited with her kit.
+
+### Changed
+- A long job that hits your key's free limit waits out the minute instead of falling back to the small offline brain.
+- Shopping and phone numbers follow your Windows region: Amazon.in and +91 in India.
+- Research and shopping catch more ways of asking, and an answer is said out loud, never typed into your window.
+- The task card stays short, and the panel folds away when you click outside it or open something.
+- Learning your wake phrase takes only real samples, with the real recording time counting down on the pill.
+
+### Fixed
+- The "Hey" of "Hey Jarvis" or "Hey Zehen" is no longer cut off, and a pause after her name no longer ends your turn.
+- After opening an app, typing lands only in that app: she waits for its window and types nothing if it never
+  comes up. In Notepad, her text goes in a new tab when it brings back your notes, and no longer comes out with
+  repeated letters.
+- "Open Notepad and write..." opens Notepad when it isn't open yet.
+- Blender opens without a console window beside it, and its view is set even when its window comes up late.
+- A drawing or 3D job is always made, even when the plan only opened the app.
+
 ## [0.5.13] - 2026-12-21
 
 ### Added

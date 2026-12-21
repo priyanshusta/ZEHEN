@@ -1968,6 +1968,12 @@ def say_wake(text, cfg):
     return text.replace("Zehen", wake_phrase(cfg))
 
 
+def wake_name():
+    """Her name the way Whisper should spell it: yours ("Jarvis") or "Zehen". A name it was never told comes back as
+    whatever it sounds like ("Ey Cerviz")."""
+    return " ".join(WAKE_CORE).title() or "Zehen"
+
+
 WAKE_STABLE = 2  # Silero VAD gates non-speech, so 2 frames (~0.2 s) is crisp without dropping short wakes
 WAKE_LIKE = {"hey", "ok", "okay", "zain", "zayn", "zane", "zen", "the", "then", "this", "he", "him",
              "head", "hen", "sane", "said", "saint", "zayed", "a", "is", "seen", "jane", "shane", "sehen",
@@ -2911,6 +2917,61 @@ def _strip_custom_once(s):
     return s, False
 
 
+GREET_LIKE = WAKE_GREET | {"ey", "eh", "ay", "a", "hay", "he"}  # how the ears write a "hey" ("Ey Cerviz!")
+
+
+def sound_key(word):
+    """A word as it sounds: its consonants, letters that sound alike made one. "Cerviz", "service" -> "srvs";
+    "Jarvis", "Jervis" -> "jrvs"."""
+    w = re.sub(r"[^a-z]", "", (word or "").lower()).replace("ph", "f").replace("ck", "k")
+    w = re.sub(r"g(?=[eiy])", "j", re.sub(r"c(?=[eiy])", "s", w))
+    w = re.sub(r"[aeiouy]", "", w.translate(str.maketrans({"c": "k", "q": "k", "z": "s", "w": "v", "x": "ks"})))
+    return re.sub(r"(.)\1+", r"\1", w)
+
+
+def _strip_wake_sound(s):
+    """Your wake name off the front by how it sounds, for a name Whisper spells its own way ("Ey Cerviz!" for "Hey
+    Jarvis"). Only once the name spotter has heard it: by its letters alone, "Hey service" would wake her too."""
+    toks = s.split()
+    target, n0 = sound_key("".join(WAKE_CORE)), len(WAKE_CORE)
+    i = 1 if toks and re.sub(r"[^a-z]", "", toks[0].lower()) in GREET_LIKE else 0
+    for n in (n0, n0 + 1):  # a name split in two keeps all its sounds ("Jar vis"); "Jarred is" isn't "Jarvis"
+        cand = sound_key("".join(toks[i:i + n]))
+        if cand and (cand == target or n == n0 and len(target) >= 3
+                     and difflib.SequenceMatcher(None, cand, target).ratio() >= 0.75):
+            return " ".join(toks[i + n:]).lstrip(" ,.:;!?-").strip(), True
+    return s, False
+
+
+def name_heard(heard, spotted=False):
+    """Did Whisper hear her name? (the rest, True) or (heard, False). spotted: the name spotter heard it, so a
+    spelling that only sounds like your own name counts too."""
+    rest, hit = strip_wake_prefix(heard)
+    if hit or not (spotted and WAKE_CORE):
+        return rest, hit
+    return _strip_wake_sound(heard)
+
+
+def sample_says(phrase, heard):
+    """Is a learning sample really your wake phrase? What the quick ear (Vosk) heard must sound near it and be no
+    more than it: "hey jervis" is "Hey Jarvis"; "open notepad" or "Jarvis, open notepad" isn't."""
+    words = [w.replace("'", "") for w in (heard or "").lower().split()]
+    while len(words) > 1 and words[0] in GREET_LIKE | {"the", "so", "and", "uh", "um", "oh"}:
+        words.pop(0)
+    core = wake_core(phrase)
+    if not words:
+        return False
+    if core == ["zehen"]:  # not an English word: it is written as ones Vosk knows ("zane", "the hen", "he's a hen")
+        return len(words) <= 3 and (words[0] in WAKE_LIKE | WAKE_MAYBE
+                                    or bool(difflib.get_close_matches(words[0], WAKE_SPELLINGS, 1, 0.7)))
+    if len(words) > len(core) + 1:
+        return False
+    target = "".join(core)
+    near = lambda a, b: bool(a) and difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
+    return any(near(c, target) or near(sound_key(c), sound_key(target))
+               for c in ("".join(words[:n]) for n in (len(core), len(core) + 1)))
+
+
 def is_hallucination(text, speech_s=1.0):
     """True when Whisper emitted a known phantom silence phrase instead of real user speech."""
     norm = " ".join(re.sub(r"[^\w\s']", " ", (text or "").lower()).split())
@@ -2995,7 +3056,7 @@ def hear_local(cfg, pcm, hints=(), rough=None):
     if len(x) < 3200:
         return ""
     names = ", ".join(h for h in list(hints)[:14] if h)[:240]
-    prompt = "Zehen, Claude, Antigravity, voice commands for a PC assistant. " + names
+    prompt = f"{wake_name()}, Claude, Antigravity, voice commands for a PC assistant. " + names
     lang = cfg.get("language", "auto")
     opts = dict(beam_size=2, temperature=0, without_timestamps=True, vad_filter=False, condition_on_previous_text=False)
     join = lambda segs: " ".join(g.text.strip() for g in segs if g.no_speech_prob < 0.65 and g.avg_logprob > -1.35).strip()
@@ -10301,7 +10362,7 @@ def whisper(cfg, pcm):
     stt_model = "whisper-large-v3-turbo" if is_groq else "gpt-4o-mini-transcribe"
     body = (field("model", stt_model) + field("response_format", "text") + field("temperature", "0")
             + (field("language", lang) if lang != "auto" else b"")
-            + field("prompt", "Zehen, Claude, Antigravity.")  # names only: a sentence here came back as a phantom
+            + field("prompt", f"{wake_name()}, Claude, Antigravity.")  # names only: a sentence came back as a phantom
             + f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
               'Content-Type: audio/wav\r\n\r\n'.encode() + wav.getvalue() + f"\r\n--{b}--\r\n".encode())
     try:
@@ -10413,6 +10474,7 @@ class Voice:
         self.tpl, self.thr = self._load_templates()  # your own wake phrase, learned from three samples (see enroll)
         self.enroll_left, self.samples, self.enrolled_now = 0, [], False
         self.pending, self.enroll_deadline, self.regrammar = None, 0.0, False  # a new phrase waits for its samples
+        self.enroll_timeout, self.enroll_said, self.enroll_hearing, self._odd = 0.0, ("", 0.0), False, False
         self.go, self._stop_speak = threading.Event(), threading.Event()
         self._vad, self._hpf = None, HighPassFilter()
         self.aec, self._in_latency = None, 0.03  # her voice taken out of the mic (see EchoCanceller)
@@ -10439,26 +10501,52 @@ class Voice:
     def enroll(self, phrase=None, timeout=0.0):
         """Learn how you say your wake phrase: three samples. After this it wakes faster and over her own voice.
         With a new phrase, it becomes the wake phrase only once all three samples are in; given a timeout, an
-        unfinished try gives up then, so she never sits deaf waiting for samples you aren't going to say."""
-        self.samples, self.enroll_left, self.enrolled_now = [], 3, False
+        unfinished try gives up then, so she never sits deaf waiting for samples you aren't going to say. Each good
+        sample gives you the whole time again."""
+        self.samples, self.enroll_left, self.enrolled_now, self._odd = [], 3, False, False
         self.pending = " ".join(phrase.split()) if phrase else None
+        self.enroll_timeout, self.enroll_said = timeout, ("", 0.0)
         self.enroll_deadline = time.monotonic() + timeout if timeout else 0.0
 
     def enroll_name(self):
         """The phrase she is asking for right now."""
         return self.pending or wake_phrase(self.cfg)
 
-    def _take_sample_pcm(self, pcm):
+    def enroll_line(self):
+        """The pill's small line while she learns your phrase: "listening · 1 of 3 · 74 s", "hearing you…", "got it ✓
+        2 of 3" just after a good sample, "didn't catch that" after one that didn't count."""
+        n, now = len(self.samples), time.monotonic()
+        said, at = self.enroll_said
+        if said and now - at < 1.6:
+            return f"got it ✓ {n} of 3" if said == "ok" else "didn't catch that"
+        if self.enroll_hearing and not self.muted:
+            return "hearing you…"
+        left = f" · {max(0, math.ceil(self.enroll_deadline - now))} s" if self.enroll_deadline else ""
+        return f"listening · {n + 1} of 3{left}"
+
+    def _take_sample_pcm(self, pcm, heard="", frames=0):
+        """One sample of your wake phrase, if it really is one: what Vosk heard sounds like it, it is no longer than a
+        short phrase, and it sounds like the samples already in. Anything else doesn't count, and she says so."""
+        name, f = self.enroll_name(), mfcc(pcm)
+        ok = f is not None and frames <= 75 and sample_says(name, heard)
+        far = 0.0
+        if ok and self.samples:  # far from the others: once is an odd one out, twice in a row is how you say it
+            far = min(max(dtw(f, t)[0], dtw(t, f)[0]) for t in map(mfcc, self.samples))
+            # one voice saying the phrase again scored 4-6, other words or another voice 16-29 (2 Windows voices)
+            ok, self._odd = far < 15.0 or self._odd, far >= 15.0 and not self._odd
+        trace("wake sample", len(self.samples) + 1, "taken:" if ok else "dropped:", repr(heard), f"far {far:.1f}")
+        self.enroll_said = ("ok" if ok else "no", time.monotonic())
+        if not ok:
+            self.say(f"That didn't sound like {name}. Say just that.")
+            return
         self.samples.append(pcm)
         self.enroll_left -= 1
+        if self.enroll_deadline:
+            self.enroll_deadline = time.monotonic() + self.enroll_timeout
         if self.enroll_left:
-            self.say(random.choice(["Again.", "Once more.", "One more time."]))
+            self.say(random.choice(["Got it. Again.", "Good. Once more.", "One more time."]))
             return
-        tpl = [f for f in (mfcc(x) for x in self.samples) if f is not None]
-        if len(tpl) < 3:
-            self.enroll_left, self.samples = 3, []
-            self.say(f"That was too short. Let's try again. Say {self.enroll_name()}.")
-            return
+        tpl = [mfcc(x) for x in self.samples]
         intra = [dtw(tpl[i], tpl[j])[0] for i in range(3) for j in range(3) if i != j]
         if self.pending is not None:  # all three samples are in: now it is your wake phrase
             if wake_core(self.pending) == ["zehen"]:
@@ -10469,6 +10557,7 @@ class Voice:
             self.pending, self.enroll_deadline = None, 0.0
             set_wake(wake_phrase(self.cfg))
             self.words, self.regrammar = wake_vosk_words(self.cfg), True
+            self.kws, self._kws_try = None, 0.0  # the old name's spotter goes now; the new one is built on the next sound
         self.tpl, self.thr = tpl, min(max(intra) * 2.6, 19.0)
         DATA.mkdir(exist_ok=True)
         np.savez(DATA / "wake.npz", ver=2, thr=self.thr, phrase=np.array(wake_phrase(self.cfg)),
@@ -10672,6 +10761,7 @@ class Voice:
         in_speech, speech_frames, vad_on_n, vad_off_n = False, 0, 0, 0
         stable, bstable, checked_18, checked_28 = 0, 0, False, False
         empty_n, reopen_fails, talk_n = 0, 0, 0
+        hush_until, hers = 0.0, False  # speech begun while she talked, or just after, is her voice: never a sample
         stream, _ = self._open_input_stream(q)
         try:
             self.state = "idle"
@@ -10715,6 +10805,8 @@ class Voice:
                     self.level = 0.0
                     continue
                 talking = self.muted
+                if talking:
+                    hush_until, hers = time.monotonic() + 0.5, True  # her voice and its echo in the room
                 if self.follow_pending and not talking:
                     self.follow_pending = False
                     time.sleep(0.2)
@@ -10785,7 +10877,7 @@ class Voice:
                 if not in_speech:
                     vad_on_n = vad_on_n + 1 if p >= 0.45 else 0
                     if vad_on_n >= 2:
-                        in_speech = True
+                        in_speech, hers = True, time.monotonic() < hush_until
                         vad_off_n = 0
                         speech_buf = list(preroll)[-10:]
                         speech_frames = 0
@@ -10876,12 +10968,19 @@ class Voice:
                     self.regrammar = False
                     rec, brec = wake(), barge_wake()
                 if self.enroll_left and self.enroll_deadline and time.monotonic() > self.enroll_deadline:
+                    self.say(f"Time's up, so I stopped learning {self.pending}. Say {wake_phrase(self.cfg)} to wake me."
+                             if self.pending else f"Time's up. Say {wake_phrase(self.cfg)} to wake me, as before.")
                     self.enroll_left, self.samples, self.pending, self.enroll_deadline = 0, [], None, 0.0
-                    self.say(f"No problem. I'll keep listening for {wake_phrase(self.cfg)}.")
+                self.enroll_hearing = bool(self.enroll_left) and in_speech and not hers
                 if self.enroll_left:
                     if prev_in and not in_speech:
-                        if 7 <= speech_frames <= 75:
-                            self._take_sample_pcm(b"".join(speech_buf))
+                        if not hers and speech_frames >= 7:  # a click or a breath is no try
+                            pcm, heard = b"".join(speech_buf), ""
+                            if speech_frames <= 75:  # free hearing: was it the phrase at all? (a long one isn't)
+                                r = vosk.KaldiRecognizer(model, 16000)
+                                r.AcceptWaveform(pcm)
+                                heard = json.loads(r.FinalResult())["text"]
+                            self._take_sample_pcm(pcm, heard, speech_frames)
                         speech_buf.clear()
                         speech_frames = 0
                     continue
@@ -10893,6 +10992,8 @@ class Voice:
                 if oww_hit or kws_hit:  # a trained detector heard the wake word: the surest wake there is
                     woke, pre = True, b"".join(speech_buf) or b"".join(list(preroll)[-45:])
                     strict = kws_hit and not oww_hit  # a sound-alike ("Jarred is...") wakes it 1 time in 150: Whisper must hear your name too
+                    if strict and self.tpl and self._dtw_wake_pcm(pre)[0]:
+                        strict = False  # your own samples heard it too: two ears agree, Whisper needn't spell it
                 vosk_acc.extend(filt_pcm)
                 if len(vosk_acc) >= 3072 or (prev_in and not in_speech and vosk_acc):
                     vchunk = bytes(vosk_acc)
@@ -10952,7 +11053,7 @@ class Voice:
                     checked_18 = checked_28 = False
                     self.spoke, self.follow, self.chain_on = False, False, False
                     self.chain = 0
-                    self._command(model, q, pre, cut, confirm=confirm, manual=False, strict=strict)
+                    self._command(model, q, pre, cut, confirm=confirm, manual=False, strict=strict, spotted=kws_hit)
                     rec, brec = wake(), barge_wake()
                     self._vad.reset()
                     preroll.clear()
@@ -11025,8 +11126,9 @@ class Voice:
             return ""
         return "sure" if words[0] in WAKE_LIKE else "maybe" if words[0] in WAKE_MAYBE else ""
 
-    def _command(self, model, q, phrase=b"", cut=None, confirm=False, manual=False, strict=False):
-        """Hear the request with Silero VAD gating, adaptive end-of-turn pause, and Whisper + Vosk transcription."""
+    def _command(self, model, q, phrase=b"", cut=None, confirm=False, manual=False, strict=False, spotted=False):
+        """Hear the request with Silero VAD gating, adaptive end-of-turn pause, and Whisper + Vosk transcription.
+        spotted: the name spotter woke her, so Whisper's sound-alike spelling of your name counts (see name_heard)."""
         import queue
         import vosk
         self.state = "listening"
@@ -11212,12 +11314,12 @@ class Voice:
             return
         if os.environ.get("ZEHEN_DEBUG"):
             print(f"[ear] whisper {heard!r} | vosk {small!r} | confirm {confirm}", flush=True)
-        if strict and not manual and not (heard and strip_wake_prefix(heard)[1]):
+        if strict and not manual and not (heard and name_heard(heard, spotted)[1]):
             trace("dropped: the name wasn't heard in", repr(heard))
             self.state = "idle"  # a sound-alike start ("He's going...") that Whisper says wasn't the wake word
             return
         if heard:
-            cleaned, matched_wake = strip_wake_prefix(heard)
+            cleaned, matched_wake = name_heard(heard, spotted)
             if not manual and phrase and confirm and not matched_wake and speech_s < 0.9:
                 self.state = "idle"
                 return
@@ -20554,6 +20656,11 @@ class HUD:
             return "working"  # fetching what's missing: the wave ripples
         return state
 
+    def wake_now(self):
+        """The phrase that wakes her right now: one she is still learning isn't it until its three samples are in."""
+        v = self.t.voice
+        return wake_phrase(v.cfg if v else self.cfg)
+
     def status(self, s, now):
         """What the pill says: (label, detail, colour). Voice first, then what your hand is doing."""
         v, mode = self.t.voice, self.voice_mode(now)
@@ -20593,7 +20700,7 @@ class HUD:
                 return "WORKING", fit(msg, 24), AMBER
             return (msg[:26] if msg else "WORKING"), ("thinking…" if not msg else ""), AMBER
         if mode == "enrolling":
-            return fit(f"SAY {v.enroll_name().upper()}", 18), f"{4 - v.enroll_left} of 3", CYAN
+            return fit(f"SAY {v.enroll_name().upper()}", 18), v.enroll_line(), CYAN
         if self.t.dictating() and mode != "speaking":
             return "TYPING", 'say "stop typing" to end', GREEN
         if mode in ("listening", "speaking"):
@@ -20605,11 +20712,11 @@ class HUD:
             return LABELS[s.active], gesture[3], CYAN
         if not self.t.camera_on:  # the name you chose, big: the one thing to say
             if mode == "idle":
-                return f'SAY "{fit(wake_phrase(self.cfg), 12).upper()}"', "then ask, or tap to type", CYAN
+                return f'SAY "{fit(self.wake_now(), 12).upper()}"', "then ask, or tap to type", CYAN
             if mode == "off":
                 return "VOICE OFF", fit(v.error if v and v.error else "turn it on in Settings", 26), DIM
             return "WAKING UP", "a moment…", CYAN  # still loading her ear: not listening yet
-        idle = (v.error if v and mode == "off" else fit(f'say "{wake_phrase(self.cfg).lower()}" to talk', 26)
+        idle = (v.error if v and mode == "off" else fit(f'say "{self.wake_now().lower()}" to talk', 26)
                 if mode == "idle" else "waking up")
         return ("TRACKING", idle, GREEN) if s.hands else ("SHOW YOUR HAND", idle, AMBER)
 
@@ -21214,7 +21321,9 @@ class HUD:
         c.create_text(x1, ry + px(15), text=f"{mic_name[:18]}  ↻", anchor="e", fill=TEXT if hov else CYAN,
                       font=self.font(9, True), tags="set_mic")
         ry += px(30)
-        self.row(c, ry, w, "Wake word", f"say “{fit(wake_phrase(self.cfg), 20)}”")
+        v = self.t.voice  # what wakes her now; a phrase she is still learning says so
+        self.row(c, ry, w, "Wake word", f"learning “{fit(v.enroll_name(), 12)}” {len(v.samples) + 1}/3"
+                 if v and v.enroll_left else f"say “{fit(self.wake_now(), 20)}”")
         self.button(c, x1 - px(158), ry + px(4), x1 - px(82), ry + px(26), "CHANGE", "set_wake")
         self.button(c, x1 - px(76), ry + px(4), x1, ry + px(26), "RETRAIN", "set_enroll")
         y += px(188)
@@ -21642,12 +21751,12 @@ class HUD:
     def draw_voice(self, c, y, w, now, mode):
         """Voice chip: the live wave, what it is doing and a hint. Returns the height used."""
         px, m, v = self.px, self.px(14), self.t.voice
-        say_it = f'Say "{fit(v.enroll_name() if v else wake_phrase(self.cfg), 18)}"'
+        say_it = f'Say "{fit(self.wake_now(), 18)}"'  # what wakes her now, never a phrase still being learned
         label, col = {"loading": ("Starting", AMBER), "idle": (say_it, CYAN), "listening": ("Listening", GREEN),
                       "working": ((self.t.reply or "Working").strip()[:26], AMBER), "speaking": ("Speaking", GREEN),
-                      "enrolling": (say_it, CYAN),
+                      "enrolling": (f'Say "{fit(v.enroll_name(), 18)}"' if v else say_it, CYAN),
                       "paused": ("Paused", AMBER), "off": ("Voice off", DIM)}[mode]
-        line = ("go ahead" if mode == "listening" else f"{4 - v.enroll_left} of 3" if mode == "enrolling" else
+        line = ("go ahead" if mode == "listening" else v.enroll_line() if mode == "enrolling" else
                 (v.error if v and mode == "off" else "")
                 or ("or tap here" if mode == "idle" else ""))
         if mode in ("loading", "working") and not self.t.reply and self.t.setup is not None and self.t.setup.running:
@@ -23889,7 +23998,43 @@ def selftest():
         assert not strip_wake_prefix("Jello is in the fridge.")[1] and not strip_wake_prefix("Yellow is nice.")[1]
         assert not strip_wake_prefix("Say hello to everyone for me.")[1] and not strip_wake_prefix("I said hello.")[1]
         assert strip_wake_prefix("Hello.") == ("", True) and strip_wake_prefix("Hello, hello") == ("", True)
+        set_wake("Hey Jarvis")  # a name Whisper doesn't know, spelled by its sound: it counts once the spotter heard it
+        assert wake_name() == "Jarvis" and sound_key("Cerviz") == "srvs" and sound_key("Jervis") == "jrvs"
+        assert name_heard("Ey Cerviz!", spotted=True) == ("", True) and not name_heard("Ey Cerviz!")[1]
+        assert name_heard("Ey Cerviz, open Notepad.", True) == ("open Notepad.", True)
+        assert name_heard("A Jarvis.", True)[1] and name_heard("Hey Jervis, what time is it?", True)[1]
+        assert not name_heard("Hey service, open Notepad")[1]  # its letters alone never wake her
+        assert not name_heard("Open Notepad", True)[1] and not name_heard("Hey, so is it done?", True)[1]
+        assert not name_heard("Jarred is at the door.", True)[1] and name_heard("Hey, Jar vis.", True)[1]
+        # a learning sample counts only if it is the phrase: other words, or the phrase and a request, don't
+        assert sample_says("Hey Jarvis", "hey jarvis") and sample_says("Hey Jarvis", "hey service")
+        assert sample_says("Hey Jarvis", "jarvis") and sample_says("hey skydive", "hey sky dive")
+        assert not sample_says("Hey Jarvis", "open notepad") and not sample_says("Hey Jarvis", "jarvis open notepad")
+        assert not sample_says("Hey Jarvis", "") and not sample_says("Hey Jarvis", "hey")
+        assert sample_says("Hey Zehen", "hey the hen") and sample_says("Hey Zehen", "zane")
+        assert not sample_says("Hey Zehen", "open notepad") and not sample_says("Hey Zehen", "what is the time today")
+        ev, said_ = Voice.__new__(Voice), []
+        ev.cfg, ev.muted, ev.kws, ev.enroll_hearing, ev.say = {"wake_phrase": "hello"}, False, None, False, said_.append
+        ev.enroll("Hey Jarvis", timeout=90)
+        tone = (np.sin(np.arange(16000) * 0.07) * np.random.default_rng(1).random(16000) * 8000).astype(np.int16)
+        ev._take_sample_pcm(tone.tobytes(), "open notepad", 30)
+        assert ev.enroll_left == 3 and said_[-1] == "That didn't sound like Hey Jarvis. Say just that."
+        assert ev.enroll_line() == "didn't catch that"
+        ev._take_sample_pcm(tone.tobytes(), "hey jarvis", 90)  # far longer than a short phrase
+        ev._take_sample_pcm(tone.tobytes(), "hey jarvis", 30)
+        assert ev.enroll_left == 2 and ev.enroll_line() == "got it ✓ 1 of 3"
+        ev.enroll_said, ev.enroll_deadline = ("", 0.0), time.monotonic() + 73.5
+        assert ev.enroll_line() == "listening · 2 of 3 · 74 s"
+        other = (np.sin(np.arange(16000) * 0.31) * 6000 * (np.arange(16000) % 4000 < 2000)).astype(np.int16).tobytes()
+        ev._take_sample_pcm(other, "hey jarvis", 30)  # unlike the first: an odd one out...
+        assert ev.enroll_left == 2 and ev.enroll_said[0] == "no"
+        ev._take_sample_pcm(other, "hey jarvis", 30)  # ...but twice in a row, it's how you say it
+        assert ev.enroll_left == 1 and ev.enroll_deadline > time.monotonic() + 89  # a good one: the whole time again
+        hw = HUD.__new__(HUD)  # what wakes her now shows, not a phrase still being learned
+        hw.t, hw.cfg = SimpleNamespace(voice=ev), {}
+        assert hw.wake_now() == "hello" and ev.enroll_name() == "Hey Jarvis"
         set_wake("Hey Zehen")
+        assert wake_name() == "Zehen"
     finally:
         set_wake(DEFAULT_WAKE)
     assert is_hallucination("Thank you for watching.", 0.3) and not is_hallucination("open spotify", 0.6)

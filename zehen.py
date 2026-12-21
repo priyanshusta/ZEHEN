@@ -1809,9 +1809,12 @@ def kws_tokens(text, pieces):
 
 
 class KeywordWake:
-    """Listens for your wake name in every 100 ms of sound. Its own level control lifts a far or quiet voice to the
-    loudness it was trained on (silence isn't lifted). feed() is True the moment it hears the name."""
-    STEP = 1600
+    """Listens for your wake name in every 100 ms of speech. Its own level control lifts a far or quiet voice to the
+    loudness it was trained on (silence isn't lifted). feed() is True the moment it hears the name.
+    Each stretch of speech gets a stream of its own, begun 0.8 s before it: one stream kept running dulls it (a lone
+    "Hello" after a few quiet seconds was missed every time; 88 of 100 names heard that way, 96 like this), and
+    between stretches it rests."""
+    STEP, LEAD, HOLD = 1600, 12800, 9600  # 100 ms steps; 0.8 s of sound before you spoke; 0.6 s of quiet ends it
 
     def __init__(self, core, score=3.5, threshold=0.04):
         import sherpa_onnx
@@ -1831,8 +1834,17 @@ class KeywordWake:
 
     def reset(self):
         self.stream, self.buf, self.gain, self.lvl = self.spot.create_stream(), np.zeros(0, np.float32), 1.0, 0.0
+        self.lead, self.on, self.quiet = np.zeros(0, np.float32), False, 0
 
-    def feed(self, f32):
+    def feed(self, f32, speech=True):
+        """speech: the voice detector hears someone in this frame (always True: one stream, the old way)."""
+        if speech and not self.on:
+            self.stream, self.buf, self.on = self.spot.create_stream(), self.lead, True
+        self.quiet = 0 if speech else self.quiet + len(f32)
+        self.lead = np.concatenate((self.lead, f32))[-self.LEAD:]
+        if not self.on:
+            return False
+        self.on = self.quiet < self.HOLD
         self.buf, hit = np.concatenate((self.buf, f32)), False
         while len(self.buf) >= self.STEP:
             ch, self.buf = self.buf[:self.STEP], self.buf[self.STEP:]
@@ -2730,19 +2742,27 @@ def _strip_custom_once(s):
     toks = s.split()
     norm = [re.sub(r"[^a-z0-9']", "", t.lower()) for t in toks]
     target, n0 = "".join(WAKE_CORE), len(WAKE_CORE)
+    need = 0.75 if len(target) >= 6 else 0.85  # a short everyday name has close neighbours: "Jello" isn't "Hello"
     best = (0.0, 0, 0)
     greet = bool(norm) and norm[0] in WAKE_GREET | {"and", "so", "uh", "um", "oh", "well"}
     for i in (0, 1):  # after a word Whisper made of "hey" ("Space Skydive"), only a near-exact name counts
+        if i and (not norm or norm[0] in {"say", "said", "says", "tell", "told", "to"}):  # "Say hello to everyone": not calling her
+            break
         for n in {n0, n0 + 1, max(1, n0 - 1)}:
             cand = "".join(norm[i:i + n])
             if cand:
                 r = difflib.SequenceMatcher(None, cand, target).ratio()
+                if n > n0 and r < 0.9:  # a name Whisper split keeps its letters ("No va"); "Jard is" isn't "Jarvis"
+                    continue
                 if i == 1 and not greet and (r < 0.9 or len(norm[0]) > 6):
                     continue
                 if (r, -n) > (best[0], -best[2]):
                     best = (r, i, n)
-    if best[0] >= 0.75:
-        return " ".join(toks[best[1] + best[2]:]).lstrip(" ,.:;!?-").strip(), True
+    end = best[1] + best[2]
+    if best[1] and not greet and end < len(toks) and not re.search(r"[,.:;!?-]$", toks[end - 1]):
+        return s, False  # a name called after Whisper's "hey" is a pause of its own; "My computer is slow" isn't
+    if best[0] >= need:
+        return " ".join(toks[end:]).lstrip(" ,.:;!?-").strip(), True
     return s, False
 
 
@@ -9285,7 +9305,7 @@ class Voice:
                             self.kws.reset()  # what came in while she spoke (her own "say Hey Jarvis") isn't you
                             self._kws_stale = False
                         try:
-                            kws_hit = self.kws.feed(filt_f32)
+                            kws_hit = self.kws.feed(filt_f32, p >= 0.25)
                         except Exception:
                             self.kws = None
                 elif self.kws is not None:
@@ -9448,17 +9468,17 @@ class Voice:
                         stable = 0 if stable >= 0 else stable
                     early = (WAKE_CORE and in_speech  # your own phrase: "hey" alone is too soon to judge its name
                              and all(w in WAKE_GREET for w in getattr(self, "_wake_heard", [])))
-                    if stable >= WAKE_STABLE and not woke and not early and self.kws is None:  # the trained detector decided: no second guess
+                    if stable >= WAKE_STABLE and not woke and not early:  # with the name spotter too: it misses some
                         cand_pcm = b"".join(speech_buf)
                         like = self._wake_like(model, cand_pcm)
                         if like == "wait":
                             stable = 0
-                        elif like:
-                            woke, pre, strict = True, cand_pcm, like == "maybe"
+                        elif like:  # backing up the spotter, the ear must hear your name too
+                            woke, pre, strict = True, cand_pcm, like == "maybe" or self.kws is not None
                         else:
                             stable = -10 ** 6
 
-                if not woke and self.tpl and self.kws is None:
+                if not woke and self.tpl:  # your own three samples catch what the spotter and Vosk missed
                     do_dtw = False
                     if speech_frames == 18 and not checked_18:
                         checked_18 = do_dtw = True
@@ -9472,6 +9492,7 @@ class Voice:
                         if dtw_ok:
                             woke, pre, cut = True, cand_pcm, dtw_cut
                             confirm = self.wake_score >= 0.9 * self.thr
+                            strict = self.kws is not None  # a backup to the spotter: the ear must hear your name too
 
                 if prev_in and not in_speech and not woke:
                     speech_buf.clear()
@@ -9481,8 +9502,12 @@ class Voice:
                     speech_frames = 0
 
                 if woke:
+                    trace("woke:", "name spotter" if kws_hit else "trained detector" if oww_hit else "your samples"
+                          if cut is not None else "wake grammar", "| must hear the name too" if strict else "")
                     if self.oww is not None:
                         self.oww.reset()
+                    if self.kws is not None:
+                        self.kws.reset()  # it hears nothing while she listens: no half-heard name left over after
                     rec.Reset()
                     speech_buf.clear()
                     vosk_acc.clear()
@@ -9660,6 +9685,7 @@ class Voice:
             if live:
                 if cmd_speech < 5:
                     if time.monotonic() - t0 > max_wait_s:
+                        trace("listened", round(max_wait_s), "s: nothing said")
                         self.state = "idle"
                         self.partial = ""
                         return
@@ -9684,6 +9710,7 @@ class Voice:
             vosk_acc.clear()
         words += json.loads(rec.FinalResult()).get("result", [])
         if cmd_speech < 3:
+            trace("dropped: under 0.1 s of speech")
             self.state = "idle"
             self.partial = ""
             return
@@ -9729,6 +9756,7 @@ class Voice:
         small = text
         heard = whisper(self.cfg, pcm)
         if heard and (is_prompt_echo(heard, small) or is_hallucination(heard, speech_s)):
+            trace("dropped: the cloud ear made it up:", heard)
             heard = ""  # "Zehen, Claude, Antigravity.": its spelling prompt read back, not you
             self.state = "idle"
             return
@@ -9738,6 +9766,7 @@ class Voice:
                 heard = hear_local(self.cfg, pcm, hints, [(w["word"], w.get("conf", 0.0)) for w in after])
                 if heard and (not sane_transcript(heard, hints, small) or is_hallucination(heard, speech_s)
                               or is_prompt_echo(heard, small)):
+                    trace("dropped: made up from silence or hints:", heard, "| vosk:", small)
                     self.state = "idle"  # made up from silence or its own hints: nothing is run
                     return
             except Exception:
@@ -9749,6 +9778,7 @@ class Voice:
         if os.environ.get("ZEHEN_DEBUG"):
             print(f"[ear] whisper {heard!r} | vosk {small!r} | confirm {confirm}", flush=True)
         if strict and not manual and not (heard and strip_wake_prefix(heard)[1]):
+            trace("dropped: the name wasn't heard in", repr(heard))
             self.state = "idle"  # a sound-alike start ("He's going...") that Whisper says wasn't the wake word
             return
         if heard:
@@ -20540,6 +20570,8 @@ def selftest():
         assert strip_wake_prefix("Jarvis") == ("", True)
         assert strip_wake_prefix("open notepad") == ("open notepad", False)
         assert strip_wake_prefix("Hey Zehen, open Spotify") == ("Hey Zehen, open Spotify", False)  # Zehen no longer
+        assert not strip_wake_prefix("Jard is at the door.")[1] and not strip_wake_prefix("Jared is at the door.")[1]
+        assert strip_wake_prefix("Hey, Jar vis. Open Paint.") == ("Open Paint.", True)
         set_wake("Okay Mister Robot")
         assert strip_wake_prefix("OK, Mister Robot, play some music") == ("play some music", True)
         assert strip_wake_prefix("Mr. Robot play some music") == ("play some music", True)
@@ -20552,7 +20584,15 @@ def selftest():
         assert WEB_FAIL.search("I seem to be encountering an error. Can I try something else for you?")
         assert WEB_FAIL.search("I encountered an error doing what you asked.") and not WEB_FAIL.search("Tokyo")
         assert strip_wake_prefix("Space Skydive.") == ("", True)  # Whisper's "hey": just woken, not "play Space Skydive"
+        assert strip_wake_prefix("Space Skydive, open Paint.") == ("open Paint.", True)
+        assert strip_wake_prefix("Bossa skydive is a dance.") == ("Bossa skydive is a dance.", False)  # not called: no pause
         assert strip_wake_prefix("Play Skyline") == ("Play Skyline", False)  # a request near the name stays one
+        set_wake("hello")  # an everyday word as the name: only it, said to her, wakes her
+        assert strip_wake_prefix("Hello, open Notepad.") == ("open Notepad.", True)
+        assert strip_wake_prefix("Hey, hello. What's the time?") == ("What's the time?", True)
+        assert not strip_wake_prefix("Jello is in the fridge.")[1] and not strip_wake_prefix("Yellow is nice.")[1]
+        assert not strip_wake_prefix("Say hello to everyone for me.")[1] and not strip_wake_prefix("I said hello.")[1]
+        assert strip_wake_prefix("Hello.") == ("", True) and strip_wake_prefix("Hello, hello") == ("", True)
         set_wake("Hey Zehen")
     finally:
         set_wake(DEFAULT_WAKE)

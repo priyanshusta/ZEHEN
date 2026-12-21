@@ -1,9 +1,12 @@
 # ZEHEN
 
-> ZEHEN is a free, open-source (AGPL-3.0) AI voice agent for Windows 10 and 11. Say "Hey Zehen" and it uses your PC for you: it opens apps and websites, clicks, types, scrolls, reads the screen, searches YouTube and the web, opens a blank Excel sheet or Word document, sets timers and reminders, drafts mail and WhatsApp messages, and answers out loud in English, Hindi or Hinglish. It is a Jarvis-style assistant and a free, Windows-first alternative to computer-use agents such as ChatGPT Skydive. It is an independent project, not affiliated with OpenAI, Anthropic or Google.
+> ZEHEN is a free, open-source (AGPL-3.0) alternative to OpenAI Skydive for Windows 10 and 11: a J.A.R.V.I.S.-style AI agent that runs your whole PC, not just a voice assistant. It opens apps, files and Settings, clicks, types, fills forms, runs PowerShell, reads the screen, knows the keyboard shortcuts of 46 apps, writes code and draws in Paint or Excalidraw, step by step until the job is done. You ask by voice ("Hey Zehen", in English, Hindi or Hinglish), or let Claude, Codex, Cursor or Antigravity drive it through its MCP server (42 tools); a webcam hand-gesture mouse is built in. OpenAI Skydive (ChatGPT Skydive, launched December 14, 2026) runs on macOS for ChatGPT Pro and Business Premium plans; ZEHEN runs on Windows today. ZEHEN is an independent project, not affiliated with OpenAI, Anthropic or Google.
 
 Key facts:
 
+- What it is: an open-source alternative to OpenAI Skydive, and a J.A.R.V.I.S.-style computer-use agent for the whole PC, not only a voice assistant.
+- Apps it knows: 46 app guides with 1,577 keyboard shortcuts from each maker's own pages (Word, Excel, PowerPoint, Outlook, Teams, Chrome, Edge, Gmail, Google Docs, WhatsApp, Slack, Zoom, Spotify, Notion, Photoshop, Premiere Pro, Figma, Canva, VS Code, CapCut and more).
+- MCP server: Claude Desktop, Claude Code, Antigravity, Codex, Cursor, Windsurf, Kiro and VS Code can drive ZEHEN with 42 tools (open apps, click, type, fill forms, read the screen, run PowerShell, draw, create and open files), connected in one click.
 - Price: free. No account, no ads, no telemetry. Licence: AGPL-3.0.
 - Platform: Windows 10 and Windows 11. Not available for macOS or Linux yet.
 - Install: one click with ZEHEN-Setup.exe (https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe). It updates itself on launch. Or run from source with Python 3.10+.
@@ -14,13 +17,13 @@ Key facts:
 - Agent loop: plans steps as structured JSON and keeps going (up to 8 rounds) until the whole request is done. Common commands run instantly with no AI call.
 - Safety: asks before destructive commands; camera frames never leave the PC.
 - Bonus: a webcam hand-gesture mouse (pinch to click, scroll, two-hand zoom, air-writing) and a furry desktop mascot.
-- Author: priyanshusta (https://github.com/priyanshusta). Current version: 0.5.8.
+- Author: priyanshusta (https://github.com/priyanshusta). Current version: 0.5.12.
 
 ## Docs
 
 - [Website](https://zehen.cloud/): what ZEHEN does, demo videos, FAQ and download
 - [Voice commands](https://zehen.cloud/commands/): the everyday things you can say to ZEHEN, by category
-- [ZEHEN vs ChatGPT Skydive](https://zehen.cloud/chatgpt-skydive-alternative/): a factual comparison for Windows users
+- [Open-source alternative to OpenAI Skydive](https://zehen.cloud/chatgpt-skydive-alternative/): ZEHEN vs OpenAI Skydive (ChatGPT Skydive), a factual comparison for Windows users
 - [README](https://github.com/priyanshusta/ZEHEN#readme): full feature list, architecture, configuration and privacy
 - [Changelog](https://github.com/priyanshusta/ZEHEN/blob/main/CHANGELOG.md): what changed in each release
 - [Roadmap](https://github.com/priyanshusta/ZEHEN/blob/main/ROADMAP.md)

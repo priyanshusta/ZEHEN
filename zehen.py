@@ -232,6 +232,173 @@ def mcp_via_app(name, args, client, wait=0.0, tick=None):
                                                          f"check the screen before trying again."}], "isError": True}
 
 
+@functools.lru_cache(maxsize=1)
+def _pipe_api():
+    """kernel32 and advapi32 on handles of their own, declared for the MCP pipe's guards: no one else's change."""
+    from ctypes import wintypes as w
+    k, a = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
+    k.GetCurrentProcess.restype = k.OpenProcess.restype = k.CreateNamedPipeW.restype = w.HANDLE
+    k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    k.CloseHandle.argtypes = k.LocalFree.argtypes = [w.HANDLE]
+    k.CreateNamedPipeW.argtypes = [w.LPCWSTR] + [w.DWORD] * 6 + [ctypes.c_void_p]
+    k.GetNamedPipeClientProcessId.argtypes = [w.HANDLE, ctypes.POINTER(w.ULONG)]
+    a.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, ctypes.POINTER(w.HANDLE)]
+    a.GetTokenInformation.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD)]
+    a.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    a.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        w.LPCWSTR, w.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    return k, a
+
+
+def process_user(pid=None):
+    """The user a process runs as ("S-1-5-21-..."): this one, or another by its id. None when Windows won't say
+    (a process that is gone, or an elevated one asked about by one that isn't)."""
+    k, a = _pipe_api()
+    proc = k.GetCurrentProcess() if pid is None else k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    tok, n, sid, buf = ctypes.c_void_p(), ctypes.c_ulong(), ctypes.c_void_p(), (ctypes.c_void_p * 64)()
+    try:
+        if (proc and a.OpenProcessToken(proc, 0x0008, ctypes.byref(tok))  # TOKEN_QUERY
+                and a.GetTokenInformation(tok, 1, buf, ctypes.sizeof(buf), ctypes.byref(n))  # TokenUser: the SID's address first
+                and a.ConvertSidToStringSidW(buf[0], ctypes.byref(sid))):
+            try:
+                return ctypes.wstring_at(sid.value)
+            finally:
+                k.LocalFree(sid)
+        return None
+    finally:
+        for h in (tok.value, proc if pid is not None else None):
+            if h:
+                k.CloseHandle(h)
+
+
+def pipe_client_is_me(handle):
+    """Does the process at the other end of this pipe run as this user? The pipe's ACL checks who opened it; this
+    checks the process itself, so a service opening it on the user's behalf (impersonating) is turned away too."""
+    k, _ = _pipe_api()
+    pid = ctypes.c_ulong()
+    them = process_user(pid.value) if k.GetNamedPipeClientProcessId(handle, ctypes.byref(pid)) else None
+    return them is not None and them == process_user()
+
+
+def mcp_listener(address, authkey):
+    """multiprocessing's pipe listener (Listener(address, "AF_PIPE", authkey=...)), locked to this user. The default
+    pipe let Everyone read it and other PCs connect: this one's ACL lets in only this user, Windows refuses remote
+    callers, and a caller whose process runs as anyone else is dropped before the key handshake. The handshake and
+    the messages are multiprocessing's own, byte for byte, so every bridge (zehen --mcp) talks to it as before."""
+    from multiprocessing import connection as mpc
+    import _winapi
+    k, a = _pipe_api()
+    sd = ctypes.c_void_p()  # D:P = only these entries, nothing inherited; just this user, full access (no service needs her)
+    if not a.ConvertStringSecurityDescriptorToSecurityDescriptorW(f"D:P(A;;GA;;;{process_user()})", 1, ctypes.byref(sd), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    class SA(ctypes.Structure):  # SECURITY_ATTRIBUTES
+        _fields_ = [("size", ctypes.c_ulong), ("sd", ctypes.c_void_p), ("inherit", ctypes.c_int)]
+    sa = SA(ctypes.sizeof(SA), sd, 0)  # kept by the closure below for the pipe's whole life
+
+    class Pipe(mpc.PipeListener):
+        def _new_handle(self, first=False):  # CPython's own CreateNamedPipe, with the ACL and the remote refusal added
+            h = k.CreateNamedPipeW(
+                self._address, _winapi.PIPE_ACCESS_DUPLEX | _winapi.FILE_FLAG_OVERLAPPED
+                | (_winapi.FILE_FLAG_FIRST_PIPE_INSTANCE if first else 0),
+                _winapi.PIPE_TYPE_MESSAGE | _winapi.PIPE_READMODE_MESSAGE | _winapi.PIPE_WAIT | 0x8,  # PIPE_REJECT_REMOTE_CLIENTS
+                _winapi.PIPE_UNLIMITED_INSTANCES, mpc.BUFSIZE, mpc.BUFSIZE, _winapi.NMPWAIT_WAIT_FOREVER, ctypes.byref(sa))
+            if h in (None, ctypes.c_void_p(-1).value):  # INVALID_HANDLE_VALUE
+                raise ctypes.WinError(ctypes.get_last_error())
+            return h
+
+        def accept(self):
+            c = super().accept()
+            try:
+                if not pipe_client_is_me(c.fileno()):
+                    raise PermissionError("a caller running as another user was turned away")
+                mpc.deliver_challenge(c, authkey)  # what Listener.accept does with authkey
+                mpc.answer_challenge(c, authkey)
+            except BaseException:
+                c.close()
+                raise
+            return c
+    return Pipe(address)
+
+
+def _selftest_safety():
+    """The MCP pipe (a throwaway one), the Esc hook's watchdog sums and the password-box guard: no keys, no clicks."""
+    assert ms_after(1250, 1000, 200) and not ms_after(1150, 1000, 200) and not ms_after(1000, 1250, 200)
+    assert ms_after(5, 0xFFFFFF00, 200) and not ms_after(0xFFFFFF00, 5, 200)  # across the tick counter's wrap
+    if sys.platform != "win32":
+        return
+    from ctypes import wintypes as w
+    from multiprocessing.connection import Client, AuthenticationError
+    k, _ = _pipe_api()
+    adv, nt = ctypes.WinDLL("advapi32"), ctypes.WinDLL("ntdll")
+    adv.GetSecurityInfo.argtypes = [w.HANDLE, ctypes.c_int, w.DWORD] + [ctypes.POINTER(ctypes.c_void_p)] * 5
+    adv.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p, w.DWORD, w.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    nt.NtQueryInformationFile.argtypes = [w.HANDLE, ctypes.c_void_p, ctypes.c_void_p, w.ULONG, ctypes.c_int]
+    me, got = process_user(), []
+    name, key = rf"\\.\pipe\zehen-selftest-{os.getpid()}-{uuid.uuid4().hex[:8]}", os.urandom(32)
+    lst = mcp_listener(name, key)
+    try:
+        h, sd, s, info = lst._handle_queue[0], ctypes.c_void_p(), ctypes.c_void_p(), (ctypes.c_ulong * 10)()
+        assert adv.GetSecurityInfo(h, 6, 4, None, None, None, None, ctypes.byref(sd)) == 0  # SE_KERNEL_OBJECT, its DACL
+        assert adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 4, ctypes.byref(s), None)
+        acl = ctypes.wstring_at(s.value)
+        k.LocalFree(s); k.LocalFree(sd)
+        assert me and acl == f"D:P(A;;FA;;;{me})", acl  # only this user: no Everyone, no Anonymous
+        assert nt.NtQueryInformationFile(h, (ctypes.c_void_p * 2)(), info, ctypes.sizeof(info), 24) == 0  # FilePipeLocalInformation
+        assert info[0] == 3, info[0]  # a message pipe | FILE_PIPE_REJECT_REMOTE_CLIENTS
+
+        def serve():
+            for _ in range(3):
+                try:
+                    with lst.accept() as c:
+                        c.send_bytes(c.recv_bytes()[::-1])
+                except Exception as e:
+                    got.append(type(e).__name__)
+        th = threading.Thread(target=serve, daemon=True)
+        th.start()
+        with Client(name, family="AF_PIPE", authkey=key) as c:  # the bridge's own call
+            c.send_bytes(b"abc")
+            assert c.recv_bytes() == b"cba"
+        with contextlib.suppress(AuthenticationError):
+            Client(name, family="AF_PIPE", authkey=bytes(32))
+            raise AssertionError("a wrong key got in")
+        real = globals()["pipe_client_is_me"]
+        globals()["pipe_client_is_me"] = lambda h: False  # a caller running as someone else: dropped before the key
+        try:
+            with contextlib.suppress(EOFError, OSError):
+                Client(name, family="AF_PIPE", authkey=key)
+                raise AssertionError("another user's caller got in")
+        finally:
+            globals()["pipe_client_is_me"] = real
+        th.join(5)
+        assert got == ["AuthenticationError", "PermissionError"], got
+    finally:
+        lst.close()
+    user = ctypes.WinDLL("user32")  # password boxes: classic edits, never shown
+    user.CreateWindowExW.restype, user.DestroyWindow.argtypes = w.HWND, [w.HWND]
+    user.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD] + [ctypes.c_int] * 4 + [w.HWND] + [ctypes.c_void_p] * 3
+    wins = [user.CreateWindowExW(0, cls, None, style, 0, 0, 80, 20, None, None, None, None)
+            for cls, style in (("EDIT", 0x20), ("EDIT", 0), ("BUTTON", 0x20))]  # ES_PASSWORD; a plain edit; BS_LEFTTEXT
+    try:
+        assert all(wins) and [password_hwnd(x) for x in wins] == [True, False, False]
+    finally:
+        for x in wins:
+            user.DestroyWindow(x)
+    real, mt = globals()["password_box"], Tracker(None, {}, start=False)
+
+    def typed(text):
+        raise AssertionError("typed into a password box")
+    globals()["password_box"], mt._type = (lambda *a, **kw: True), typed  # the cursor is in a password box
+    try:
+        assert mt._do("type", "hunter2") == PASSWORD_BOX
+        assert mcp_call(mt, "type_text", {"text": "hunter2"}) == ([{"type": "text", "text": PASSWORD_BOX}], True)
+        mt.dict_until = time.monotonic() + 25
+        assert "password" in mt._dictate("hunter two") and not mt.dictating()
+    finally:
+        globals()["password_box"] = real
+
+
 def zehen_running():
     if sys.platform != "win32":
         return False
@@ -4183,6 +4350,45 @@ def ui_click_id(id_str):
     return f"clicked [#{idx}] {el['kind']}: {el['name']}"
 
 
+PASSWORD_BOX = "Action blocked: that's a password box. Passwords are the user's to type, never ZEHEN's."
+
+
+def password_hwnd(h):
+    """A classic Win32 edit box that shows dots (ES_PASSWORD)."""
+    return bool(h) and "edit" in window_text(h, "GetClassNameW").lower() and bool(u32.GetWindowLongW(h, -16) & 0x20)
+
+
+def password_box(hwnd=None, at=None):
+    """Is the cursor in a password box (or this window, or the control at screen point `at`)? A classic Win32 edit
+    says so in its style; UI Automation's IsPassword covers the rest (web pages, WPF, modern apps). She never types
+    a password: the user does."""
+    if sys.platform != "win32":
+        return False
+    h = hwnd
+    if h is None:  # the control with the keyboard focus, in whichever app is in front
+
+        class GTI(ctypes.Structure):  # GUITHREADINFO
+            _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD), ("active", wintypes.HWND),
+                        ("focus", wintypes.HWND), ("more", wintypes.HWND * 4), ("caret", wintypes.RECT)]
+        g = GTI(ctypes.sizeof(GTI))
+        h = g.focus if u32.GetGUIThreadInfo(0, ctypes.byref(g)) else None  # 0: the thread in front
+    if password_hwnd(h):
+        return True
+    try:
+        import uiautomation as auto
+        with uia_thread():
+            c = auto.ControlFromHandle(hwnd) if hwnd else auto.GetFocusedControl()
+            for _ in range(6):  # a Chromium page asleep shows only its host window: the asking wakes it, it fills in
+                if hwnd or not (c and c.ClassName == "Chrome_RenderWidgetHostHWND"):
+                    break
+                time.sleep(0.1)
+                c = auto.GetFocusedControl()
+            p = auto.ControlFromPoint(round(at[0]), round(at[1])) if at else None  # what was clicked: focus can lag
+            return bool(c and c.IsPassword) or bool(p and p.IsPassword)
+    except Exception:  # no answer: the style check above stands
+        return False
+
+
 def ui_fill_id(spec, type_fn=type_text):
     """Click and type into a numbered field ('<id>: <text>' or '<id>=<text>')."""
     m = re.match(r"^\s*#?(\d+)\s*[:=]\s*(.+)$", str(spec or ""), flags=re.S)
@@ -4195,6 +4401,8 @@ def ui_fill_id(spec, type_fn=type_text):
     agent_point(el["cx"], el["cy"], f"Filling [{idx}]", icon="type")
     pyautogui.click(el["cx"], el["cy"])
     time.sleep(0.05)
+    if password_box(at=(el["cx"], el["cy"])):  # the click put the cursor in a password box
+        return PASSWORD_BOX
     pyautogui.hotkey("ctrl", "a")
     type_fn(val)
     time.sleep(0.3)
@@ -4252,7 +4460,7 @@ def ui_fill_form(spec, type_fn=type_text):
     if not elems:
         return "no form fields found on screen"
     names = [el["name"] for el in elems]
-    filled, missed = [], []
+    filled, missed, locked = [], [], []
     for target, val in pairs:
         el = _SOM_MAP.get(int(target)) if target.isdigit() else None
         if el is None:
@@ -4270,14 +4478,18 @@ def ui_fill_form(spec, type_fn=type_text):
         agent_point(el["cx"], el["cy"], f"Filling {el['name'][:24]}", icon="type")
         pyautogui.click(el["cx"], el["cy"])
         time.sleep(0.05)
+        if password_box(at=(el["cx"], el["cy"])):  # left for the user to type; the rest of the form still gets filled
+            locked.append(el["name"][:24])
+            continue
         pyautogui.hotkey("ctrl", "a")
         type_fn(val)
         time.sleep(0.3)  # a browser opens its suggestions a moment after the typing
         close_suggestions(el["rect"])
         filled.append(el["name"][:24])
     if not filled:
-        return "no matching form fields found (" + ", ".join(missed) + ")"
-    return "filled " + ", ".join(filled) + (f" (missed: {', '.join(missed)})" if missed else "")
+        return PASSWORD_BOX if locked else "no matching form fields found (" + ", ".join(missed) + ")"
+    return "filled " + ", ".join(filled) + (f" (missed: {', '.join(missed)})" if missed else "") + (
+        f" (password boxes, left for the user to type: {', '.join(locked)})" if locked else "")
 
 
 def screen_fingerprint():
@@ -6369,11 +6581,20 @@ def key_tap(tap, vk, down, t, keys=(0xA2, 0xA3), quick=0.3):
     return hit
 
 
+def ms_after(a, b, gap):
+    """Is tick a more than gap ms after tick b? Windows' millisecond ticks (GetTickCount) wrap every 49.7 days."""
+    return gap < (a - b) & 0xFFFFFFFF < 0x80000000
+
+
 def watch_escape(on_escape, on_tap=None):
     """Call on_escape() whenever you press Esc on your keyboard (her own Esc presses don't count), and on_tap() when
-    you tap Ctrl by itself. Every key still reaches your apps."""
+    you tap Ctrl by itself. Every key still reaches your apps. Returns [the hook], kept current.
+    Windows quietly unhooks a keyboard hook that keeps a key waiting past LowLevelHooksTimeout (1 s at most since
+    Windows 10 1709), and a Python hook can wait on another thread's GIL: so the hook does next to nothing, and it is
+    put back when a key reached it late, or when the twice-a-minute check finds input it never saw."""
+    hk = [None]
     if sys.platform != "win32":
-        return
+        return hk
     def run():
         lresult = ctypes.c_ssize_t
         proc_t = ctypes.WINFUNCTYPE(lresult, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
@@ -6384,25 +6605,48 @@ def watch_escape(on_escape, on_tap=None):
         user = ctypes.WinDLL("user32", use_last_error=True)  # its own handle: the hook's signatures stay here
         user.SetWindowsHookExW.argtypes = [ctypes.c_int, proc_t, wintypes.HINSTANCE, wintypes.DWORD]
         user.SetWindowsHookExW.restype = wintypes.HHOOK
+        user.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
         user.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
         user.CallNextHookEx.restype = lresult
-        tap = [0, 0.0]
+        kern = ctypes.WinDLL("kernel32")
+        kern.GetTickCount.restype = ctypes.c_uint32
+        tap, seen, tid, esc = [0, 0.0], [0], threading.get_native_id(), threading.Event()
+
+        def stopper():  # each Esc on a thread of its own, as before: starting one can wait, so the hook doesn't
+            while esc.wait():
+                esc.clear()
+                threading.Thread(target=on_escape, daemon=True).start()
 
         def proc(code, wparam, lparam):
             if code == 0 and wparam in (0x100, 0x104, 0x101, 0x105):  # WM_(SYS)KEYDOWN, WM_(SYS)KEYUP
-                k, down = ctypes.cast(lparam, ctypes.POINTER(KBD)).contents, wparam in (0x100, 0x104)
+                k, down = KBD.from_address(lparam), wparam in (0x100, 0x104)
+                seen[0] = k.time
                 if down and real_escape(k.vk, k.flags):
-                    threading.Thread(target=on_escape, daemon=True).start()  # the hook returns at once
+                    esc.set()  # the hook returns at once
                 if key_tap(tap, 0 if k.flags & 0x10 else k.vk, down, time.monotonic()) and on_tap:  # sent keys (a touchpad's pinch, a remapper, hers) never tap
                     on_tap()  # ponytail: a very quick Ctrl+click also counts (the hook sees no mouse); harmless
+                if ms_after(kern.GetTickCount(), seen[0], 200):  # this key waited: Windows may have dropped the hook
+                    user.PostThreadMessageW(tid, 0x8000, 0, 0)  # WM_APP: hook again, from the loop below
             return user.CallNextHookEx(None, code, wparam, lparam)
         cb = proc_t(proc)
-        if not user.SetWindowsHookExW(13, cb, None, 0):  # WH_KEYBOARD_LL; Esc still reaches your app as usual
+
+        def hook():  # the new hook goes in before the old one comes out, so no key slips past between them
+            new = user.SetWindowsHookExW(13, cb, None, 0)  # WH_KEYBOARD_LL; Esc still reaches your app as usual
+            if new and hk[0]:
+                user.UnhookWindowsHookEx(hk[0])  # fails quietly when Windows already dropped it
+            hk[0], seen[0] = new or hk[0], kern.GetTickCount()
+            return new
+        if not hook():
             return
-        msg = wintypes.MSG()
+        threading.Thread(target=stopper, daemon=True, name="escape-stop").start()
+        user.SetTimer(None, 0, 30_000, None)  # the health check: one WM_TIMER every 30 s, nothing in between
+        last, msg = (ctypes.c_uint32 * 2)(8, 0), wintypes.MSG()  # LASTINPUTINFO: its size, then the last input's tick
         while user.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            pass
+            if msg.message == 0x8000 or (msg.message == 0x113 and user.GetLastInputInfo(last)
+                                         and ms_after(last[1], seen[0], 2000)):  # input it never saw (or only the mouse's: hooking again is cheap)
+                hook()
     threading.Thread(target=run, daemon=True, name="escape").start()
+    return hk
 
 
 def board_spot(img, new_wh, old_h, ui=(70, 165, 70, 80), gap=60):
@@ -9385,6 +9629,9 @@ class Tracker:
         elif t in ("clear", "clear all", "clear everything"):
             pyautogui.hotkey("ctrl", "a")
             pyautogui.press("backspace")
+        elif password_box():  # a password said out loud and typed by her: never
+            self.dict_until = 0.0
+            return "That's a password box. Please type your password yourself."
         else:
             self._type(text.strip() + " ")
             self.last_typed = text.strip() + " "
@@ -9810,12 +10057,11 @@ class Tracker:
     def _mcp_serve(self):
         """ZEHEN's end of the MCP pipe: the bridge (python zehen.py --mcp) brings each job from the AI app, and it is
         done here, one at a time, so you see it: the edge glow, the buddy at work, and the steps under the pill."""
-        from multiprocessing.connection import Listener
         try:
             key = os.urandom(32)  # new each start: a stale bridge can't get in, only this user's apps can read it
             MCP_KEY.parent.mkdir(exist_ok=True)
             MCP_KEY.write_bytes(key)
-            lst = Listener(MCP_PIPE, family="AF_PIPE", authkey=key)
+            lst = mcp_listener(MCP_PIPE, key)  # only this user's own processes, on this PC
         except Exception as e:
             print("MCP: no pipe:", e, file=sys.stderr)
             return
@@ -9824,7 +10070,7 @@ class Tracker:
                 with lst.accept() as conn:  # blocks: no CPU while no AI app is calling
                     job = json.loads(conn.recv_bytes())
                     conn.send_bytes(json.dumps(self._mcp_job(job), ensure_ascii=False).encode("utf-8"))
-            except Exception as e:  # a wrong key or a caller that went away never stops the next one
+            except Exception as e:  # a wrong key, another user's caller or one that went away never stops the next one
                 print("MCP:", type(e).__name__, e, file=sys.stderr)
 
     def _mcp_job(self, job):
@@ -10987,6 +11233,8 @@ class Tracker:
         elif kind == "search_web":
             go_url("https://www.google.com/search?q=" + urllib.parse.quote(v))
         elif kind == "type":
+            if password_box():
+                return PASSWORD_BOX
             self._type(v)
         elif kind == "send":
             time.sleep(0.3)  # the app shows its Send button once there is text
@@ -11040,7 +11288,8 @@ class Tracker:
                 self.vid_choice = (time.monotonic(), out[7:].split("|"))
             return out
         elif kind == "focus_input":
-            return focus_input(v)
+            out = focus_input(v)
+            return PASSWORD_BOX if out.startswith("ready") and password_box() else out  # no typing into it after
         elif kind == "dictate":
             self.dict_until = time.monotonic() + 25 if v == "on" else 0.0
             return "ready to type"

@@ -22,6 +22,7 @@ import datetime
 import ctypes
 import difflib
 import hashlib
+import html
 import http.client
 import io
 import itertools
@@ -5610,9 +5611,21 @@ def agent_point(x, y, label="", icon="click", click=True, glide=True):
     far = math.hypot(x - fx, y - fy)
     dur = 0.0 if not glide or reduce_motion() or far <= 4 else min(0.30, 0.16 + far / 8000)  # short hops are quicker
     a.update(x=x, y=y, fx=fx, fy=fy, t0=now, dur=dur, seen=now, label=label, icon=icon,
-             click_at=now + dur if click else -9.0)
+             click_at=now + dur if click else -9.0, ring=None)
     if dur:
         time.sleep(dur + 0.02)
+
+
+def agent_show(x, y, label, box=None, hold=6.0):
+    """Point at (x, y) without clicking and stay there for hold seconds, with a ring round box (the control's
+    rectangle; a small one round the point when there is none): her "here it is" for show me and lessons."""
+    agent_point(x, y, label, icon="move", click=False)
+    AGENT.update(seen=time.monotonic() + hold - ACTIVE_S, ring=box or (x - 26, y - 16, x + 26, y + 16))
+
+
+def agent_home():
+    """Back home by the pill now, the ring gone."""
+    AGENT.update(seen=min(AGENT["seen"], time.monotonic() - ACTIVE_S), ring=None)
 
 
 def agent_at(control, label, icon="click"):
@@ -5824,20 +5837,27 @@ def click_text(query):
     return f"clicked {query}"
 
 
-def move_to(query):
-    """Glide the mouse onto something you named, without clicking: by accessible name, else by the words on screen."""
+def find_spot(query):
+    """Where something you named is in the window in front: (x, y, its rectangle or None), by accessible name, else
+    by the words on screen. None when it isn't there."""
     order, want = parse_target(query)
     found = ui_controls()
     i = pick_match(want, [n for _, n, _ in found], order)
     if i is not None:
         r = found[i][2].BoundingRectangle
-        x, y = (r.left + r.right) / 2, (r.top + r.bottom) / 2
-    else:
-        img, rect = screen_shot()
-        spot = locate_text(ocr(img), query)
-        if spot is None:
-            return f"no '{query}' on screen"
-        x, y = rect[0] + spot[0], rect[1] + spot[1]
+        return (r.left + r.right) / 2, (r.top + r.bottom) / 2, (r.left, r.top, r.right, r.bottom)
+    img, rect = screen_shot()
+    spot = locate_text(ocr(img), query)
+    return None if spot is None else (rect[0] + spot[0], rect[1] + spot[1], None)
+
+
+def move_to(query):
+    """Glide the mouse onto something you named, without clicking: by accessible name, else by the words on screen."""
+    want = parse_target(query)[1]
+    spot = find_spot(query)
+    if spot is None:
+        return f"no '{query}' on screen"
+    x, y, _ = spot
     agent_point(x, y, "Here: " + want[:32], icon="move", click=False)
     pyautogui.moveTo(x, y)
     return f"moved to {want}"
@@ -6857,6 +6877,78 @@ def web_connect():
     web_signin([WEB_AI["gemini"]["url"], WEB_AI["chatgpt"]["url"]])
 
 
+def web_open(url, show=True):
+    """A new tab of her browser on url (the browser started when it isn't running), loaded: (port, page). In front
+    when show, so you watch her shop."""
+    host, port = urllib.parse.urlparse(url).hostname, web_port()
+    if port:
+        tid = cdp(_local_json(port, "/json/version")["webSocketDebuggerUrl"],
+                  ("Target.createTarget", {"url": url}))[0]["targetId"]
+        pick = lambda ps: next((p for p in ps if p["id"] == tid), None)  # noqa: E731
+    else:
+        port = web_launch([url])
+        pick = lambda ps: next((p for p in ps if urllib.parse.urlparse(p.get("url", "")).hostname == host),  # noqa: E731
+                               ps[0] if ps else None)
+    page, t_end = None, time.monotonic() + 10
+    while page is None and time.monotonic() < t_end:
+        if (page := pick([p for p in _local_json(port, "/json/list") if p.get("type") == "page"])) is None:
+            time.sleep(0.25)
+    if page is None:
+        raise WebError("My browser didn't open the page.")
+    if show:
+        with contextlib.suppress(Exception):
+            _web_window(port, page, "normal")
+    web_loaded(port, page)
+    return port, page
+
+
+def web_loaded(port, page, timeout=15):
+    """Until the tab's page has loaded (at most timeout s)."""
+    t_end = time.monotonic() + timeout
+    time.sleep(0.5)  # just after a navigation starts, the old page still says "complete"
+    while time.monotonic() < t_end:
+        with contextlib.suppress(Exception):
+            if web_eval(port, page, "document.readyState", timeout=4) == "complete":
+                return True
+        time.sleep(0.3)
+    return False
+
+
+def web_go(port, page, url):
+    """The tab goes to url, loaded."""
+    cdp(_page_ws(port, page), ("Page.navigate", {"url": url}))
+    web_loaded(port, page)
+
+
+def web_products(port, page):
+    """The products on a store's results page (some draw them in after the page has loaded)."""
+    for _ in range(5):
+        with contextlib.suppress(WebError):
+            if prods := web_eval(port, page, PRODUCTS_JS, timeout=10):
+                return prods
+        time.sleep(0.8)
+    return []
+
+
+def web_add_to_cart(port, page, title, price, store):
+    """Press the product page's own Add to cart (never Buy now), then check that the cart took it: what to say."""
+    before = web_eval(port, page, CART_JS, timeout=8) or {}
+    spot = web_eval(port, page, ADD_JS, timeout=8)
+    if not spot:
+        return (f"{title} has no Add to cart button I can use: it may want a size, a colour or a seller first. "
+                "It's open in my browser.")
+    time.sleep(0.4)  # scrolled into view (smoothly, on some sites): where it is now
+    spot = web_eval(port, page, ADD_JS, timeout=8) or spot
+    web_click(port, page, spot)
+    for _ in range(20):
+        time.sleep(0.4)
+        with contextlib.suppress(Exception):  # the page may be moving to the cart
+            if cart_took(before, web_eval(port, page, CART_JS, timeout=5) or {}):
+                return f"Added {title}{price} to your {store} cart."
+    return (f"I pressed Add to cart for {title}, but I can't see it in the cart yet: it may want an option picked. "
+            "Have a look in my browser.")
+
+
 def web_status():
     """For the AI APPS tab, per site: off (browser closed) | closed (no tab) | loading | guest (signed out) | ready."""
     port = web_port()
@@ -7545,7 +7637,8 @@ DRAW_SYSTEM = ("You are an illustrator for a drawing robot. Reply with ONLY a dr
 CAN_DO = ("I run your PC by voice. I open apps and websites, click, type, fill in forms, read your screen, manage "
           "windows and files, play music and videos, and do whole tasks step by step. Bigger jobs, like writing, research "
           "or code, I hand to your own Claude or Antigravity and do the steps on your PC. I can paint and draw diagrams too, "
-          "in English or Hindi. Just tell me what you need.")
+          "in English or Hindi. I research with sources, fill your shopping cart (you pay), show you where things are and "
+          "teach you an app step by step, and keep any rule you give me. Tap my pill to type instead. Just tell me what you need.")
 # the follow-up brief: short, yet whole on its own. Claude keeps whatever chat you last opened, so "same format as
 # before" could land in a chat that never saw the format (it answered "paste it once"): the grammar always goes along
 DRAW_SHORT = ("\n\n(ZEHEN draws your reply in Paint: no image generation, plain text with ONLY a drawing script, one shape per line, on a 1600 x 900 canvas: "
@@ -9196,19 +9289,19 @@ FACT_STOP = {"the", "and", "that", "this", "with", "for", "you", "your", "are", 
              "on", "at", "a", "an", "do", "does", "did", "remember", "know", "tell", "please", "be", "i", "am"}
 
 
-def load_facts():
+def load_facts(path=FACTS_FILE):
     try:
-        items = json.loads(FACTS_FILE.read_text(encoding="utf-8"))
+        items = json.loads(path.read_text(encoding="utf-8"))
         return [str(x) for x in items if str(x).strip()] if isinstance(items, list) else []
     except (OSError, ValueError):
         return []
 
 
-def save_facts(facts):
+def save_facts(facts, path=FACTS_FILE):
     DATA.mkdir(exist_ok=True)
-    tmp = FACTS_FILE.with_suffix(".tmp")  # written whole, then swapped in: a crash never leaves half a memory
+    tmp = path.with_suffix(".tmp")  # written whole, then swapped in: a crash never leaves half a memory
     tmp.write_text(json.dumps(facts[-300:], ensure_ascii=False, indent=0), encoding="utf-8")
-    os.replace(tmp, FACTS_FILE)
+    os.replace(tmp, path)
 
 
 def fact_you(text):
@@ -9236,6 +9329,367 @@ def facts_about(text, facts=None, k=4):
     want = fact_words(text)
     scored = [(len(want & fact_words(f)), -i, f) for i, f in enumerate(reversed(facts if facts is not None else load_facts()))]
     return [f for n, _, f in sorted(scored, reverse=True) if n][:k]
+
+
+# --- Rules, lessons, research and shopping: what OpenAI's Skydive does, done on this PC with her own brains ---
+
+RULES_FILE = DATA / "rules.json"  # "from now on ...": your standing rules, given to every brain until you drop them
+RULE_ADD = re.compile(r"(?:(?:please|okay|ok|and|also|so)\s+)*(?:(?:from now on|going forward|new rule|add (?:a |this )?"
+                      r"rule|make (?:it|this) a rule|remember to (?=always|never))\s*(?:that\s+)?(?P<r>.+)|"
+                      r"(?P<w>(?:always|never)\s+(?!mind\b).+))")
+RULE_LIST = re.compile(r"(?:what are |list |tell me |read |show (?:me )?)?(?:my|your|the) (?:standing )?rules|"
+                       r"what rules do (?:i|you) have")
+RULE_DROP = re.compile(r"(?:forget|delete|remove|drop|cancel|clear)\s+(?:all\s+)?(?:(?:of\s+)?(?:my|the|your)\s+)?"
+                       r"(?P<all>rules)|(?:forget|delete|remove|drop|cancel)\s+(?:the\s+|my\s+)?rule\s+(?:number\s+)?"
+                       r"(?:about\s+|on\s+|that\s+says\s+)?(?P<r>.+)")
+RULE_NEVER = re.compile(r"(?:never|don'?t ever|do not ever|don'?t|do not)\s+(?:open|launch|start|run|use|go to|visit)\s+"
+                        r"(?:the\s+)?(?P<x>.+?)(?:\s+(?:app|site|website|page|again|ever))*")
+
+
+def rule_said(t):
+    """"from now on never open tiktok" -> "Never open tiktok." (the rule as she keeps it); '' when t isn't one."""
+    m = RULE_ADD.fullmatch(t)
+    r = (m["r"] or m["w"]).strip(" .,") if m else ""
+    if len(r.split()) < (3 if m and m["w"] else 2):
+        return ""
+    return r[:1].upper() + r[1:] + "."
+
+
+def load_rules():
+    return load_facts(RULES_FILE)
+
+
+def rules_note(rules=None):
+    """Your standing rules as a line for a brain's prompt; '' when you have none."""
+    rs = load_rules() if rules is None else rules
+    return ("The user's standing rules, always follow them: " + " ".join(f"{i}. {r}" for i, r in enumerate(rs, 1))
+            if rs else "")
+
+
+def rule_forbids(kind, v, rules=None):
+    """The rule of yours that this would break ("Never open TikTok." stops open_app TikTok and open_url
+    tiktok.com), else ''. Only opening is checked word for word here: every brain is given every rule."""
+    if kind not in ("open_app", "open_url"):
+        return ""
+    got = re.sub(r"[^a-z0-9]", "", fold(v))
+    for r in load_rules() if rules is None else rules:
+        m = RULE_NEVER.fullmatch(fold(r).strip(" .!"))
+        x = re.sub(r"[^a-z0-9]", "", m["x"]) if m else ""
+        if len(x) >= 3 and x in got:
+            return r
+    return ""
+
+
+PAY_STEP = re.compile(r"\b(?:place (?:your |my |the )?order|buy (?:it )?now|pay(?: now| securely)?|complete (?:the )?"
+                      r"(?:purchase|order|payment)|confirm (?:and pay|(?:the )?(?:order|purchase|payment))|submit order|"
+                      r"proceed to (?:checkout|buy|pay(?:ment)?)|check ?out|make (?:a )?payment|1-click)\b", re.I)
+
+
+def pays(kind, v):
+    """Would this click pay or place an order? She stops at the cart, always: that step is yours."""
+    if kind == "click_id":
+        v = _SOM_MAP.get(int(re.sub(r"\D", "", str(v)) or -1), {}).get("name", "")
+    return kind in ("click", "click_text", "click_id") and bool(PAY_STEP.search(str(v)))
+
+
+def json_reply(text):
+    """The first JSON object in a model's reply ({} when there is none), its thinking left out."""
+    text = re.sub(r"<think>.*?(?:</think>|$)", "", text or "", flags=re.S)
+    try:
+        d = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
+    except ValueError:
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+KNOW_FILE = DATA / "knowledge.json"  # what she found out researching, with its sources: hers to answer from later
+WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+RESEARCH = re.compile(r"(?:(?:please|can you|could you|hey|now)\s+)*(?:research|do (?:some |a )?research (?:on|about|into)|"
+                      r"look into|find out|dig into|fact ?check|check the facts (?:on|about))\s+(?:about\s+|on\s+)?"
+                      r"(?P<q>.{3,})")
+SHOW_RESEARCH = re.compile(r"(?:show|open|see)(?: me)? (?:my|your|the) (?:research|sources|knowledge|findings)")
+RESEARCH_SYSTEM = """You research for the user like a careful analyst and answer only from the numbered sources given, the newest facts first.
+Reply with ONE JSON object and nothing else, like:
+{"say": "The Soundcore Space A40 is the top budget pick, about 80 dollars, with strong noise cancelling. The JLab Go Air Pop is the cheapest decent pair.", "points": ["Soundcore Space A40: best budget noise cancelling [2]", "JLab Go Air Pop: about 20 dollars [4]"], "used": [2, 4]}
+"say" is said out loud as the answer itself: 2 to 4 short plain sentences with the names, facts and numbers, never "based on the sources", no [n], no lists, no markdown.
+3 to 6 points, each ending with its source number. If the sources disagree, say so. If they don't answer it, say that plainly instead of guessing."""
+
+
+def research_say(text):
+    """The spoken answer, clean: no "based on the sources", no [2] or (source 3) left in it."""
+    t = re.sub(r"\s*\(?\b(?:sources?|see)?\s*\[\d+(?:\s*[,-]\s*\d+)*\]\)?", "", " ".join(str(text or "").split()))
+    t = re.sub(r"^(?:based on|according to) (?:the |these )?(?:provided )?sources?(?: provided)?,?\s*", "", t, flags=re.I)
+    return t[:1].upper() + t[1:]
+
+
+def html_text(s):
+    """Plain text from a bit of HTML: tags out, entities decoded, spaces squeezed."""
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", s)).split())
+
+
+def ddg_results(page):
+    """[(title, url, snippet)] from DuckDuckGo's plain HTML results page, its ads left out."""
+    out = []
+    for m in re.finditer(r'class="result__a"[^>]*?href="([^"]+)"[^>]*>(.*?)</a>(.*?)(?=class="result__a"|\Z)', page, re.S):
+        u = html.unescape(m[1])
+        u = urllib.parse.parse_qs(urllib.parse.urlparse(u).query).get("uddg", [u])[0]
+        if u.startswith("http") and "duckduckgo.com" not in u:
+            snip = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', m[3], re.S)
+            out.append((html_text(m[2]), u, html_text(snip[1]) if snip else ""))
+    return out
+
+
+def web_search(q, n=6):
+    """The web's top results for q, [(title, url, snippet)]: DuckDuckGo's plain page, no browser and no key."""
+    req = urllib.request.Request("https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(q),
+                                 headers={"User-Agent": WEB_UA})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        return ddg_results(r.read().decode("utf-8", "replace"))[:n]
+
+
+def readable_text(raw, limit=1800):
+    """A page's readable words: its paragraphs, list items and headings (else all its text), menus left out."""
+    raw = re.sub(r"(?is)<(script|style|noscript|svg|nav|header|footer|aside|form)\b.*?</\1\s*>", " ", raw)
+    body = max(re.findall(r"(?is)<(?:main|article)\b[^>]*>(.*)</(?:main|article)\s*>", raw), key=len, default=raw)
+    paras = [html_text(p) for p in re.findall(r"(?is)<(?:p|li|h[1-4]|td)\b[^>]*>(.*?)</(?:p|li|h[1-4]|td)\s*>", body)]
+    return (" ".join(p for p in paras if len(p) > 25) or html_text(body))[:limit]
+
+
+def page_text(url, limit=1800):
+    """A web page's readable words, fetched plainly; '' when it won't come (a login wall, a block, not a page)."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": WEB_UA, "Accept-Language": "en"})
+        with urllib.request.urlopen(req, timeout=7) as r:
+            if "html" not in r.headers.get("Content-Type", "text/html"):
+                return ""
+            raw = r.read(2_000_000).decode(r.headers.get_content_charset() or "utf-8", "replace")
+    except Exception:
+        return ""
+    return readable_text(raw, limit)
+
+
+def source_name(url):
+    """"https://www.bbc.co.uk/news/x" -> "bbc.co.uk"."""
+    host = urllib.parse.urlparse(url).hostname or url
+    return host[4:] if host.startswith("www.") else host
+
+
+def load_knowledge():
+    try:
+        items = json.loads(KNOW_FILE.read_text(encoding="utf-8"))
+        return [k for k in items if isinstance(k, dict) and k.get("q")] if isinstance(items, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_knowledge(entry):
+    """Keeps what she found, the last 200 (a newer answer to the same question takes the old one's place)."""
+    items = [k for k in load_knowledge() if fold(k["q"]) != fold(entry["q"])] + [entry]
+    DATA.mkdir(exist_ok=True)
+    tmp = KNOW_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items[-200:], ensure_ascii=False, indent=0), encoding="utf-8")
+    os.replace(tmp, KNOW_FILE)
+
+
+def knowledge_about(text, items=None, k=2):
+    """What she researched before that fits text, best first: she answers from it."""
+    want = fact_words(text)
+    need = max(2, (len(want) + 1) // 2) if len(want) > 1 else 1
+    scored = [(len(want & fact_words(e["q"] + " " + e.get("say", ""))), i, e)
+              for i, e in enumerate(load_knowledge() if items is None else items)]
+    return [e for n, _, e in sorted(scored, key=lambda s: s[:2], reverse=True) if n >= need][:k]
+
+
+def research_page(items):
+    """Her research as one page, newest first: each question, what she found, and its sources, linked."""
+    e = html.escape
+
+    def one(k):
+        pts = "".join(f"<li>{e(str(p))}</li>" for p in k.get("points", []))
+        src = "".join(f'<li><a href="{e(s["url"])}">{e(s.get("title") or s["url"])}</a> <small>{e(source_name(s["url"]))}'
+                      "</small></li>" for s in k.get("sources", []))
+        when = time.strftime("%d %b %Y, %H:%M", time.localtime(k.get("at", 0)))
+        return (f"<section><h2>{e(k['q'])}</h2><p>{e(k.get('say', ''))}</p><ul>{pts}</ul><h3>Sources</h3><ol>{src}</ol>"
+                f"<small>{when}</small></section>")
+    return ("<!doctype html><meta charset=utf-8><title>ZEHEN research</title><style>body{background:#0b1220;color:#dbe7ee;"
+            "font:16px/1.55 Segoe UI,system-ui,sans-serif;max-width:860px;margin:40px auto;padding:0 20px}h1{color:#5eead4}"
+            "section{border:1px solid #1e2b3c;border-radius:14px;padding:18px 22px;margin:18px 0;background:#0f1a2b}"
+            "h2{margin:0 0 8px;font-size:20px}h3{color:#a78bfa;font-size:14px;margin:14px 0 4px}a{color:#5eead4}"
+            "small{color:#7b8ba0}</style><h1>ZEHEN research</h1>" + "".join(one(k) for k in reversed(items)))
+
+
+SHOPS = {"amazon": "https://www.amazon.{tld}/s?k={q}", "flipkart": "https://www.flipkart.com/search?q={q}",
+         "ebay": "https://www.ebay.com/sch/i.html?_nkw={q}", "walmart": "https://www.walmart.com/search?q={q}",
+         "target": "https://www.target.com/s?searchTerm={q}",
+         "best buy": "https://www.bestbuy.com/site/searchpage.jsp?st={q}"}
+AMAZON_TLD = {"91": "in", "44": "co.uk", "49": "de", "33": "fr", "39": "it", "34": "es", "81": "co.jp", "61": "com.au",
+              "971": "ae", "65": "sg", "1": "com"}  # your country's Amazon, from your phone code
+SHOP = re.compile(r"(?:(?:please|can you|could you|hey|now)\s+)*(?:"
+                  r"(?:add|put)\s+(?P<a>.+?)\s+(?:to|in|into|in to)\s+(?:my\s+|the\s+)?(?:shopping\s+)?"
+                  r"(?:cart|basket|bag|trolley)"
+                  r"|(?P<buy>buy|order|get)\s+(?:me\s+)?(?P<b>.+?)"
+                  r"|(?:find|search(?: for)?|look for|show)\s+(?:me\s+)?(?:the\s+)?(?P<best>cheapest|best rated|top rated|"
+                  r"best|lowest priced?)\s+(?P<c>.+?))(?:\s+(?:on|from|at|in)\s+(?P<store>amazon|flipkart|ebay|walmart|"
+                  r"target|best ?buy))?(?:\s+(?:please|for me))*")
+
+
+def shop_said(t):
+    """"add milk, bread and eggs to my cart on amazon" -> {"items": ["milk", "bread", "eggs"], "store": "amazon",
+    "best": "", "add": True}; None when it isn't shopping. "buy" never means paying: she stops at the cart."""
+    m = SHOP.fullmatch(t)
+    if not m or (m["buy"] and m["buy"] != "buy" and not m["store"]) or (m["c"] and not m["store"]):
+        return None
+    parts = [p.strip() for p in (m["a"] or m["b"] or m["c"]).split(",") if p.strip()]
+    if len(parts) > 1:  # "milk, bread and eggs": a list
+        parts[-1:] = [p.strip() for p in re.split(r"\s+and\s+", parts[-1]) if p.strip()]
+    parts = [re.sub(r"^(?:and|a|an|some)\s+", "", p) for p in parts]
+    return {"items": [p for p in parts if p][:6], "store": re.sub(r"best ?buy", "best buy", m["store"] or "amazon"),
+            "best": m["best"] or "", "add": not m["c"]}
+
+
+def shop_url(store, item, cc="91"):
+    return SHOPS[store].format(tld=AMAZON_TLD.get(str(cc), "com"), q=urllib.parse.quote_plus(item))
+
+
+def price_value(s):
+    """"₹1,29,999.00" -> 129999.0; None when there's no number."""
+    m = re.search(r"\d[\d,]*(?:\.\d+)?", str(s or ""))
+    return float(m[0].replace(",", "")) if m else None
+
+
+def short_title(title):
+    """A store's long product title, cut to what you'd say: "boAt Airdopes 141 ..." up to its first comma or bar."""
+    t = re.split(r"\s+[|\-–]\s+|,|\(", title or "")[0].strip()
+    return fit(t, 60)
+
+
+def pick_product(items, want, best=""):
+    """Which result to take: those that match what you asked (sponsored ones only when nothing else does), then the
+    cheapest or the best rated when you said so, else the store's own first. None when nothing matches."""
+    q = _toks(want)
+    scored = [(match_score(q, it.get("title", "")), i) for i, it in enumerate(items)]
+    top = max((s for s, _ in scored), default=0)
+    if top < 0.6:  # as for anything she clicks by name: most of what you said is in it
+        return None
+    near = [i for s, i in scored if s >= top * 0.8]
+    plain = [i for i in near if not items[i].get("ad")] or near
+    if "cheap" in best or "low" in best:
+        return min(plain, key=lambda i: (price_value(items[i].get("price")) or 9e18, i))
+    if "rated" in best or best == "best":
+        return max(plain, key=lambda i: (items[i].get("stars") or 0, -i))
+    return plain[0]
+
+
+def cart_took(before, after):
+    """Did the cart take it? More "added to cart" words on the page, a higher cart count, or a new cart page."""
+    if after.get("n", 0) > before.get("n", 0):
+        return True
+    a, b = price_value(after.get("cart")), price_value(before.get("cart"))
+    if a is not None and (b is None or a > b):
+        return True
+    return after.get("url") != before.get("url") and bool(re.search(r"/(?:cart|basket|bag)\b|smart-wagon",
+                                                                     after.get("url", "")))
+
+
+# the search results on a store's page: [{title, url, price, stars, ad}] (Amazon's own cards, else any product link
+# with a price beside it)
+PRODUCTS_JS = r"""(() => {
+  const money = /(?:₹|Rs\.?\s?|INR\s?|\$|£|€)\s?\d[\d,]*(?:\.\d{1,2})?/, out = [], seen = new Set();
+  const add = (a, title, box) => {
+    if (!a || !title || !a.href || seen.has(a.href) || /\/(?:cart|login|signin|account|help|gp\/)/i.test(a.href)) return;
+    const text = box.innerText || '', m = text.match(money);
+    const st = box.querySelector('[aria-label*="out of 5"], [title*="out of 5"]');
+    const sl = st ? (st.getAttribute('aria-label') || st.getAttribute('title') || '') : '';
+    const stars = parseFloat((sl.match(/([\d.]+) out of 5/) || text.match(/\b([1-5]\.\d)\s*(?:★|out of 5|stars?)/) || [])[1]) || 0;
+    seen.add(a.href);
+    out.push({title: title.replace(/\s+/g, ' ').trim().slice(0, 200), url: a.href, price: m ? m[0] : '', stars,
+              ad: /\bsponsored\b/i.test(text.slice(0, 300))});
+  };
+  for (const c of document.querySelectorAll('[data-component-type="s-search-result"]')) {
+    const h = c.querySelector('h2');
+    add(h && (h.closest('a') || h.querySelector('a')) || c.querySelector('a[href*="/dp/"]'), h && h.innerText, c);
+  }
+  const item = /\/(?:dp|gp\/product|p|itm|ip|product|products)\/|\/A-\d+|\/\d+\.p(?:\?|$)|skuId=/i;  // a product's page
+  const links = [...document.querySelectorAll('a[href]')];
+  const own = links.filter(a => item.test(a.getAttribute('href') || ''));
+  if (!out.length) for (const a of own.length >= 3 ? own : links) {
+    if (a.closest('header, nav, footer, aside')) continue;
+    const lines = (a.innerText || '').split('\n').map(s => s.trim()).filter(l => l.length >= 12 && !money.test(l)
+      && !/add to compare|% off|ratings|reviews|bank offer|free delivery/i.test(l));
+    const title = lines[0] || a.getAttribute('title') || a.getAttribute('aria-label') || '';
+    if (title.length < 12) continue;
+    let box = a;
+    for (let k = 0; k < 6 && box.parentElement && !money.test(box.innerText || ''); k++) box = box.parentElement;
+    if (!money.test(box.innerText || '') || (box.innerText || '').length > 1500) continue;
+    add(a, title, box);
+  }
+  return out.slice(0, 16);
+})()"""
+# the product page's own Add to cart (never Buy now): where to click it, scrolled into view
+ADD_JS = r"""(() => {
+  const bad = /buy now|buy it now|checkout|check out|place order|\bpay\b|proceed|subscribe|1-click/i;
+  const good = /^add to (?:cart|basket|bag|trolley|shopping (?:cart|bag))$/i;
+  const els = [document.querySelector('#add-to-cart-button'),
+               ...document.querySelectorAll('button, input[type=submit], input[type=button], a, [role=button]')];
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);  // or plain words in a box (Flipkart)
+  for (let n; (n = w.nextNode());) if (good.test(n.nodeValue.replace(/\s+/g, ' ').trim())) els.push(n.parentElement);
+  for (const e of els) {
+    if (!e || e.disabled) continue;
+    const label = (e.innerText || e.value || e.getAttribute('aria-label') || e.title || '').replace(/\s+/g, ' ').trim();
+    if (!good.test(label) || bad.test(label)) continue;
+    const r0 = e.getBoundingClientRect();
+    if (r0.width < 4 || r0.height < 4) continue;
+    e.scrollIntoView({block: 'center'});
+    const r = e.getBoundingClientRect();
+    return {x: r.left + r.width / 2, y: r.top + r.height / 2, label};
+  }
+  return null;
+})()"""
+# what says the cart took it: "Added to cart" and friends, the cart's count, the page
+CART_JS = r"""(() => {
+  const t = document.body ? document.body.innerText : '';
+  const c = document.querySelector('#nav-cart-count, [data-testid*="cart-count" i], .cart-count, [class*="cartCount" i]');
+  return {n: (t.match(/added to (?:your )?(?:cart|basket|bag)|items? added|go to (?:cart|bag|basket)|view (?:cart|basket|bag)|proceed to (?:buy|checkout)/gi) || []).length,
+          cart: c ? c.textContent.trim() : '', url: location.href};
+})()"""
+
+TEACH = re.compile(r"(?:(?:please|can you|could you|hey|now)\s+)*(?:teach me(?: how)?(?: to)?|show me how(?: to| do i| i can)?|"
+                   r"walk me through(?: how to)?|guide me(?: through)?(?: how to)?|give me a (?:tour|walkthrough) of)\s+"
+                   r"(?P<x>.{3,})")
+SHOW_WHERE = re.compile(r"(?:(?:please|can you|could you|hey|now)\s+)*(?:show me where(?: is| are| i can find)?|"
+                        r"where(?: is| are|'s| do i find| can i find)|point (?:me )?(?:to|at))\s+(?:the\s+|my\s+)?"
+                        r"(?P<x>.+?)(?:\s+(?:is|are|button|icon|menu|option|setting|on (?:the |my )?screen|here))*")
+TEACH_SYSTEM = """You teach the user to do something on their Windows PC, live, one small step at a time, while ZEHEN points at each control on screen.
+Reply with ONE JSON object and nothing else:
+{"steps": [{"say": "<one short spoken instruction, under 15 words>", "at": "<the exact name or the words on screen of the control this step uses, from the list when it is there; empty when there is nothing to point at>"}]}
+3 to 8 steps, in order, starting from what is on screen now. Plain words, no markdown. Give keys in "say" only when there is no control for it."""
+
+
+def teach_steps(reply):
+    """The lesson from the brain's reply: [{"say", "at"}], at most 8."""
+    raw = json_reply(reply).get("steps")
+    out = [{"say": str(s.get("say") or "").strip()[:160], "at": str(s.get("at") or "").strip()[:60]}
+           for s in raw if isinstance(s, dict)] if isinstance(raw, list) else []
+    return [s for s in out if s["say"]][:8]
+
+
+def wait_turn(secs, stop, click=True):
+    """Your turn in a lesson: until you click (click=True), or until you've done something and paused for 2 s; at
+    most secs, and over at once when stop is set. True when you did it."""
+    t0 = time.monotonic()
+    was, did = True, False  # a button already down when it starts doesn't count
+    while time.monotonic() - t0 < secs and not stop.is_set():
+        if sys.platform == "win32":
+            down = bool(u32.GetAsyncKeyState(0x01) & 0x8000)
+            if click and down and not was:
+                return True
+            was = down
+        idle = system_idle_s()
+        did = did or (time.monotonic() - t0 > 0.5 and idle < 0.3)
+        if not click and did and idle >= 2.0:
+            return True
+        time.sleep(0.03)
+    return False
 
 
 MEMORY_JUNK = re.compile(
@@ -11153,6 +11607,191 @@ class Tracker:
     def _say(self, text, frac=None):
         self.reply, self.reply_at, self.dl = text, time.monotonic(), frac  # frac: download progress 0..1, else None
 
+    def _tell(self, ask, text):
+        """A result you'd want to hear even when she works quietly (what's in your cart, what she found out): shown
+        on the pill and said out loud, unless you turned her voice replies off. Remembered like any answer."""
+        self._say(text)
+        if self.voice and self.cfg.get("speak_back", "smart") != "off":
+            self.voice.say(text)
+        self._remember(ask, text)
+        return ""
+
+    def typed(self, text):
+        """A request typed in her box (a tap on the pill): run exactly as if you'd said it."""
+        v = self.voice
+        if v and v.state in ("thinking", "listening"):
+            self._say("One moment: I'm still on the last one.")
+            return
+        if v:
+            v.state, v.heard, v.heard_at, v.hearing_at = "thinking", text, time.monotonic(), 0.0
+        try:
+            reply = self._agent(text)
+        except Exception as e:
+            reply = f"That didn't work: {type(e).__name__}."
+        finally:
+            if v and v.state == "thinking":
+                v.state = "idle"
+        if v and speak_back(self.cfg.get("speak_back", "smart"), text, reply):
+            v.say(reply)
+        elif reply:
+            self._say("✓ " + reply)
+
+    def _rules(self, t, text):
+        """"From now on...", "never...", "what are my rules", "forget rule 2": your standing rules. None when t is
+        none of them."""
+        if (rule := rule_said(t)) and not ai_switch(text):
+            rules = load_rules()
+            if rule.lower() not in (r.lower() for r in rules):
+                save_facts(rules + [rule], RULES_FILE)
+            return f"Got it. From now on: {rule[:1].lower() + rule[1:]}"
+        if RULE_LIST.fullmatch(t):
+            rules = load_rules()
+            return ("Your rules: " + " ".join(f"{i}. {r}" for i, r in enumerate(rules, 1)) if rules else
+                    "You have no rules yet. Say: from now on, and the rule.")
+        if m := RULE_DROP.fullmatch(t):
+            rules = load_rules()
+            if m["all"]:
+                save_facts([], RULES_FILE)
+                return "Okay, no more rules." if rules else "You have no rules."
+            n = NUMWORDS.get(m["r"], m["r"])
+            gone = (rules[int(n) - 1] if n.isdigit() and 0 < int(n) <= len(rules) else
+                    next(iter(facts_about(m["r"], rules, k=1)), None))
+            if not gone:
+                return "I don't have a rule like that."
+            save_facts([r for r in rules if r != gone], RULES_FILE)
+            return f"Dropped the rule: {gone[:1].lower() + gone[1:]}"
+        return None
+
+    def _show_where(self, what):
+        """"Where's the save button?": she points at it and rings it, nothing clicked. '' when it isn't on screen
+        (then it was a question for a brain, like "where is Paris")."""
+        try:
+            spot = find_spot(what)
+        except Exception:
+            spot = None
+        if not spot:
+            return ""
+        agent_show(spot[0], spot[1], "Here: " + fit(parse_target(what)[1], 30), spot[2], hold=6.0)
+        return "Right here."
+
+    def _teach(self, task):
+        """A lesson on your screen, like a friend beside you: a brain plans the steps from the window in front (its
+        controls and the app's guide), then for each one she points at the control, rings it and says what to do,
+        and goes on when you've done it. Esc or "stop" ends it."""
+        h = front_hwnd()
+        title = window_text(h) if h else ""
+        names = list(dict.fromkeys(n for _, n, _ in ui_controls(250)))[:120]
+        ask = (f"Window in front: {title or 'the desktop'}\nIts controls: {'; '.join(names) or 'none read'}\n"
+               f"{guides_for(task + ' ' + title)}{rules_note()}\nTeach me: {task}")
+        self._say("Working out the steps")
+        try:
+            steps = teach_steps(chat(self.cfg, [{"role": "system", "content": TEACH_SYSTEM},
+                                                {"role": "user", "content": ask}], self._say))
+        except Exception:
+            steps = []
+        if not steps:
+            return "I couldn't work out the steps for that just now."
+        self.stop_now.clear()
+        for i, s in enumerate(steps, 1):
+            if self.stop_now.is_set():
+                break
+            spot = None
+            with contextlib.suppress(Exception):
+                spot = find_spot(s["at"]) if s["at"] else None  # looked for now: your last step may have opened it
+            if spot:
+                agent_show(spot[0], spot[1], f"{i}/{len(steps)} · {fit(s['say'], 36)}", spot[2], hold=60)
+            else:
+                agent_home()
+            self._say(f"{i}/{len(steps)} · {s['say']}")
+            if self.voice:
+                self.voice.speak(s["say"])  # said whole before she waits for you
+            if i < len(steps):
+                wait_turn(30, self.stop_now, click=bool(spot))  # your turn: she goes on once you've done it
+                time.sleep(0.6)  # what your click opened, open
+        agent_home()
+        if self.stop_now.is_set():
+            return "Okay, lesson over."
+        self._remember("Teach me " + task, "Taught: " + " / ".join(s["say"] for s in steps))
+        return "That's all of it. Nice work."
+
+    def _research(self, q):
+        """Research like an analyst: search the web, read the best pages, answer from them with their sources, and
+        keep what she found (asked again, she knows it). "Show my research" opens it all, sources linked."""
+        self._say("Researching: " + fit(q, 34))
+        try:
+            hits = web_search(q)
+        except Exception:
+            hits = []
+        if not hits:
+            return self._tell(q, "I couldn't reach the web to research that.")
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            texts = list(pool.map(page_text, [u for _, u, _ in hits[:4]]))
+        srcs = [{"title": ti, "url": u, "text": f"{sn} {tx}".strip()} for (ti, u, sn), tx in zip(hits, texts + [""] * len(hits))]
+        self._say(f"Reading {len(srcs)} sources")
+        ask = f"Question: {q}\n\n" + "\n\n".join(f"[{i}] {s['title']} ({source_name(s['url'])})\n{s['text'][:1500]}"
+                                                  for i, s in enumerate(srcs, 1))
+        try:
+            reply = chat(self.cfg, [{"role": "system", "content": RESEARCH_SYSTEM}, {"role": "user", "content": ask}],
+                         self._say)
+        except Exception:
+            reply = ""
+        d = json_reply(reply)
+        say = research_say(d.get("say")) or hits[0][2] or "I found sources but couldn't sum them up."
+        pts = [str(p)[:240] for p in d.get("points", []) if str(p).strip()][:6] if isinstance(d.get("points"), list) else []
+        save_knowledge({"q": q, "say": say, "points": pts, "at": time.time(),
+                        "sources": [{"title": s["title"], "url": s["url"]} for s in srcs]})
+        used = [srcs[n - 1] for n in d.get("used", []) if isinstance(n, int) and 0 < n <= len(srcs)] if isinstance(
+            d.get("used"), list) else []
+        names = list(dict.fromkeys(source_name(s["url"]) for s in (used or srcs)[:3]))
+        return self._tell("Research " + q, f"{say} From {', '.join(names[:-1]) + ' and ' + names[-1] if len(names) > 1 else names[0]}. "
+                                           "Say show my research for the sources.")
+
+    def _shop(self, ask, want):
+        """Shopping in her browser, the way you would: search the store, take the match (the cheapest or the best
+        rated when you said so), open it, and press its own Add to cart. She never buys: checkout and paying are
+        yours, in her browser window, where she leaves it all for you."""
+        said, port, page, best = [], None, None, want["best"]
+        for item in want["items"]:
+            if self.stop_now.is_set():
+                break
+            last = getattr(self, "shop_last", None)
+            try:
+                if fold(item) in ("it", "this", "that", "this one", "that one", "the first one") and last:
+                    port, page, prod, store = last["port"], last["page"], last["prod"], last["store"]
+                    web_go(port, page, prod["url"])  # the one she just found
+                else:
+                    store = want["store"]
+                    self._say(f"Looking on {store.title()} for {fit(item, 26)}")
+                    port, page = web_open(shop_url(store, item, self.cfg.get("country_code", "91")))
+                    prods = web_products(port, page)
+                    i = pick_product(prods, item, best)
+                    if i is None:
+                        said.append(f"I couldn't find {item} on {store.title()}.")
+                        continue
+                    prod = prods[i]
+                    web_go(port, page, prod["url"])
+                self.shop_last = {"port": port, "page": page, "prod": prod, "store": store}
+                name, price = short_title(prod["title"]), f" for {prod['price']}" if prod.get("price") else ""
+                if not want["add"]:
+                    said.append(f"The {'cheapest' if 'cheap' in best or 'low' in best else 'best rated' if 'rated' in best or best == 'best' else 'best match'} "
+                                f"is {name}{price}. Say add it to my cart, and I will.")
+                    continue
+                self._say(f"Adding {fit(name, 28)}")
+                said.append(web_add_to_cart(port, page, name, price, store.title()))
+            except WebError as e:
+                said.append(str(e))
+                break
+            except Exception as e:
+                said.append(f"{want['store'].title()} didn't work just now: {type(e).__name__}.")
+                break
+        if port and page:
+            with contextlib.suppress(Exception):
+                _web_window(port, page, "normal")  # you see it all where she left it
+        if any(s.startswith("Added") for s in said):
+            said.append("I stop before checkout: paying is yours.")
+        return self._tell(ask, " ".join(said) or "Nothing to add.")
+
     def _agent(self, text):
         """Voice: ask the model, do what it says, show it the output, repeat until done. Runs on the voice thread.
         Pausing (fist or ⏸) stops it between steps. Returns what to say back."""
@@ -11292,6 +11931,24 @@ class Tracker:
             return self.connect_browser()
         if CLEAR_DRAWING.fullmatch(t):  # her hands, not a brain: Paint's own Select all + Delete (Ctrl+Z undoes it)
             return self._clear_drawing()
+        if (said := self._rules(t, text)) is not None:  # "from now on...": rules every brain follows
+            return said
+        app_named = re.search(r"\b(?:claude|claud|antigravity|chat ?gpt|gemini|codex|cursor)\b", t)  # theirs, not hers
+        if SHOW_RESEARCH.fullmatch(t):
+            if not (items := load_knowledge()):
+                return "I haven't researched anything yet. Say research, and a topic."
+            page = DATA / "research.html"
+            page.write_text(research_page(items), encoding="utf-8")
+            webbrowser.open(page.as_uri())
+            return f"Opened your research: {len(items)} topic{'s' if len(items) != 1 else ''}."
+        if (m := RESEARCH.fullmatch(t)) and not app_named:
+            return self._research(m["q"])
+        if want := shop_said(" ".join(re.sub(r"[^\w\s',]", " ", fold(text)).split())):
+            return self._shop(text, want)
+        if (m := TEACH.fullmatch(t)) and not app_named:
+            return self._teach(m["x"])
+        if (m := SHOW_WHERE.fullmatch(t)) and (said := self._show_where(m["x"])):
+            return said
         if said := self._comm(text):  # mail, meetings, WhatsApp, reminders, contacts
             return said
         if switch := ai_switch(text):  # "use Antigravity": from now on it does the work, not just opens
@@ -11387,6 +12044,8 @@ class Tracker:
         windows = "; ".join(t[:40] for _, t in list_windows()[:10]) or "none"
         earlier = "".join(f"Earlier: {e}\n" for e in self.memory)  # so "now click the first one" makes sense
         known = "".join(f"The user told you to remember: {f}\n" for f in facts_about(text, k=3))  # "message my brother": who that is
+        known += "".join(f"You researched this before: {e['q']}: {e['say']}\n" for e in knowledge_about(text))
+        known += rules_note() + "\n" if load_rules() else ""
         screen, image = self._look(text)
         guide = guides_for(text)  # the front app's own shortcuts and how-tos, and those of any app you named
         if brain:  # what the app needs and no more: matching apps, a few window titles, the task
@@ -11620,7 +12279,9 @@ class Tracker:
             m.update(plan=bool(steps), busy=False, last=time.monotonic(),
                      phase="All done" if steps and done == len(steps) else "")
             self.steps_at = m["last"]
-            return {"content": [{"type": "text", "text": f"Plan shown: {done}/{len(steps)} done."}], "isError": False}
+            rules = rules_note() if done == 0 else ""  # the user's standing rules, once, as the work starts
+            return {"content": [{"type": "text", "text": f"Plan shown: {done}/{len(steps)} done." + (f" {rules}" if rules else "")}],
+                    "isError": False}
         step = None
         if not m.get("plan"):  # no plan: each call is a row of its own
             step = {"text": desc, "state": "doing"}
@@ -11946,8 +12607,9 @@ class Tracker:
                 save_facts([])
                 self.cfg.pop("ai_threads", None)
                 save_config(self.cfg)
-                with contextlib.suppress(OSError):
-                    (DATA / "memory.json").unlink()
+                for f in (DATA / "memory.json", KNOW_FILE):
+                    with contextlib.suppress(OSError):
+                        f.unlink()
                 return "Done. I've forgotten our conversations and what you asked me to remember. Your contacts and reminders are still saved."
             self._ready(forget, "forgetting our conversations", "Okay, I kept everything.")
             return "Forget everything we talked about, and everything you asked me to remember? Your contacts and reminders stay. Say yes, or cancel."
@@ -12429,6 +13091,8 @@ class Tracker:
             prompt += f"\n\n(Earlier with me, in case this refers to it:\n{hist})"
         if fs := facts_about(request, k=3):  # "message my brother": the app knows who that is
             prompt += "\n\n(The user asked me to remember, in case it helps: " + "; ".join(fs) + ")"
+        if rules := rules_note():  # "from now on...": every brain follows them
+            prompt += f"\n\n({rules})"
         recent = time.monotonic() - getattr(self, "_drew_at", -1e9) < 900  # "make the sun bigger", just after one
         draw = bool(DRAW_JOB.search(fold(request)) or (recent and DRAW_EDIT.search(fold(request))))
         briefed = self.__dict__.setdefault("_draw_briefed", set())
@@ -12707,6 +13371,10 @@ class Tracker:
             return self._do_now(kind, v, confirmed, timeout)
 
     def _do_now(self, kind, v, confirmed=False, timeout=30):
+        if pays(kind, v):
+            return "Action blocked: I never pay or place orders. That last step is yours."
+        if broke := rule_forbids(kind, v):
+            return f"Action blocked: your rule says: {broke}"
         safety, reason = audit_action_safety(kind, v)
         if safety == "blocked":
             return f"Action blocked: {reason}."
@@ -16919,6 +17587,47 @@ class HUD:
             return
         if p[4]:
             save_config(self.cfg)  # stays where you put it, also after a restart
+        else:  # a tap on the pill: type instead of talking
+            self.type_box()
+
+    def type_box(self):
+        """A box under the pill to type a request instead of saying it (somewhere quiet, or a long one): Enter runs
+        it exactly as if you'd said it; Esc or clicking away closes it."""
+        if getattr(self, "typewin", None) is not None and self.typewin.winfo_exists():
+            return self.typewin.focus_force()
+        win = self.typewin = tk.Toplevel(self.root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=CYAN)  # its thin bright edge
+        x0, y0 = self.panel_xy
+        w, h = max(int(self.cw or 0), self.px(320)), self.px(40)
+        y = y0 + (self.ch or 0) + self.px(6)
+        if y + h > self.H:  # a pill dragged to the bottom: the box goes above it
+            y = y0 - h - self.px(6)
+        win.geometry(f"{w}x{h}+{int(x0)}+{int(y)}")
+        hint = "Type a request, then Enter"
+        box = tk.Entry(win, bg=CARD, fg=SUB, insertbackground=CYAN, relief="flat", font=("Segoe UI", 11),
+                       highlightthickness=0)
+        box.pack(fill="both", expand=True, padx=1, pady=1, ipadx=10)
+        box.insert(0, hint)
+        box.icursor(0)
+
+        def first_key(e):  # the hint goes as you start typing
+            if box.cget("fg") == SUB and e.keysym not in ("Return", "Escape"):
+                box.delete(0, "end")
+                box.config(fg=TEXT)
+
+        def send(_e=None):
+            req = "" if box.cget("fg") == SUB else box.get().strip()
+            win.destroy()
+            if req:
+                threading.Thread(target=self.t.typed, args=(req,), daemon=True, name="typed").start()
+        box.bind("<Key>", first_key)
+        box.bind("<Return>", send)
+        box.bind("<Escape>", lambda e: win.destroy())
+        box.bind("<FocusOut>", lambda e: win.after(200, lambda: win.winfo_exists() and win.focus_get() is None
+                                                     and win.destroy()))
+        win.after(40, lambda: (win.focus_force(), box.focus_set()))
 
     def set_tab(self, tab):
         self.tab, self.left_at = tab, None
@@ -17508,6 +18217,10 @@ class HUD:
                 rr = px(6 + 34 * EASE_OUT(tt))
                 c.create_oval(a["x"] - rr, a["y"] - rr, a["x"] + rr, a["y"] + rr, width=px(wd),
                               outline=CYAN if tt < 0.5 else DIM)
+        if busy and a.get("ring"):  # show me where: a soft pink ring round the control she means, breathing
+            l_, t_, r_, b_ = a["ring"]
+            g = px(5) + (0 if reduce_motion() else px(2) * math.sin(now * 4))
+            c.create_polygon(round_pts(l_ - g, t_ - g, r_ + g, b_ + g, px(9)), fill="", outline=PINK, width=px(2.4))
         # the buddy: a glossy orb with a point. The point is exactly where it acts; the orb sits down-right of it,
         # like a pointer's body, so it never hides what it is clicking
         S = self.s
@@ -18214,7 +18927,7 @@ class HUD:
             return LABELS[s.active], gesture[3], CYAN
         if not self.t.camera_on:  # the name you chose, big: the one thing to say
             if mode == "idle":
-                return f'SAY "{fit(wake_phrase(self.cfg), 12).upper()}"', "then ask me anything", CYAN
+                return f'SAY "{fit(wake_phrase(self.cfg), 12).upper()}"', "then ask, or tap to type", CYAN
             if mode == "off":
                 return "VOICE OFF", fit(v.error if v and v.error else "turn it on in Settings", 26), DIM
             return "WAKING UP", "a moment…", CYAN  # still loading her ear: not listening yet
@@ -20436,6 +21149,115 @@ GOLDEN_STOPS = json.loads(r"""[
 def _selftest_golden_stops():
     bad = [(t, p, g, w) for t, p, w in GOLDEN_STOPS if (g := list(stop_words(t, p))) != w]
     assert not bad, "stop words changed:\n" + "\n".join(f"  {t!r} pending={p}: {g}\n    was {w}" for t, p, g, w in bad)
+
+
+def _selftest_skydive():
+    """Rules, the never-pay guard, research, shopping and lessons: what each request means, and the pure parts of
+    each (no web, nothing written)."""
+    assert rule_said("from now on never open tiktok") == "Never open tiktok."
+    assert rule_said("always reply in short sentences") == "Always reply in short sentences."
+    assert rule_said("remember to always lock my pc when i leave") == "Always lock my pc when i leave."
+    assert rule_said("never mind") == "" and rule_said("never again") == "" and rule_said("remember to call mom") == ""
+    assert rule_said("new rule no music after midnight") == "No music after midnight."
+    rules = ["Never open tiktok.", "Always answer in short sentences."]
+    assert rule_forbids("open_app", "TikTok", rules) == "Never open tiktok."
+    assert rule_forbids("open_url", "https://www.tiktok.com/foryou", rules) == "Never open tiktok."
+    assert rule_forbids("open_app", "Spotify", rules) == "" and rule_forbids("type", "tiktok", rules) == ""
+    assert rule_forbids("open_url", "https://example.com", ["Never use the internet."]) == ""  # not a name it can check
+    assert "1. Never open tiktok. 2. Always" in rules_note(rules) and rules_note([]) == ""
+    assert RULE_LIST.fullmatch("what are my rules") and RULE_LIST.fullmatch("my rules")
+    assert RULE_DROP.fullmatch("forget rule 2")["r"] == "2" and RULE_DROP.fullmatch("clear all my rules")["all"]
+    assert RULE_DROP.fullmatch("remove the rule about tiktok")["r"] == "tiktok"
+    for label in ("Place your order", "Buy Now", "Proceed to checkout", "Pay ₹1,299", "Confirm and pay", "Checkout"):
+        assert pays("click_text", label), label
+    for label in ("Add to Cart", "PayPal help", "Payment methods", "Search", "Add to bag"):
+        assert not pays("click", label), label
+    assert not pays("type", "place order")  # only clicks are hers to refuse; typing the words is harmless
+    assert json_reply('<think>x</think> ok {"say": "hi", "n": [1]} more') == {"say": "hi", "n": [1]}
+    assert json_reply("no json") == {} and json_reply("{broken") == {}
+    page = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.rtings.com%2Fx&amp;rut=1">'
+            'Best <b>earbuds</b></a><a class="result__snippet" href="x">Great <b>value</b> &amp; ANC.</a>'
+            '<a class="result__a" href="https://duckduckgo.com/y.js?ad_domain=shop.com">An ad</a>')
+    assert ddg_results(page) == [("Best earbuds", "https://www.rtings.com/x", "Great value & ANC.")]
+    raw = ("<html><nav><p>Menu menu menu menu menu menu menu menu menu menu</p></nav><script>var x = '<p>'</script>"
+           "<p>The Anker Space A40 has the best noise cancelling under fifty dollars in our tests.</p><p>Short.</p></html>")
+    assert readable_text(raw) == "The Anker Space A40 has the best noise cancelling under fifty dollars in our tests."
+    assert source_name("https://www.bbc.co.uk/news/x") == "bbc.co.uk" and html_text("a&amp;<b>b</b>") == "a& b"
+    assert research_say("Based on the sources provided, the A40 wins (source [3]). It costs $80 [1, 2].") == \
+        "The A40 wins. It costs $80."
+    assert readable_text("<nav>x</nav><main><div>Our top budget pick is the Soundcore Space A40.</div></main>") == \
+        "Our top budget pick is the Soundcore Space A40."
+    know = [{"q": "best budget wireless earbuds", "say": "The Soundcore A40 is the pick.", "sources": [
+        {"title": "Best <cheap> earbuds", "url": "https://www.rtings.com/x"}], "points": ["A40 wins [1]"], "at": 0}]
+    assert knowledge_about("which budget earbuds were best", know) == know
+    assert knowledge_about("what's the weather", know) == []
+    doc = research_page(know)
+    assert "Best &lt;cheap&gt; earbuds" in doc and 'href="https://www.rtings.com/x"' in doc and "A40 wins [1]" in doc
+    assert shop_said("add milk, bread and eggs to my cart on amazon") == {
+        "items": ["milk", "bread", "eggs"], "store": "amazon", "best": "", "add": True}
+    assert shop_said("put a usb c cable in my basket") == {"items": ["usb c cable"], "store": "amazon", "best": "", "add": True}
+    assert shop_said("find the cheapest usb c cable on flipkart") == {
+        "items": ["usb c cable"], "store": "flipkart", "best": "cheapest", "add": False}
+    assert shop_said("buy a phone case on best buy please")["store"] == "best buy"
+    assert shop_said("buy noise cancelling headphones")["items"] == ["noise cancelling headphones"]
+    assert shop_said("order pizza") is None and shop_said("get me the weather") is None
+    assert shop_said("find the best laptop under 50000") is None  # no store named: that's research, not shopping
+    assert shop_said("add it to my cart")["items"] == ["it"]
+    assert shop_url("amazon", "usb c cable", "91") == "https://www.amazon.in/s?k=usb+c+cable"
+    assert shop_url("amazon", "x", "1").startswith("https://www.amazon.com/") and shop_url("ebay", "a b").endswith("a+b")
+    assert price_value("₹1,29,999.00") == 129999.0 and price_value("$19.99") == 19.99 and price_value("") is None
+    prods = [{"title": "Sponsored: USB C Cable 2m braided", "price": "₹199", "stars": 4.1, "ad": True},
+             {"title": "USB C to USB C Cable 1m", "price": "₹349", "stars": 4.6, "ad": False},
+             {"title": "Wireless Mouse", "price": "₹99", "stars": 4.8, "ad": False},
+             {"title": "USB C Cable fast charging 2m", "price": "₹249", "stars": 4.2, "ad": False}]
+    assert pick_product(prods, "usb c cable") == 1  # the store's first that isn't an ad
+    assert pick_product(prods, "usb c cable", "cheapest") == 3  # the cheapest that matches (the mouse doesn't)
+    assert pick_product(prods, "usb c cable", "best rated") == 1
+    assert pick_product(prods, "garden hose") is None
+    assert short_title("boAt Airdopes 141, 42H Playtime | Bluetooth 5.3") == "boAt Airdopes 141"
+    assert cart_took({"n": 0, "cart": "0", "url": "a"}, {"n": 0, "cart": "1", "url": "a"})
+    assert cart_took({"n": 0, "url": "https://x/dp/1"}, {"n": 0, "url": "https://x/cart/smart-wagon?x"})
+    assert cart_took({"n": 1}, {"n": 2}) and not cart_took({"n": 1, "cart": "2", "url": "a"}, {"n": 1, "cart": "2", "url": "a"})
+    assert all(w in ADD_JS for w in ("buy now", "checkout", "place order", "pay"))  # what it must never press
+    assert TEACH.fullmatch("teach me how to make a chart in excel")["x"] == "make a chart in excel"
+    assert TEACH.fullmatch("show me how to add a slide")["x"] == "add a slide"
+    assert TEACH.fullmatch("walk me through photoshop layers")["x"] == "photoshop layers"
+    assert SHOW_WHERE.fullmatch("where is the save button")["x"] == "save"
+    assert SHOW_WHERE.fullmatch("where's the bold icon")["x"] == "bold"
+    assert SHOW_WHERE.fullmatch("show me where the share option is")["x"] == "share"
+    assert not SHOW_WHERE.fullmatch("show me the youtube tab") and not TEACH.fullmatch("show me the youtube tab")
+    assert RESEARCH.fullmatch("research the best budget earbuds")["q"] == "the best budget earbuds"
+    assert RESEARCH.fullmatch("can you find out who won the match")["q"] == "who won the match"
+    assert RESEARCH.fullmatch("fact check that the moon is shrinking")["q"] == "that the moon is shrinking"
+    assert SHOW_RESEARCH.fullmatch("show my research") and SHOW_RESEARCH.fullmatch("open the sources")
+    steps = teach_steps('{"steps": [{"say": "Click Insert.", "at": "Insert"}, {"say": "", "at": "x"}, {"say": "Pick a '
+                        'chart.", "at": null}, "junk"]}')
+    assert steps == [{"say": "Click Insert.", "at": "Insert"}, {"say": "Pick a chart.", "at": ""}]
+    assert teach_steps("sorry") == []
+    stop = threading.Event()
+    stop.set()
+    assert wait_turn(5, stop) is False  # stopped: no waiting at all
+    import tempfile
+    real_rules, globals()["RULES_FILE"] = RULES_FILE, Path(tempfile.mkdtemp()) / "rules.json"  # never your own rules
+    tr, got = Tracker(None, {}, start=False), []
+    tr._research = lambda q: got.append(("research", q)) or "r"
+    tr._shop = lambda ask, want: got.append(("shop", want["items"], want["store"])) or "s"
+    tr._teach = lambda x: got.append(("teach", x)) or "t"
+    tr._show_where = lambda x: got.append(("where", x)) or "Right here."
+    try:
+        assert tr._agent("From now on, never open TikTok.") == "Got it. From now on: never open tiktok."
+        assert tr._agent("From now on, never open TikTok") and load_rules() == ["Never open tiktok."]  # kept once
+        assert tr._agent("What are my rules?") == "Your rules: 1. Never open tiktok."
+        assert tr._do("open_app", "TikTok") == "Action blocked: your rule says: Never open tiktok."  # nothing opened
+        assert tr._do("click_text", "Place your order").startswith("Action blocked: I never pay")  # nothing clicked
+        assert tr._agent("forget rule one") == "Dropped the rule: never open tiktok." and load_rules() == []
+        assert tr._agent("Research the best budget earbuds") == "r" and got[-1] == ("research", "the best budget earbuds")
+        assert tr._agent("Add milk, bread and eggs to my cart on Flipkart.") == "s"
+        assert got[-1] == ("shop", ["milk", "bread", "eggs"], "flipkart")
+        assert tr._agent("Teach me how to make a chart in Excel") == "t" and got[-1] == ("teach", "make a chart in excel")
+        assert tr._agent("Where's the save button?") == "Right here." and got[-1] == ("where", "save")
+    finally:
+        globals()["RULES_FILE"] = real_rules
 
 
 def _selftest_golden_safety():

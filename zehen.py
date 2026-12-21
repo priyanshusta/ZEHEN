@@ -119,6 +119,8 @@ MCP_TOOLS = [  # (tool, ZEHEN action or None, its argument, what the AI is told:
                                                 "node, git, blender --background...). Deleting, killing or shutting "
                                                 "down needs confirm. timeout: up to 600 s."),
     ("speak", None, "text", "Say a short line out loud in ZEHEN's voice."),
+    ("ask_user", None, "question", "Ask the user out loud; returns their answer. Never passwords, codes, payment."),
+    ("build_3d", None, "script", "3D in Blender from a bpy script, opened live; script='help' first."),
 ]
 MCP_ENUMS = {"window": ["max", "min", "close"], "zoom": ["in", "out"], "media": ["playpause", "nexttrack", "prevtrack"],
              "volume": ["up", "down", "mute"], "clipboard": ["read", "clear"],
@@ -131,7 +133,7 @@ surest tools.
 1. Plan: for two or more steps, show_plan first (3-6 words a step); call it again with done as you go.
 2. Prefer files to clicking. Code and apps: write_file (relative paths go in ZEHEN-Projects), run them with
    run_powershell, check the output. Games and demos: one HTML file, then open_file. Art: an SVG or canvas page with
-   a real palette (draw paints live in Paint). 3D: a Blender script, blender --background --python. Documents and
+   a real palette (draw paints live in Paint). 3D: build_3d (script='help' first). Documents and
    data: .md, .html, .csv. Sites and apps without files: open_url or open_app, then ui_map, click_element,
    fill_field, press_keys; in a file dialog type the full path.
 3. Look cheaply: read_screen for text, ui_map for controls; screenshot only when the layout matters. Inside an app,
@@ -140,7 +142,8 @@ surest tools.
 5. The user's work is theirs: new files and documents (ctrl+n) for yours; never select-all, delete or overwrite
    theirs, and leave what you made open for them to keep or not. Replacing a file, clicking Don't save, Discard or
    Delete, and risky commands need confirm: true, set only after the user agreed.
-6. Never type passwords or payment details or pay; ask before posting, sending or uploading. Long jobs: give
+6. Never type passwords or payment details or pay; ask before posting, sending or uploading (ask_user asks the
+   user out loud and brings back their answer, when you need one). Long jobs: give
    run_powershell a timeout up to 600. If a tool says the user pressed Esc, stop and ask them.
 7. Finish: mark the plan done, open the result, then speak one short line (what you made and where) so ZEHEN
    tells the user out loud, and say it in your reply too."""
@@ -12242,6 +12245,8 @@ class Tracker:
 
     def typed(self, text):
         """A request typed in her box (a tap on the pill): run exactly as if you'd said it."""
+        if self._take_answer(text):  # the answer to an AI app's question, even while she's listening for it
+            return self._say("✓ Sent your answer")
         v = self.voice
         if v and v.state in ("thinking", "listening"):
             self._say("One moment: I'm still on the last one.")
@@ -12437,6 +12442,8 @@ class Tracker:
     def _agent(self, text):
         """Voice: ask the model, do what it says, show it the output, repeat until done. Runs on the voice thread.
         Pausing (fist or ⏸) stops it between steps. Returns what to say back."""
+        if self._take_answer(text):  # an AI app asked you something (ask_user): this is your answer
+            return "Got it."
         # Safeguard: Check if user is confirming or cancelling a pending destructive action
         if getattr(self, "pending_action", None) and (time.monotonic() - self.pending_action.get("time", 0)
                                                       <= self.pending_action.get("ttl", 35.0)):
@@ -12897,6 +12904,7 @@ class Tracker:
         t = next((x for x in MCP_TOOLS if x[0] == tool), None)
         where = Path(str(args.get("path") or "ZEHEN")).name or "a folder"
         desc = {"screenshot": "Looking at the screen", "show_plan": "Planning", "speak": "Speaking",
+                "ask_user": "Asking you", "build_3d": "Building it in Blender",
                 "write_file": f"Writing {where}", "read_file": f"Reading {where}", "list_folder": f"Looking in {where}",
                 "open_file": f"Opening {where}", "app_guide": f"Reading the {args.get('app') or 'app'} guide"}.get(tool) or (
             self._describe(t[1], str(args.get(t[2], "")) if t[2] else "") if t else tool[:30] or "Working")
@@ -12941,6 +12949,8 @@ class Tracker:
                     raise RuntimeError("ZEHEN's voice is off" if text else "nothing to say")
                 self.voice.say(text)
                 content, err = [{"type": "text", "text": "said it"}], False
+            elif tool == "ask_user":
+                content, err = self._ask_user(str(args.get("question", "")))
             else:
                 AGENT_STILL[0] = True  # an AI app drives: the buddy stays home at its own work, where you can see it
                 try:
@@ -13217,6 +13227,63 @@ class Tracker:
         """The Blender window she opened last, while it's still open (it listens for changes); else None."""
         live = getattr(self, "_blender_win", None)
         return live if live and live["proc"].poll() is None else None
+
+    def _build_3d(self, script):
+        """MCP build_3d: the AI app's own 3D-kit script, built and opened live like hers; '# EDIT' changes the scene
+        that is open. 'help' gives it the kit and that scene. -> (content, is_error)"""
+        text = lambda t: [{"type": "text", "text": t}]
+        if not find_blender():
+            return text("Blender isn't on this PC: the user can get it free from blender.org."), True
+        live = self._blender_live()
+        code = (f[1] if (f := re.search(r"```(?:python|py)?[^\n]*\n(.*?)```", script, re.S)) else script).strip()
+        if code.lower() in ("", "help", "kit", "?"):
+            scene = ""
+            if live:
+                with contextlib.suppress(OSError, ValueError):
+                    scene = json.dumps(json.loads(Path(live["box"] + ".scene.json").read_text(encoding="utf-8")))[:6000]
+            kit = BLENDER_SYSTEM.split("\n", 1)[1].replace("Reply with ONLY the script", "Send the script")
+            return text(kit + "\n" + (BLENDER_EDIT.format(scene=scene or "(not read yet)") if live else
+                                     "No scene of hers is open: a script builds a new one.")), False
+        what = (m[1] if (m := re.match(r"#\s*(?:EDIT|NEW)?[:\s]*([^\n]{3,60})", code)) else "scene")
+        ok, out = self._blender_apply(code, what, edit=bool(live and re.match(r"#\s*EDIT\b", code)))
+        return text(out if ok else "Blender stopped with this error; fix the script and call build_3d again:\n" + out), not ok
+
+    def _ask_user(self, question, wait=90):
+        """MCP ask_user: the AI app's question, said out loud and kept on the pill; the next thing you say (no wake
+        word needed) or type is its answer, handed back instead of run as a request. Esc stops the wait."""
+        text = lambda t: [{"type": "text", "text": t}]
+        q = " ".join(question.split())[:300]
+        if not q:
+            return text("Nothing asked: question was empty."), True
+        if ASK_SECRET.search(q):
+            return text("Not asked: passwords, codes and payment details are never asked through ZEHEN. The user "
+                        "types those in themselves."), True
+        box = self._answer = {"a": None, "ev": threading.Event()}
+        try:
+            self._say("? " + q)
+            if self.voice:
+                self.voice.speak(q)  # said whole before she listens, so she doesn't hear herself
+                self.voice.follow_pending = True  # then listens for the answer, no wake word needed
+            end = time.monotonic() + wait
+            while not box["ev"].wait(0.25) and not self.stop_now.is_set() and time.monotonic() < end:
+                if time.monotonic() - self.reply_at > 5:
+                    self._say("? " + q)  # the question stays on the pill while she waits
+        finally:
+            self._answer = None
+        if box["a"] is not None:
+            return text("The user answered: " + box["a"]), False
+        if self.stop_now.is_set():
+            return text("The user stopped ZEHEN (Esc) instead of answering. Stop here and ask in your chat."), True
+        return text(f"No answer in {wait} s. Ask in your chat instead, or go on without it."), False
+
+    def _take_answer(self, text):
+        """While an AI app waits on ask_user, what you say or type next is its answer. True when it was taken."""
+        box = getattr(self, "_answer", None)
+        if not box or box["ev"].is_set() or not text.strip():
+            return False
+        box["a"] = text.strip()[:1000]
+        box["ev"].set()
+        return True
 
     def _blender_apply(self, code, what="scene", edit=False):
         """Run a 3D-kit script: edit=True runs it inside the open window she made (saved there), else it's built
@@ -22314,6 +22381,10 @@ def mcp_call(t, name, args):
     if not tool:
         return [{"type": "text", "text": f"unknown tool '{name}'"}], True
     _, kind, arg, _ = tool
+    if name == "build_3d":
+        return t._build_3d(str(args.get("script", "")))
+    if name == "ask_user":
+        return [{"type": "text", "text": "ZEHEN isn't open, so she can't ask out loud: ask the user in your chat."}], True
     if kind is None:  # show_plan and speak need the ZEHEN app on screen (_mcp_job does them there)
         return [{"type": "text", "text": "ok (ZEHEN's window isn't open, so nothing was shown or said)"}], False
     if kind == "file":
@@ -22352,6 +22423,8 @@ def mcp_call(t, name, args):
     return [{"type": "text", "text": out}], out.startswith(STEP_FAILS)
 
 
+ASK_SECRET = re.compile(r"pass(?:word|code|phrase)|\bpin\b|\botp\b|one[- ]time (?:code|password)|verification code|"
+                        r"security code|card number|\bcvv\b|\bcvc\b|bank account|routing number|api key|secret key", re.I)
 MCP_DISCARD = re.compile(r"\b(?:don'?t save|do not save|discard|close without saving|delete|erase|clear all|"
                          r"uninstall|reset)\b", re.I)
 
@@ -22723,7 +22796,7 @@ def _selftest_stats():
 
 # sha256 of tools/list (canonical JSON). Update it (and MCP_GOLDEN_TOOLS) only on a deliberate tool change: every AI
 # app that has ZEHEN sees the change.
-MCP_GOLDEN_SHA = "0e85822e8c960554a74396e1962bf5c8f8f189ba8cec7c7ac8d229864a7eaa15"
+MCP_GOLDEN_SHA = "792b591de8f05beef0eefd765dee5606bdcbaa8805201174bcc0ddb6109466e8"
 MCP_GOLDEN_TOOLS = {  # each tool's own sha256[:12], so a mismatch can name the tools that changed
     "show_plan": "81a1d671ab8e", "open_app": "83b3029769dd", "open_url": "a25fcbd4809c", "search_web": "e7cd24ea810b",
     "read_screen": "cdf57ab84211", "ui_map": "3651fc6c483f", "ui_list": "d8e7d1948e9f",
@@ -22737,6 +22810,7 @@ MCP_GOLDEN_TOOLS = {  # each tool's own sha256[:12], so a mismatch can name the 
     "network": "66048c1e6376", "timer": "64ae4d927973", "workflow": "be5ae02914a2", "draw": "98ea06b3e37a",
     "write_file": "e0555ef9c5d3", "read_file": "cbd72aaa101b", "list_folder": "0f49867d7db6",
     "open_file": "babcecda21f9", "run_powershell": "42c14e6be09f", "speak": "75169e41e177",
+    "ask_user": "04fe3005defe", "build_3d": "3710b8e240d1",
     "screenshot": "4e8ccdec28dd",
 }
 
@@ -24547,6 +24621,23 @@ def selftest():
     assert rpc({"method": "notifications/initialized"}) is None
     names = [x["name"] for x in rpc({"id": 2, "method": "tools/list"})["result"]["tools"]]
     assert len(names) == len(set(names)) == len(MCP_TOOLS) + 1 and "screenshot" in names, names
+    assert "ask_user" in names and "build_3d" in names
+    assert ASK_SECRET.search("What's your Gmail password?") and ASK_SECRET.search("the OTP you got")
+    assert not ASK_SECRET.search("Which colour should the car be?") and not ASK_SECRET.search("Pinterest or Instagram?")
+    assert call("ask_user", {"question": "Which colour?"})[1]  # no ZEHEN window: can't ask out loud, says so
+    at = Tracker.__new__(Tracker)
+    at.voice, at.stop_now, at.reply_at = None, threading.Event(), 0.0
+    at._say = lambda s, frac=None: setattr(at, "reply_at", time.monotonic())
+    assert at._ask_user("What's the PIN?")[1] and not at._take_answer("blue")  # never asked; nothing waiting
+    got = []
+    th = threading.Thread(target=lambda: got.append(at._ask_user("Which colour should the car be?", wait=5)))
+    th.start()
+    while getattr(at, "_answer", None) is None:
+        time.sleep(0.01)
+    assert at._take_answer("  Blue, please ") and not at._take_answer("again")
+    th.join(6)
+    assert got and got[0] == ([{"type": "text", "text": "The user answered: Blue, please"}], False), got
+    assert at._ask_user("Still there?", wait=0.3)[0][0]["text"].startswith("No answer")
     with tempfile.TemporaryDirectory() as td:
         f = Path(td) / "config.toml"
         f.write_text('model = "x"\n\n[mcp_servers.zehen]\ncommand = "old"\n\n[mcp_servers.zehen.env]\nA = "1"\n\n'
@@ -24566,7 +24657,7 @@ def selftest():
     assert not any([ev(0xA2, True, 1), ev(0x56, True, 1.05), ev(0x56, False, 1.1), ev(0xA2, False, 1.15)])  # Ctrl+V
     assert not any([ev(0xA3, True, 2), ev(0xA3, True, 2.3), ev(0xA3, False, 2.5)])  # held: no
     assert not ev(0xA3, True, 3) and ev(0xA3, False, 3.1) and not ev(0x41, True, 4) and not ev(0x41, False, 4.1)
-    assert len(json.dumps(mcp_tool_list())) < 9600 and len(MCP_SKILL) < 2000  # sent with every chat: kept short
+    assert len(json.dumps(mcp_tool_list())) < 10000 and len(MCP_SKILL) < 2000  # sent with every chat: kept short
     risky = "Remove-Item C:\\zehen-selftest-nothing.txt"  # checked, never run
     assert call("run_powershell", {"command": risky})[1] and call("run_powershell", {"command": risky, "confirm": "yes"})[1]
     assert call("run_powershell", {"command": risky, "confirm": True}) == (

@@ -5534,25 +5534,93 @@ def front_window_rect(h=None):
 
 
 def screen_shot(rect=None):
-    """A picture of the window in front as you see it, without ZEHEN's own pill, cards and buddy over it: where they
-    sit, the window's own picture shows through (PrintWindow), so she never reads herself and nothing is blacked out.
-    Only what no window picture covers is left blank.
+    """A picture of the window in front as you see it, without ZEHEN's own pill, cards and buddy over it (_hide_hud).
     ponytail: main monitor only; a window on a second screen is cropped to the first."""
-    from PIL import ImageDraw, ImageGrab
+    from PIL import ImageGrab
     rect = rect or front_window_rect()
     img = ImageGrab.grab(bbox=rect)
-    boxes = [b for b in list(_hud_boxes) if b[0] < rect[2] and b[2] > rect[0] and b[1] < rect[3] and b[3] > rect[1]]
-    if boxes:
-        h, r, under = front_hwnd() if sys.platform == "win32" else None, wintypes.RECT(), None
-        if h and ctypes.windll.user32.GetWindowRect(wintypes.HWND(h), ctypes.byref(r)):
-            under = window_image(h)
-        d = ImageDraw.Draw(img)
-        for x0, y0, x1, y1 in boxes:
-            d.rectangle([x0 - rect[0], y0 - rect[1], x1 - rect[0], y1 - rect[1]], fill="black")
-            a, b, c, e = max(x0, r.left, rect[0]), max(y0, r.top, rect[1]), min(x1, r.right, rect[2]), min(y1, r.bottom, rect[3])
-            if under is not None and c > a and e > b:
-                img.paste(under.crop((a - r.left, b - r.top, c - r.left, e - r.top)), (a - rect[0], b - rect[1]))
-    return img, rect
+    return (_hide_hud(img, rect) if _hud_boxes else img), rect
+
+
+def _hide_hud(img, rect, pad=3, ring=4):
+    """img (of the screen box rect) with her own pill, cards and buddy taken out, so she never reads herself and you
+    never see black boxes: the window under each shows through from its own picture (PrintWindow) where that picture
+    matches the screen beside it, row by row; where it doesn't (a Mica title bar, a video), the row is blended from
+    the screen just left and right of it. pad takes in the cards' edges."""
+    from PIL import Image
+    a = np.asarray(img.convert("RGB")).copy()
+    H, W = a.shape[:2]
+    boxes = sorted((max(int(x0) - pad - rect[0], 0), max(int(y0) - pad - rect[1], 0), min(int(x1) + pad - rect[0], W),
+                    min(int(y1) + pad - rect[1], H)) for x0, y0, x1, y1 in
+                   list(_hud_boxes) + ([tuple(_agent_box)] if len(_agent_box) == 4 else []))  # the buddy's things too
+    boxes = [b for b in boxes if b[2] > b[0] and b[3] > b[1]]
+    hud = np.zeros((H, W), bool)
+    for x0, y0, x1, y1 in boxes:
+        hud[y0:y1, x0:x1] = True
+    under, seen = np.zeros_like(a), np.zeros((H, W), bool)
+    h, r = front_hwnd() if sys.platform == "win32" and boxes else None, wintypes.RECT()
+    pic = window_image(h) if h and ctypes.windll.user32.GetWindowRect(wintypes.HWND(h), ctypes.byref(r)) else None
+    if pic is not None:  # the window's own picture, placed where it is on screen
+        pa, dx, dy = np.asarray(pic.convert("RGB")), r.left - rect[0], r.top - rect[1]
+        sx, sy, tx, ty = max(0, -dx), max(0, -dy), max(0, dx), max(0, dy)
+        w, ht = min(pa.shape[1] - sx, W - tx), min(pa.shape[0] - sy, H - ty)
+        if w > 0 and ht > 0:
+            under[ty:ty + ht, tx:tx + w], seen[ty:ty + ht, tx:tx + w] = pa[sy:sy + ht, sx:sx + w], True
+    for x0, y0, x1, y1 in boxes:  # left to right, so the screen just left of each box is clean
+        use = np.zeros(y1 - y0, bool)  # rows where the window's own picture is what the screen shows
+        if seen[y0:y1, x0:x1].all():
+            cols = np.r_[max(x0 - ring, 0):x0, x1:min(x1 + ring, W)]  # the screen just beside each row
+            valid = (seen & ~hud)[y0:y1][:, cols]
+            same = valid & (np.abs(a[y0:y1][:, cols].astype(np.int16) - under[y0:y1][:, cols]).max(axis=2) <= 8)
+            n = valid.sum(axis=1)
+            use = (n > 0) & (same.sum(axis=1) * 2 > n)
+        if not use.all():
+            side = lambda c0, c1: np.median(a[y0:y1, c0:c1].astype(np.float32), axis=1)  # noqa: E731 a 4 px strip: one stray pixel can't smear
+            left = side(max(x0 - 4, 0), x0) if x0 > 0 else None
+            right = side(x1, min(x1 + 4, W)) if x1 < W and not hud[y0:y1, x1:x1 + 4].any() else None
+            if left is None and right is None:
+                a[y0:y1, x0:x1] = a[~hud].mean(axis=0) if (~hud).any() else 0
+            else:
+                left, right = (right if left is None else left), (left if right is None else right)
+                t = np.linspace(0.0, 1.0, x1 - x0, dtype=np.float32)[None, :, None]
+                a[y0:y1, x0:x1] = np.rint(left[:, None] * (1 - t) + right[:, None] * t).astype(np.uint8)
+        a[y0:y1, x0:x1][use] = under[y0:y1, x0:x1][use]
+    return Image.fromarray(a)
+
+
+def _selftest_hide_hud():
+    """Her pill over a window's title bar (its own picture differs there) is blended away, her card over the page is
+    the page again, and nothing is ever black."""
+    from PIL import Image
+    shot = np.full((100, 200, 3), 40, np.uint8)
+    shot[:20] = (60, 50, 70)  # a tinted title bar
+    shot[:20, 80:120] = (250, 250, 250)  # her pill on it
+    shot[50:70, 40:90] = (0, 200, 220)  # her card on the page
+    page = np.full_like(shot, 40)
+    page[:20] = 10  # PrintWindow: no tint in the title bar
+    page[55, 40:90] = 200  # the page's own text under her card
+    real = globals()["window_image"], globals()["front_hwnd"], _hud_boxes[:]
+    globals()["window_image"], globals()["front_hwnd"] = (lambda h: Image.fromarray(page)), (lambda h=None: 0)
+    _hud_boxes[:], buddy = [(80, 0, 120, 20)], _agent_box[:]
+    _agent_box[:] = [40.5, 50.2, 89.6, 69.9]  # the buddy's box comes in fractions of a pixel
+    try:
+        globals()["front_hwnd"] = lambda h=None: None  # no window picture: both blended from their sides
+        a = np.asarray(_hide_hud(Image.fromarray(shot), (0, 0, 200, 100)))
+        assert (a[:20, 77:123] == (60, 50, 70)).all() and (a[47:73, 37:93] == 40).all()
+        if sys.platform == "win32":
+            globals()["front_hwnd"] = lambda h=None: 1
+            u32_rect = ctypes.windll.user32.GetWindowRect
+            ctypes.windll.user32.GetWindowRect = lambda h, p: 1  # the window at (0, 0)
+            try:
+                a = np.asarray(_hide_hud(Image.fromarray(shot), (0, 0, 200, 100)))
+            finally:
+                ctypes.windll.user32.GetWindowRect = u32_rect
+            assert (a[:20, 77:123] == (60, 50, 70)).all()  # the title bar: blended, not its black picture
+            assert (a[55, 40:90] == 200).all() and (a[60, 40:90] == 40).all()  # the page shows through, text and all
+        assert a.max(axis=2).min() > 0
+    finally:
+        globals()["window_image"], globals()["front_hwnd"] = real[:2]
+        _hud_boxes[:], _agent_box[:] = real[2], buddy
 
 
 def ocr(img, timeout=6.0):

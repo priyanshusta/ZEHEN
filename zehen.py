@@ -8226,6 +8226,13 @@ NEW_PICTURE = re.compile(r"\b(?:new|another|fresh|blank|separate|second)\s+(?:pa
                          r"paint|one|sketch|image)\b")
 DRAW_HERE = re.compile(r"\b(?:in|on|into|onto|to)\s+(?:(?:this|that|the same|the current|the open|my)\s+(?:one|paint|painting|picture|drawing|canvas|page|image|sketch|window|file)|the\s+(?:paint|painting|picture|drawing|canvas|image|sketch))\b"
                        r"|\b(?:in|on|into|onto|to)\s+(?:it|this|that)\s*$|\b(?:same|this|that|current)\s+(?:paint|painting|picture|drawing|canvas|sketch|image)\b|\bhere\b")
+DRAW_VERB = re.compile(r"\b(?:draw|sketch|doodle|paint)\b")  # with DRAW_JOB: a picture was asked for, not a file opened
+BUILD_3D = re.compile(r"\b(?:make|build|create|model|design|animate)\b.*\b(?:blender|3d)\b|"
+                      r"\b(?:blender|3d)\b.*\b(?:make|build|create|model|design|animate)\b")
+DRAW_ADD = ("Add to the picture already on the 1600 x 900 page (x right, y down). It has:\n{had}\nSend ONLY the new "
+            "shapes, coloured (fill= and color=), sized to match what's there and placed in empty space, never over "
+            "it. Add: ")
+DRAW_UNKNOWN = "(the user's own picture: you can't see it; keep the new shapes modest, to one side)"
 DRAW_EDIT = re.compile(r"\b(?:make|change|add|remove|erase|delete|move|put|replace|recolou?r|colou?r|fill|bigger|"
                        r"smaller|larger|darker|brighter|redraw|fix|improve|better|more|less|instead|without)\b")
 BASIC_SHAPE = re.compile(r"\b(?:circle|circles|square|squares|rectangle|triangle|line|lines|arrow|star|oval|ellipse|"
@@ -12706,6 +12713,13 @@ class Tracker:
         if not brain and self.cfg.get("ai_brain", "asked") == "always" and PC_JOB.search(fold(text)):
             brain = self._brain_app()  # brain mode always on: every PC task is planned by your app
         self._request = text  # what was asked, for a drawing that comes back too thin
+        if ((live := self._blender_live()) and DRAW_EDIT.search(fold(text))
+                and live["stem"] in window_text(u32.GetForegroundWindow())):  # "make it red" with her scene in front
+            self.steps = [{"text": self._describe("blender", text), "state": "doing"}]
+            self.steps_at = time.monotonic()
+            out = self._blender(text)  # that open scene, changed by script and saved there
+            self.steps[-1]["state"] = "fail" if out.startswith(STEP_FAILS) else "done"
+            return out.split(" | ")[0] if out.startswith("Sorry") else out[:1].upper() + out[1:] + "."
         windows = "; ".join(t[:40] for _, t in list_windows()[:10]) or "none"
         earlier = "".join(f"Earlier: {e}\n" for e in self.memory)  # so "now click the first one" makes sense
         known = "".join(f"The user told you to remember: {f}\n" for f in facts_about(text, k=3))  # "message my brother": who that is
@@ -12743,6 +12757,13 @@ class Tracker:
                 prev_acts = acts
                 if (meant := re.search(r'"think"\s*:\s*"([^"]{3,90})"', reply)) and acts:
                     self._say(meant[1][:1].upper() + meant[1][1:])  # the pill shows what it understood while it works
+                keys = any(k in ("press", "type", "click", "click_id", "click_text", "fill_id") for a in acts for k in a)
+                if not brain and keys and (any(k in ("focus_window", "switch", "open_app") and "blender" in str(v).lower()
+                                               for a in acts for k, v in a.items())
+                                           or ("blender" in window_text(u32.GetForegroundWindow()).lower()
+                                               and DRAW_EDIT.search(fold(text)))):
+                    trace("Blender by its keys refused: by script instead", acts)  # keys land in the wrong mode
+                    acts, done = [{"blender": text}], True
                 before = screen_fingerprint() if acts else None
                 out, step_ui_miss, failed_before = [], False, len(failed)
                 for a in acts:
@@ -12784,6 +12805,19 @@ class Tracker:
                     failed.clear()
                     done = False
                     out.append("Hint: element missed. Call ui_map or click_text to locate it accurately.")
+                ft = fold(text)
+                need = "blender" if BUILD_3D.search(ft) else "draw" if DRAW_VERB.search(ft) and DRAW_JOB.search(ft) else ""
+                if ((done or not acts) and need and not brain and not failed and not self.stop_now.is_set()
+                        and not any(k in ("draw", "blender") for a in executed for k in a)):
+                    trace("the plan forgot the", need, "for:", text[:60])  # "Drawing a house" said, only Paint opened
+                    executed.append({need: text if need == "blender" else ""})
+                    self.steps.append({"text": self._describe(need, ""), "state": "doing"})
+                    o = self._do(need, text if need == "blender" else "")  # an empty draw: written from your words
+                    self.steps[-1]["state"] = "fail" if str(o or "").startswith(STEP_FAILS) else "done"
+                    if o:
+                        out.append(o)
+                        if o.startswith(STEP_FAILS):
+                            failed.append(o)
                 if done or not acts or self.paused or self.stop_now.is_set() or any(o.startswith("choose:") for o in out):
                     break  # (several videos found: you choose, not the model)
                 state_note = ""
@@ -13193,7 +13227,7 @@ class Tracker:
         needed) with the pencil, the buddy showing "Drawing". A fist or the pause button stops it between strokes."""
         if isinstance(script, list):
             script = "\n".join(map(str, script))
-        shapes = fit_drawing(parse_draw(script))
+        shapes = parse_draw(script) if here else fit_drawing(parse_draw(script))  # added to a picture: where it was put
         if not shapes:
             return "nothing to draw: give shapes like 'circle 500 500 300'"
         # one pen: a newer drawing stops this one at its next stroke and waits for it (two at once scribble together)
@@ -13209,6 +13243,7 @@ class Tracker:
                 self._drawing = self.painting = False
         if not out.startswith("stopped"):
             self._drew_at = time.monotonic()
+            self._drawn = (getattr(self, "_drawn", []) if here else []) + shapes  # what's on her page now
         return out
 
     def _blender(self, what):
@@ -13340,7 +13375,8 @@ class Tracker:
             return False, (log[log.find("Traceback"):] if "Traceback" in log else log)[-1500:]
         (DATA / "blender").mkdir(parents=True, exist_ok=True)
         box = str(DATA / "blender" / stem.name)  # its inbox, answers and scene list: ZEHEN's, not in your folder
-        proc = subprocess.Popen([exe, str(out), "--python-expr", BLENDER_VIEW, "--", kit, box], cwd=str(folder))
+        proc = subprocess.Popen([exe, str(out), "--python-expr", BLENDER_VIEW, "--", kit, box], cwd=str(folder),
+                                creationflags=0x08000000)  # no black console beside it when she runs windowless
         self._blender_win = {"proc": proc, "stem": stem.name, "box": box, "blend": str(out)}
 
         def front():  # its window to the front once it's up (Windows may open it behind)
@@ -13710,12 +13746,15 @@ class Tracker:
         canvas = paint_canvas(front_window_rect(h), h)
         from PIL import ImageDraw, ImageGrab
         blank = False  # no white canvas at all: a picture fills it, so it's treated as yours
-        if canvas:
+        for _ in range(4 if canvas else 0):  # a Paint just opened may still be drawing itself: look again
             look = ImageGrab.grab(bbox=canvas).convert("L")
             for x0, y0, x1, y1 in list(_hud_boxes):  # her own panel over the canvas isn't a picture of yours
                 ImageDraw.Draw(look).rectangle([x0 - canvas[0], y0 - canvas[1], x1 - canvas[0], y1 - canvas[1]],
                                                fill=255)
-            blank = np.asarray(look).min() > 245
+            if blank := np.asarray(look).min() > 245:
+                break
+            time.sleep(0.5)
+            canvas = paint_canvas(front_window_rect(h), h) or canvas
         if not blank and not here and not (h == mine and not new and canvas):  # something of yours is in there: never draw over it, use a fresh Paint window
             before = set(app_windows("mspaint.exe"))
             m = search_apps(self.apps, "Paint", 1)
@@ -14244,6 +14283,18 @@ class Tracker:
                         v = better
                 except Exception:
                     pass  # the plan's own sketch is still drawn
+            if here and getattr(self, "_request", "") and not getattr(self, "_brain_active", None):
+                mine = time.monotonic() - getattr(self, "_drew_at", -1e9) < 1800  # her picture, so she knows what's on it
+                had = "\n".join(f"{k} {' '.join(str(round(x)) for x in n)} {w}".strip()
+                                for k, n, w in getattr(self, "_drawn", [])[-60:]) if mine else ""
+                try:
+                    add = chat(self.cfg, [{"role": "system", "content": DRAW_SYSTEM},
+                                          {"role": "user", "content": DRAW_ADD.format(had=had or DRAW_UNKNOWN)
+                                           + self._request}], self._say)
+                    if parse_draw(add):
+                        v = add
+                except Exception:
+                    pass  # the plan's own shapes are still added
             return self._draw(v, new=bool(NEW_PICTURE.search(fold(getattr(self, "_request", "")))), here=here)
         if kind == "look":  # brain mode: the app wants to see the screen; it gets a picture with the next round
             self._brain_look = True
@@ -23610,6 +23661,27 @@ def selftest():
         assert ht._agent("get my music app going please") == "Opened Spotify."   # not a blind "Done."
         assert ht._agent("get the zzz thing going for me") == "I couldn't find zzz."  # honest when it fails
         assert ht._agent("blah blah more words here") == ""                            # nothing to do: silence
+        did, ht._do = [], lambda kind, v: (did.append((kind, v)), "opened Paint" if kind == "open_app" else "drew 9 shapes")[1]
+        script2 = iter(['{"say": "Drawing a house.", "do": [{"open_app": "Paint"}], "done": true}',
+                        '{"say": "Opened Paint.", "do": [{"open_app": "Paint"}], "done": true}',
+                        '{"say": "Building it.", "do": [], "done": true}'])
+        ht._agent("open paint and draw a house with a sun")
+        assert did == [("open_app", "Paint"), ("draw", "")], did  # it said drawing, sent only Paint: she draws it
+        ht._agent("open paint")
+        assert did[2:] == [("open_app", "Paint")], did  # just Paint: nothing drawn
+        ht._agent("make a red car in blender")
+        assert did[3:] == [("blender", "make a red car in blender")], did
+        assert not BUILD_3D.search("open blender") and not DRAW_VERB.search("open my drawing")
+        script2 = iter(['{"say": "Robot now red.", "do": [{"focus_window": "Blender"}, {"press": "shift+a"}, '
+                        '{"type": "UV Sphere"}], "done": true}'])
+        ht._agent("make the robot red and give it two big eyes")
+        assert did[4:] == [("blender", "make the robot red and give it two big eyes")], did  # never Blender's keys
+        real_wt, ht._blender_live = window_text, lambda: {"stem": "a-robot-0400"}
+        ht._blender, globals()["window_text"] = (lambda what: f"changed it in Blender: {what}"), lambda h: "a-robot-0400 - Blender"
+        try:
+            assert ht._agent("make it blue") == "Changed it in Blender: make it blue."  # her scene in front: straight there
+        finally:
+            globals()["window_text"] = real_wt
     finally:
         globals()["chat"] = chat_before
     quiet_t = Tracker(None, {}, start=False)

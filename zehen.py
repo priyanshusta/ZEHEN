@@ -1984,17 +1984,27 @@ Chat, questions, advice, jokes and facts: answer in "say" and leave "do" empty. 
 PLEASANT = {"thank you", "thanks", "thank you so much", "thanks a lot", "ok", "okay", "cool", "nice", "great", "good", "awesome",
             "perfect", "bye", "goodbye", "that's all", "no thanks", "fine", "alright", "got it", "hmm", "yes", "no",
             "yeah", "yep", "nope", "sure", "right", "oh", "wow", "hello", "hi", "hey"}
+_CMD_AT = r"(?:^|[;|&({\n]|\bcmd(?:\.exe)?\s+/[ck])\s*[\"']?"  # where a command starts: "press del" or *.del is no del
+_DEL = (r"(?:\b(?:remove-item|rmdir)\b|" + _CMD_AT + r"(?:rm|ri|del|erase|rd)\b"  # Remove-Item and its aliases
+        r"|(?:\.|::)delete(?:file|directory)?\s*\()")  # [IO.File]::Delete(...), (Get-Item x).Delete()
+_WIN = r"(?:\b[a-z]:[\\/]windows|\$env:(?:windir|systemroot)|%(?:windir|systemroot)%)"
+_END = r"(?=[\"'\s;|),]|$)"  # the path ends here: C:\Windows itself, not C:\Windows\Temp\x.log
 BLOCKED_PATTERNS = [
     (r"\b(format[- ]volume|clear-disk|initialize-disk)\b|format\s+[a-z]:", "Disk format commands are blocked for system safety"),
-    (r"remove-item\s+.*[cC]:\\(windows|system32|\*|\s*$)|rmdir\s+/[sS]\s+.*[cC]:\\(windows|system32)?$", "Critical system directory deletion is blocked"),
-    (r"set-mppreference\s+-disablerealtime|disableantispyware", "Modifying system security and antivirus policies is blocked"),
-    (r"remove-item.*[cC]:\\users\\?\*", "Bulk user directory deletion is blocked"),
+    (_DEL + r"[^;|\n]*?(?:" + _WIN + r"[\\/](?:system32|syswow64)\b|(?:" + _WIN + r"|\bc:)[\\/]?\*?" + _END + ")",
+     "Critical system directory deletion is blocked"),
+    (r"\b(?:set|add)-mppreference\b[^;|\n]*\s-(?:exclusion|disable\w*\b(?!\s*:?\s*(?:\$false|0)\b))|disableantispyware",
+     "Modifying system security and antivirus policies is blocked"),  # turning protection back on is fine
+    (_DEL + r"[^;|\n]*?(?:\b[a-z]:[\\/]users|\$env:userprofile|%userprofile%)(?:[\\/]?\*|[\\/]?" + _END + ")",
+     "Bulk user directory deletion is blocked"),
 ]
 
 CONFIRM_PATTERNS = [
-    (r"\b(remove-item|del|rmdir|rd|erase|clear-content)\b", "delete files or directories"),
-    (r"\b(stop-computer|restart-computer|shutdown(\.exe)?\s+/[sSrR])\b", "shutdown or restart the computer"),
-    (r"\b(stop-process|taskkill(\.exe)?)\b", "terminate running processes"),
+    (_DEL + r"|\bclear-content\b", "delete files or directories"),
+    (r"\bclear-recyclebin\b", "empty the recycle bin"),
+    (r"\b(?:stop-computer|restart-computer)\b|\bshutdown(?:\.exe)?\b[^;|&\n]*\s[/-](?:[srpgl]|sg)\b",
+     "shutdown or restart the computer"),  # /s /r /p /g /l /sg, or -s; not /a (abort)
+    (r"\b(?:stop-process|taskkill(?:\.exe)?|tskill)\b|" + _CMD_AT + r"(?:kill|spps)\b|\.kill\s*\(", "terminate running processes"),
 ]
 
 
@@ -2912,11 +2922,12 @@ def parse_plan(text):
     if "{" not in text:
         return text[:200], [], True  # it just talked: that is the answer
     try:
-        plan = json.loads(text[text.index("{"):text.rindex("}") + 1])
+        plan = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]  # the first whole plan wins; a second is ignored
         do = plan.get("do", [])
         do = [do] if isinstance(do, dict) else do if isinstance(do, list) else []
         acts = [a for a in do if isinstance(a, dict) and len(a) == 1]
-        say, done = str(plan.get("say", "")), plan.get("done", True) is not False
+        say = str(plan.get("say", ""))
+        done = str(plan.get("done", True)).strip().lower() not in ("false", "no", "0", "not yet")  # "false" in quotes too
     except (ValueError, AttributeError, TypeError):
         m = re.search(r'"say"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
         say = m[1].replace('\\"', '"').replace("\\n", " ") if m else ""
@@ -4148,7 +4159,8 @@ def _quick_one(t, text, apps, guides=()):
         return "Tab " + m[1], [{"press": "ctrl+" + m[1]}]
     if m := re.fullmatch(r"(?:(?:switch|go|jump|change|move)(?: back)? to|(?:open|show(?: me)?|select|find|focus))(?: the| my)? (.+?) tab", t):
         return "Switching to the " + m[1] + " tab", [{"tab": m[1]}]
-    if m := re.fullmatch(r"(?:switch|jump|change|move|alt tab)(?: back)? to (?:the )?(.+?)(?: window| app)?", t):
+    if m := re.fullmatch(r"(?:switch|jump|change|move|alt tab)(?: back)? to (?:the )?(.+?)(?: window| app)?"
+                         r"(?: from now on| for now| instead)?", t):  # "from now on" is when, not part of the name
         return "Switching to " + m[1], [{"switch": m[1]}]
     if m := re.fullmatch(r"(?:open|show|go to)(?: me)?(?: my| the)? (desktop|downloads|documents|pictures|music|videos)(?: folder)?", t):
         return "Opening " + m[1], [{"open_folder": m[1]}]
@@ -4229,7 +4241,8 @@ def quick_command(text, apps, guides=None):
     got = one(text)
     if got and got[1] and (next(iter(got[1][0])) in ("type", "search_web") or got[0].startswith("Searching")):
         return got  # "type cats and dogs", "search youtube for salt and pepper": the "and" belongs to what you said
-    parts = [p for p in re.split(r"\s*,\s*|\s+and then\s+|\s+then\s+|\s+and\s+", text.strip(" .")) if p.strip()]
+    parts = [p for p in re.split(r"\s*,\s*(?:(?:and\s+)?then\s+|and\s+)?|\s+and then\s+|\s+then\s+|\s+and\s+",  # ", then"
+                                 text.strip(" .")) if p.strip()]
     steps = [one(p) for p in parts] if len(parts) > 1 else []
     if not (steps and all(steps)):
         return got
@@ -5780,17 +5793,35 @@ def wa_row_is(row, who):
     return bool(who.strip()) and wa_row_score(row, who) >= 0.8
 
 
+YES_FILLER = {"it", "that", "this", "now", "please", "yes", "go", "ahead", "her", "him", "them", "here", "there",
+              "ok", "okay", "sure", "right", "away", "then", "the", "message", "mail", "email"}  # "call here": the ear's "call her"
+
+
 def yes_no(t):
     """Your answer to "send it?": "yes", "no" or "" (something else). Short, and may carry a greeting or a stray word
     the ear added ("hello call here")."""
     w = re.sub(r"^(?:(?:hello|hi|hey)\s+)+", "", t.lower()).split()
     if not w or len(w) > 4:
         return ""
-    if " ".join(w) in YES_GO or (w[0] in ("send", "call", "save", "book", "yes", "yeah", "yep", "confirm") and len(w) <= 3):
-        return "yes"
+    if " ".join(w) in YES_GO or (w[0] in ("yes", "yeah", "yep", "confirm") and len(w) <= 3) or (
+            w[0] in ("send", "call", "save", "book") and len(w) <= 3 and set(w[1:]) <= YES_FILLER):
+        return "yes"  # "send it", "call her": a yes. "call Dad", "save the file": something new, never a yes
     if " ".join(w) in NO_GO or w[0] in ("no", "nope", "cancel", "don't", "dont", "stop"):
         return "no"
     return ""
+
+
+STOP_HALT = {"stop", "stop it", "stop that", "stop drawing", "stop painting", "cancel", "cancel it", "cancel that"}
+STOP_SHUSH = {"stop", "shut up", "be quiet", "quiet", "silence", "stop talking", "enough", "that's enough", "hush",
+              "never mind", "nevermind", "cancel that", "cancel", "stop waiting", "stop watching", "stop thinking",
+              "stop it", "stop that", "cancel it"}
+
+
+def stop_words(t, pending=False):
+    """(halt, shush) for what was said: halt stops a drawing at its next stroke, shush stops her talking, scrolling
+    and an AI job. A bare "cancel" while a risky step waits for a yes answers that step instead."""
+    t = re.sub(r"^(?:(?:okay|ok|now|please|hey|alright|just|zehen)\s+)+", "", t)
+    return t in STOP_HALT, t in STOP_SHUSH and not (t == "cancel" and pending)
 
 
 CLEAR_DRAWING = re.compile(r"(?:please |now |just |can you |okay |ok )*(?:delete|delet|clear|erase|wipe|remove|clean)"
@@ -6324,7 +6355,9 @@ def web_wait(h, cancel=None, step=lambda s: None, timeout=600):
 CODE_JOB = re.compile(
     r"\b(?:fix|debug|build|create|make|write|code|refactor|implement|develop|add|deploy|optimi[sz]e|review)\b.*\b(?:bugs?|"
     r"errors?|crash(?:es)?|app|application|website|web ?app|landing page|function|script|program|code|api|feature|tests?|"
-    r"repo|repository|game|component|database|backend|frontend|server|extension|bot|class|endpoint|pull request)\b")
+    r"repo|repository|game|component|database|backend|frontend|server|extension|bot|endpoint|pull request|"
+    r"(?:python|java|javascript|js|typescript|ts|kotlin|swift|c\+\+|c#|php|ruby|rust|go) class(?:es)?|"
+    r"class(?:es)? (?:that|which|named|called|with (?:a )?methods?))\b")  # "for my class" is school, not code
 THINK_JOB = re.compile(
     r"^(?:please |can you |could you )?(?:write|draft|compose|rewrite|brainstorm|outline|plan|analy[sz]e|research|"
     r"compare|summari[sz]e|proofread|critique)\b.*\b(?:email|mail|letter|essay|story|poem|blog|post|article|report|"
@@ -10087,12 +10120,10 @@ class Tracker:
             save_config(self.cfg)
             return {"best": "Okay. Your apps use their strongest model now.", "fast": "Okay. Your apps use their quickest model now.",
                     "auto": "Okay. Quick model for questions, strongest for code."}[mode]
-        t_stop = re.sub(r"^(?:(?:okay|ok|now|please|hey|alright|just|zehen)\s+)+", "", t)
-        if t_stop in ("stop", "stop it", "stop that", "stop drawing", "stop painting", "cancel", "cancel it", "cancel that"):
+        halt, shush = stop_words(t, self.pending_action is not None)
+        if halt:
             self.stop_now.set()  # a drawing on another thread stops at its next stroke
-        if t_stop in ("stop", "shut up", "be quiet", "quiet", "silence", "stop talking", "enough", "that's enough", "hush",
-                      "never mind", "nevermind", "cancel that", "cancel", "stop waiting", "stop watching", "stop thinking",
-                      "stop it", "stop that", "cancel it") and not (t_stop == "cancel" and self.pending_action is not None):
+        if shush:
             if self.voice:
                 self.voice.shush()
             if auto_scroll("off") == "stopped scrolling":
@@ -10931,7 +10962,7 @@ class Tracker:
 
     def _remind(self, rest, before=""):
         start, _, left = parse_when(rest)
-        task = re.sub(r"^(?:to|that|about|of|for)\s+", "", left).strip(" ,.")
+        task = re.sub(r"^(?:(?:to|that|about|of|for)\s+)+", "", left).strip(" ,.")  # "for tomorrow at 9 to pay": "for to"
         if not start:
             return "When should I remind you? Say a time, like at 5 pm or in 10 minutes."
         if not task and len(before.split()) >= 2:  # what you said before "remind me" is what to remember
@@ -18501,7 +18532,10 @@ MCP_STOP_S = 20.0  # after Esc, jobs from AI apps are refused this long, with a 
 
 
 MCP_RUNS = {".exe", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msi", ".msp",
-            ".lnk", ".scr", ".hta", ".reg", ".py", ".pyw", ".cpl", ".jar", ".url"}  # open_file never runs programs
+            ".lnk", ".scr", ".hta", ".reg", ".py", ".pyw", ".cpl", ".jar", ".url",  # open_file never runs programs:
+            ".pif", ".msc", ".appref-ms", ".application", ".chm", ".scf", ".settingcontent-ms", ".inf", ".sct",
+            ".vb", ".ws", ".wsc", ".psm1", ".psd1", ".ps1xml", ".msh", ".msh1", ".msh2", ".mshxml", ".shb", ".shs",
+            ".gadget", ".diagcab", ".msix", ".msixbundle", ".appx", ".appxbundle", ".xll"}  # scripts and installers too
 
 
 def mcp_path(p, work):
@@ -18928,7 +18962,7 @@ GOLDEN_ROUTES = json.loads(r"""{
     "what's the weather in mumbai tomorrow": {"quick": ["Checking the weather", [{"search_web": "weather in mumbai tomorrow"}]]},
     "play lofi beats on youtube": {"quick": ["Playing lofi beats", [{"open_url": "https://www.youtube.com/results?search_query=lofi%20beats"}, {"wait": "4.5"}, {"play": "1"}]]},
     "open notepad and then type hello world": {"quick": ["Opening Notepad, then typing", [{"open_app": "Notepad"}, {"wait": "3.5"}, {"type": "hello world"}]]},
-    "open notepad, then type hello world": {},
+    "open notepad, then type hello world": {"quick": ["Opening Notepad, then typing", [{"open_app": "Notepad"}, {"wait": "3.5"}, {"type": "hello world"}]]},
     "go back and then scroll down": {"quick": ["Go back, then scrolling down", [{"press": "alt+left"}, {"scroll": "down 6"}]]},
     "open github and scroll down": {"quick": ["Opening github, then scrolling down", [{"open_url": "https://github.com"}, {"wait": "3.5"}, {"scroll": "down 6"}]]},
     "open whatsapp and click on search": {"quick": ["Opening WhatsApp, then text box", [{"open_app": "WhatsApp"}, {"wait": "3.5"}, {"focus_input": "search"}]]},
@@ -18938,13 +18972,13 @@ GOLDEN_ROUTES = json.loads(r"""{
     "what's 7 divided by 2": {"quick": ["It's 3.5.", []]},
     "100 minus 1 plus 5": {"quick": ["It's 104.", []]},
     "use Claude": {"switch": "claude"},
-    "switch to Gemini from now on": {"quick": ["Switching to gemini from now on", [{"switch": "gemini from now on"}]], "switch": "gemini"},
+    "switch to Gemini from now on": {"quick": ["Switching to gemini", [{"switch": "gemini"}]], "switch": "gemini"},
     "go back to hybrid": {"switch": "hybrid"},
     "use antigravity": {"switch": "antigravity"},
     "use auto mode": {"switch": "hybrid"},
     "ask Claude to write a cover letter for a design job": {"route": ["claude", "write a cover letter for a design job", true]},
     "tell Antigravity to fix the failing tests": {"route": ["antigravity", "fix the failing tests", true]},
-    "write an essay about climate change for my class": {"route": ["antigravity", "write an essay about climate change for my class", false]},
+    "write an essay about climate change for my class": {"route": ["claude", "write an essay about climate change for my class", false]},
     "build a landing page for my bakery": {"route": ["antigravity", "build a landing page for my bakery", false]},
     "Claude, what's a good name for a cat": {"route": ["claude", "what's a good name for a cat", true]},
     "explain how vaccines work": {},
@@ -18992,7 +19026,7 @@ GOLDEN_ROUTES = json.loads(r"""{
     "Rahul's email is rahul dot sharma at gmail dot com": {"comm": {"kind": "save", "who": "Rahul", "v": "rahul dot sharma at gmail dot com"}},
     "email Rahul saying the invoice is ready": {"comm": {"kind": "mail", "who": "Rahul", "msg": "the invoice is ready"}},
     "hang up": {"comm": {"kind": "hangup"}},
-    "Hey Zehen, call Dad": {"wake": "call Dad", "comm": {"kind": "wcall", "video": "", "who": "Dad"}, "yes_no": "yes"},
+    "Hey Zehen, call Dad": {"wake": "call Dad", "comm": {"kind": "wcall", "video": "", "who": "Dad"}},
     "Rahul ko message karo ki main aa raha hoon": {"comm": {"kind": "wmsg", "who": "Rahul", "msg": "main aa raha hoon"}},
     "Dad ko whatsapp pe message karo ki khana ready hai": {"comm": {"kind": "wmsg", "who": "Dad", "msg": "khana ready hai"}},
     "हे ज़ेहन, यूट्यूब खोलो": {"wake": "यूट्यूब खोलो"},
@@ -19017,8 +19051,8 @@ GOLDEN_PLANS = json.loads(r"""[
     ["{\"say\": \"Hmm.\", \"do\": \"open_app Spotify\"}", ["Hmm.", [], true]],
     ["{\"say\": \"Waiting.\", \"do\": [{\"wait\": 2}, {\"wait\": \"2\"}]}", ["Waiting.", [{"wait": "2"}], true]],
     ["{\"say\": \"On it.\", \"do\": [{\"launch_rocket\": \"now\"}, {\"press\": \"enter\"}]}", ["On it.", [{"press": "enter"}], true]],
-    ["{\"say\": \"Step one.\", \"do\": [], \"done\": \"false\"}", ["Step one.", [], true]],
-    ["{\"say\": \"a\", \"do\": []} {\"say\": \"b\", \"do\": [{\"press\": \"enter\"}]}", ["a", [{"press": "enter"}], true]],
+    ["{\"say\": \"Step one.\", \"do\": [], \"done\": \"false\"}", ["Step one.", [], false]],
+    ["{\"say\": \"a\", \"do\": []} {\"say\": \"b\", \"do\": [{\"press\": \"enter\"}]}", ["a", [], true]],
     ["{\"say\": \"Opening YouTube and searching\", \"do\": [{\"open_url\": \"https://www.youtube.com\"}, {\"wait\": \"3\"", ["Opening YouTube and searching", [{"open_url": "https://www.youtube.com"}], true]],
     ["{'say': 'Hi', 'do': []}", ["Sorry, I couldn't work that one out.", [], true]],
     ["{\"do\": [{\"press\": \"enter\"}]}", ["", [{"press": "enter"}], true]],
@@ -19045,6 +19079,28 @@ def _selftest_golden_planner():
     assert not bad, "planner parsing changed:\n" + "\n".join(f"  {r!r}: {g}\n    was {w}" for r, g, w in bad)
 
 
+GOLDEN_STOPS = json.loads(r"""[
+    ["stop", false, [true, true]],
+    ["okay stop", false, [true, true]],
+    ["please just stop it", false, [true, true]],
+    ["stop drawing", false, [true, false]],
+    ["shut up", false, [false, true]],
+    ["zehen be quiet", false, [false, true]],
+    ["never mind", false, [false, true]],
+    ["cancel", false, [true, true]],
+    ["cancel", true, [true, false]],
+    ["cancel that", true, [true, true]],
+    ["stop the music", false, [false, false]],
+    ["don't stop", false, [false, false]],
+    ["stop watching youtube", false, [false, false]]
+]""")  # [said, a risky step waiting for yes, [halt, shush]]
+
+
+def _selftest_golden_stops():
+    bad = [(t, p, g, w) for t, p, w in GOLDEN_STOPS if (g := list(stop_words(t, p))) != w]
+    assert not bad, "stop words changed:\n" + "\n".join(f"  {t!r} pending={p}: {g}\n    was {w}" for t, p, g, w in bad)
+
+
 def _selftest_golden_safety():
     """Each blocked and confirm pattern catches what it is for and lets a harmless look-alike through; the MCP file
     sandbox, open_file and the confirm: true gate hold. Checked, never run."""
@@ -19053,17 +19109,26 @@ def _selftest_golden_safety():
     examples = [  # in the order of the two lists: (what it must catch, a harmless one it must let through)
         (["Format-Volume -DriveLetter D", "format d: /q", "Initialize-Disk 1", "Clear-Disk -Number 2 -RemoveData"],
          ["Get-Volume", "Get-Date | Format-Table", "Get-Disk"]),
-        (["Remove-Item -Recurse -Force C:\\Windows", "Remove-Item C:\\*", "Remove-Item -Force C:\\", "rmdir /s /q C:\\Windows"],
-         ["Remove-Item D:\\builds\\old -Recurse", "Get-ChildItem C:\\Windows"]),
-        (["Set-MpPreference -DisableRealtimeMonitoring $true", "reg add HKLM\\x /v DisableAntiSpyware /d 1"],
-         ["Get-MpPreference", "Get-MpComputerStatus"]),
-        (["Remove-Item -Recurse C:\\Users\\*", "Remove-Item C:\\Users*"], ["Get-ChildItem C:\\Users\\*"]),
+        (["Remove-Item -Recurse -Force C:\\Windows", "Remove-Item C:\\*", "Remove-Item -Force C:\\", "rmdir /s /q C:\\Windows",
+          "rm C:\\Windows -Recurse", "ri -Recurse -Force C:\\Windows\\System32", "rm $env:windir -r",
+          "[IO.File]::Delete('C:\\Windows\\System32\\hal.dll')", "cmd /c rd /s /q C:\\"],
+         ["Remove-Item D:\\builds\\old -Recurse", "Get-ChildItem C:\\Windows", "Remove-Item C:\\Windows\\Temp\\x.log"]),
+        (["Set-MpPreference -DisableRealtimeMonitoring $true", "reg add HKLM\\x /v DisableAntiSpyware /d 1",
+          "Set-MpPreference -ExclusionPath C:\\", "Add-MpPreference -ExclusionProcess x.exe"],
+         ["Get-MpPreference", "Get-MpComputerStatus", "Set-MpPreference -DisableRealtimeMonitoring $false"]),
+        (["Remove-Item -Recurse C:\\Users\\*", "Remove-Item C:\\Users*", "rm -r $env:USERPROFILE"],
+         ["Get-ChildItem C:\\Users\\*", "Remove-Item C:\\Users\\me\\Desktop\\a.txt"]),
         (["Remove-Item notes.txt", "del /q build\\*.obj", "rd /s /q build", "erase a.tmp", "Clear-Content app.log",
-          "rmdir old"], ["Get-Content notes.txt", "Write-Output model", "Get-ChildItem -Recurse"]),
-        (["Stop-Computer -Force", "Restart-Computer", "shutdown /s /t 0", "shutdown.exe /r /t 60"],
-         ["shutdown /a", "Get-ComputerInfo"]),
-        (["Stop-Process -Name notepad", "taskkill /im notepad.exe /f", "taskkill.exe /pid 4242"],
-         ["Get-Process", "Start-Process notepad"])]
+          "rmdir old", "rm notes.txt", "ri old -Recurse", "Get-ChildItem *.tmp | rm", "[IO.File]::Delete('a.txt')",
+          "Remove-Item C:\\Windows\\Temp\\x.log"],
+         ["Get-Content notes.txt", "Write-Output model", "Get-ChildItem -Recurse", "Write-Output 'press del to remove it'",
+          "Get-ChildItem *.del"]),
+        (["Clear-RecycleBin -Force"], ["Get-ChildItem"]),
+        (["Stop-Computer -Force", "Restart-Computer", "shutdown /s /t 0", "shutdown.exe /r /t 60", "shutdown -s -t 0",
+          "shutdown /p"], ["shutdown /a", "Get-ComputerInfo"]),
+        (["Stop-Process -Name notepad", "taskkill /im notepad.exe /f", "taskkill.exe /pid 4242", "kill 4242",
+          "spps -Name notepad", "Get-Process notepad | kill", "(Get-Process notepad).Kill()"],
+         ["Get-Process", "Start-Process notepad", "Write-Output 'killed it'"])]
     assert len(examples) == len(patterns), "every new pattern needs its examples here"
     for (verdict, pat, why), (hits, misses) in zip(patterns, examples):
         for cmd in hits:  # the first pattern that matches decides, and a blocked one wins over a confirm

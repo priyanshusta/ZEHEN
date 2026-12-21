@@ -958,8 +958,12 @@ def type_text(text):
     (edit_insert); anything else gets it as Unicode keys in one SendInput burst, which browsers, Electron and
     Windows' own XAML boxes take whole (449 characters of Hindi, accents and symbols, not one lost)."""
     if sys.platform == "win32":
-        if not edit_insert(text):
-            _send([(1, 0, u, f) for u, f in unicode_events(text)])
+        tries = 30 if process_exe(u32.GetForegroundWindow()) == "notepad.exe" else 1
+        while not edit_insert(text):  # a Notepad just opened gives its page the focus a moment later: keys sent
+            tries -= 1  # before then come out repeated ('Waves hhhhhhh'), so it waits for the page (up to 3 s)
+            if not tries:
+                return _send([(1, 0, u, f) for u, f in unicode_events(text)])
+            time.sleep(0.1)
     else:
         pyautogui.write(text, interval=0.015)
 
@@ -4589,7 +4593,8 @@ def site_search(t, apps):
             if site == "spotify" and any(fold(a[0]) == "spotify" for a in apps):  # the app, not the web player
                 return f"Searching Spotify for {q}", [{"open_url": "spotify:search:" + urllib.parse.quote(q)}]
             name = {"youtube": "YouTube", "github": "GitHub", "linkedin": "LinkedIn"}.get(site, site.title())
-            return f"Searching {name} for {q}", [{"open_url": SEARCH_SITES[site] + urllib.parse.quote(q)}]
+            base = f"https://www.amazon.{AMAZON_TLD.get(region_cc(), 'com')}/s?k=" if site == "amazon" else SEARCH_SITES[site]
+            return f"Searching {name} for {q}", [{"open_url": base + urllib.parse.quote(q)}]  # your country's Amazon
     return None
 
 
@@ -8044,6 +8049,9 @@ def cut(ob, *cutters):
         k.hide_render, k.display_type = True, "WIRE"
         k.hide_set(True) if bpy.context.view_layer.objects.get(k.name) else None
     return ob
+
+
+sphere, cube, cylinder, cone = ball, box, cyl, lambda name, r=0.5, depth=1.0, **kw: cyl(name, r, depth, r2=0, **kw)
 '''
 BLENDER_SYSTEM = """You are a 3D artist who writes Blender 4 Python. Reply with ONLY the script, no prose.
 Build what is asked so it looks real: its true shape and proportions in metres (Z up, the ground at z=0, X forward),
@@ -8066,8 +8074,9 @@ ground(size, m)   sky("#a9cdea")   sun(energy=4, rot=(50, 10, 35))   camera(at, 
   (follow=an object: the camera rides along, at and look are then relative to it)
 frames(240)   key(ob, frame, location=(...), rotation=(...), scale=(...))   spin(ob, "Y", turns)   keys are linear
 How: shape each thing from several parts (loft and extrude for bodies, lathe for round things, cut for openings),
-name every part, group what moves together and animate the group, 10 to 80 parts. Never edit mode, bpy.ops,
-saving or quitting.
+name every part, group what moves together and animate the group, 10 to 80 parts. Characters, animals and robots:
+rounded bodies (ball, loft, lathe), a face on the front (+X) with eyes, jointed limbs (tube, cyl), never a stack of
+plain boxes. Never edit mode, bpy.ops, saving or quitting.
 Example, a red sports car driving down a road:
 # Example: a sports car driving down a road, chase camera
 frames(240)
@@ -10113,6 +10122,21 @@ SHOPS = {"amazon": "https://www.amazon.{tld}/s?k={q}", "flipkart": "https://www.
          "best buy": "https://www.bestbuy.com/site/searchpage.jsp?st={q}"}
 AMAZON_TLD = {"91": "in", "44": "co.uk", "49": "de", "33": "fr", "39": "it", "34": "es", "81": "co.jp", "61": "com.au",
               "971": "ae", "65": "sg", "1": "com"}  # your country's Amazon, from your phone code
+ISO_CC = {"IN": "91", "GB": "44", "DE": "49", "FR": "33", "IT": "39", "ES": "34", "JP": "81", "AU": "61", "AE": "971",
+          "SG": "65", "US": "1", "CA": "1"}
+
+
+@functools.lru_cache(maxsize=1)
+def region_cc():
+    """Your country's phone code from Windows' region ("IN" -> "91"): your country's Amazon, phone numbers; "91" if
+    Windows won't say."""
+    buf = ctypes.create_unicode_buffer(8)
+    with contextlib.suppress(Exception):
+        if ctypes.windll.kernel32.GetUserDefaultGeoName(buf, 8):
+            return ISO_CC.get(buf.value.upper(), "91")
+    return "91"
+
+
 STORES = r"amazon|flipkart|ebay|walmart|target|best ?buy"
 CART = r"(?:to|in|into|in to)\s+(?:my\s+|the\s+)?(?:shopping\s+)?(?:cart|basket|bag|trolley)"
 SHOP = re.compile(r"(?:(?:please|can you|could you|hey|now)\s+)*(?:"
@@ -12430,7 +12454,7 @@ class Tracker:
                 else:
                     store = want["store"]
                     self._say(f"Looking on {store.title()} for {fit(item, 26)}")
-                    port, page = web_open(shop_url(store, item, self.cfg.get("country_code", "91")))
+                    port, page = web_open(shop_url(store, item, (self.cfg.get("country_code") or region_cc())))
                     prods = web_products(port, page)
                     i = pick_product(prods, item, best)
                     if i is None:
@@ -12773,11 +12797,30 @@ class Tracker:
                     acts, done = [{"blender": text}], True
                 before = screen_fingerprint() if acts else None
                 out, step_ui_miss, failed_before = [], False, len(failed)
+                opened = None  # (what was in front, the app) after an open_app: keys must land in that app
                 for a in acts:
                     kind, v = next(iter(a.items()))
                     if kind == "type" and typed_answer(text, v):  # an answer typed into your window: said instead
                         say, done = str(v), True
                         break
+                    if kind == "focus_window" and search_apps(self.apps, str(v), 1):  # "open notepad and..." planned
+                        titles = [t for _, t in list_windows()]  # as a switch, but it isn't open: it opens
+                        if not any(fold(str(v)) in fold(t) for t in titles) and best_match(str(v), titles) is None:
+                            kind, a = "open_app", {"open_app": v}
+                    if kind in ("type", "press") and opened:
+                        fg = u32.GetForegroundWindow()
+                        if fg == opened[0] and fold(opened[1]) not in fold(window_text(fg)):
+                            failed.append(f"no {opened[1]} window came to the front, so I typed nothing")
+                            break  # never into the window that was in front (yours, or this chat)
+                        if kind == "type" and process_exe(fg) == "notepad.exe" and not window_text(fg).lstrip(
+                                "*").startswith(("Untitled", "Notepad")):
+                            pyautogui.hotkey("ctrl", "n")  # Notepad brought back your notes: hers go in a new tab
+                            time.sleep(0.6)
+                        opened = None
+                    if kind == "open_app":
+                        opened = (u32.GetForegroundWindow(), str(v))
+                    elif kind in ("focus_window", "switch", "tab"):
+                        opened = None
                     executed.append(a)
                     self._say(self._describe(kind, v))  # shows in the pill while it works: what she is doing right now
                     if kind != "wait":
@@ -13429,7 +13472,7 @@ class Tracker:
         """A saved email or number for a name (or the address / number itself, when that's what you said)."""
         if field == "email" and (e := spoken_email(who)):
             return e
-        if field == "phone" and (n := phone_digits(who, self.cfg.get("country_code", "91"))):
+        if field == "phone" and (n := phone_digits(who, (self.cfg.get("country_code") or region_cc()))):
             return n
         return self.cfg.get("contacts", {}).get(contact_key(who), {}).get(field)
 
@@ -13456,7 +13499,7 @@ class Tracker:
                 digits = re.sub(r"\D", "", c["v"])
                 return (f"I heard {len(digits)} digits, {' '.join(digits)}. Say {name}'s number again, all of it."
                         if len(digits) >= 5 else f"That doesn't sound like an email address or a phone number for {name}.")
-            value = spoken_email(c["v"]) or phone_digits(c["v"], self.cfg.get("country_code", "91"))
+            value = spoken_email(c["v"]) or phone_digits(c["v"], (self.cfg.get("country_code") or region_cc()))
             book = self.cfg.setdefault("contacts", {})
             book.setdefault(contact_key(who), {})[field] = value
             save_config(self.cfg)
@@ -14308,7 +14351,13 @@ class Tracker:
             return "screenshot attached next round"
         if kind == "open_app":
             if m := search_apps(self.apps, v, 1):
+                before = u32.GetForegroundWindow()
                 launch(m[0][1])
+                if fold(m[0][0]) not in fold(window_text(before)):  # not already in front: its window comes first,
+                    for _ in range(30):  # so the keys after this land in it (up to 6 s)
+                        time.sleep(0.2)
+                        if u32.GetForegroundWindow() not in (before, 0):
+                            break
                 return "opened " + m[0][0]
             return f"no app like '{v}'"
         elif kind == "focus_window":
@@ -21190,10 +21239,10 @@ class HUD:
         child = any(isinstance(w, tk.Toplevel) and w is not self.panel and w.winfo_viewable()
                     for w in self.root.winfo_children())  # the wake word or key box, the camera question
         ours = bool(fg) and (fg in GHOST or window_pid(fg) == os.getpid())  # hers, or an AI app she drives unseen
-        if child or ours:
-            self._settled = now  # once it's gone the focus settles again before anything counts
+        if child:
+            self._settled = now  # once the box is gone the focus settles again before anything counts
         since = now - getattr(self, "_settled", now)
-        if since < 0.4:
+        if since < 0.4 or ours:  # her own window in front (you clicked the gear): the next one up is your move
             self._front = fg
         return panel_folds(ours, fg != getattr(self, "_front", fg), click and not inside and now > _SELF_POINTER[0],
                            child, since, inside)
@@ -22970,7 +23019,7 @@ GOLDEN_ROUTES = json.loads(r"""{
     "open a blank spreadsheet": {"quick": ["Opening a blank spreadsheet in Excel", [{"powershell": "$a = try { [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application') } catch { New-Object -ComObject Excel.Application }; $a.Visible = $true; $a.UserControl = $true; $null = $a.Workbooks.Add(); $a.WindowState = -4137; 'opened a blank spreadsheet'"}, {"switch": "Excel"}]]},
     "search for cheap flights to goa": {"quick": ["Searching", [{"search_web": "cheap flights to goa"}]]},
     "search youtube for python tutorials": {"quick": ["Searching YouTube for python tutorials", [{"open_url": "https://www.youtube.com/results?search_query=python%20tutorials"}]]},
-    "find running shoes on amazon": {"quick": ["Searching Amazon for running shoes", [{"open_url": "https://www.amazon.com/s?k=running%20shoes"}]]},
+    "find running shoes on amazon": {"quick": ["Searching Amazon for running shoes", [{"open_url": "https://www.amazon.in/s?k=running%20shoes"}]]},
     "what's the weather in mumbai tomorrow": {"quick": ["Checking the weather", [{"search_web": "weather in mumbai tomorrow"}]]},
     "play lofi beats on youtube": {"quick": ["Playing lofi beats", [{"open_url": "https://www.youtube.com/results?search_query=lofi%20beats"}, {"wait": "4.5"}, {"play": "1"}]]},
     "open notepad and then type hello world": {"quick": ["Opening Notepad, then typing", [{"open_app": "Notepad"}, {"wait": "3.5"}, {"type": "hello world"}]]},
@@ -23052,7 +23101,11 @@ GOLDEN_ROUTES = json.loads(r"""{
 
 def _selftest_golden_router():
     set_wake(DEFAULT_WAKE)
-    bad = {s: g for s, want in GOLDEN_ROUTES.items() if (g := _golden_route(s)) != want}
+    real_cc, globals()["region_cc"] = region_cc, lambda: "91"  # the same answers on a PC set to any country
+    try:
+        bad = {s: g for s, want in GOLDEN_ROUTES.items() if (g := _golden_route(s)) != want}
+    finally:
+        globals()["region_cc"] = real_cc
     assert not bad, "router changed:\n" + "\n".join(f"  {s!r}: {json.dumps(g, ensure_ascii=False)}\n    was "
                                                     f"{json.dumps(GOLDEN_ROUTES[s], ensure_ascii=False)}" for s, g in bad.items())
 
@@ -23512,7 +23565,8 @@ def selftest():
         assert qc(said)[1] == yt("how jarvis works"), (said, qc(said))
     assert qc("search youtube for salt and pepper")[1] == yt("salt and pepper")  # its "and" is part of the search
     assert qc("play arijit singh on youtube")[1][0] == yt("arijit singh")[0]  # still played, not just searched
-    assert qc("search amazon for running shoes")[1] == [{"open_url": SEARCH_SITES["amazon"] + "running%20shoes"}]
+    assert qc("search amazon for running shoes")[1] == [{"open_url": f"https://www.amazon.{AMAZON_TLD.get(region_cc(), 'com')}/s?k=running%20shoes"}]
+    assert region_cc() in AMAZON_TLD and ISO_CC["IN"] == "91"
     assert qc("find lofi music on spotify")[1][0]["open_url"] == "spotify:search:lofi%20music"  # the app is installed
     assert qc("search for cats")[1] == [{"search_web": "cats"}] and qc("google cats on google")[1] == [{"search_web": "cats"}]
     assert qc("what's the weather")[1] == [{"search_web": "weather"}]
@@ -23683,12 +23737,22 @@ def selftest():
                         '{"type": "UV Sphere"}], "done": true}'])
         ht._agent("make the robot red and give it two big eyes")
         assert did[4:] == [("blender", "make the robot red and give it two big eyes")], did  # never Blender's keys
+        script2 = iter(['{"say": "Here you go", "do": [{"open_app": "Notepad"}, {"type": "Silver moon"}], "done": true}'])
+        ht._agent("open notepad and write a short poem about the moon")  # Notepad never came up: nothing typed
+        assert did[5:] == [("open_app", "Notepad")] and "window_text" in globals(), did  # (not into this window)
         real_wt, ht._blender_live = window_text, lambda: {"stem": "a-robot-0400"}
         ht._blender, globals()["window_text"] = (lambda what: f"changed it in Blender: {what}"), lambda h: "a-robot-0400 - Blender"
         try:
             assert ht._agent("make it blue") == "Changed it in Blender: make it blue."  # her scene in front: straight there
         finally:
             globals()["window_text"] = real_wt
+        ht.apps, real_lw, globals()["list_windows"] = [("Spotify", "s"), ("Notepad", "n")], list_windows, lambda: []
+        script2 = iter(['{"say": "Here you go", "do": [{"focus_window": "Notepad"}, {"type": "Waves"}], "done": true}'])
+        try:
+            ht._agent("open notepad and write a poem about the sea")  # planned as a switch, but it isn't open: opens
+        finally:
+            globals()["list_windows"] = real_lw
+        assert did[6:] == [("open_app", "Notepad")], did
     finally:
         globals()["chat"] = chat_before
     quiet_t = Tracker(None, {}, start=False)

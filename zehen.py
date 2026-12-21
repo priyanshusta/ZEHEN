@@ -498,12 +498,13 @@ if sys.platform == "win32":
 try:
     import cv2
     import numpy as np
-    import pyautogui  # import before tk: it makes the process DPI-aware so tk and pyautogui agree on pixels
 except ImportError as _e:  # a half-finished install: say so (pythonw has no console, so it would just vanish)
     if __name__ == "__main__" and sys.platform == "win32":
         ctypes.windll.user32.MessageBoxW(None, f"ZEHEN can't start: {_e}.\n\nRun ZEHEN-Setup again to repair it "
                                          f"(Settings › Apps › ZEHEN › Uninstall offers Repair too).", "ZEHEN", 0x10)
     raise
+if sys.platform == "win32":
+    ctypes.windll.user32.SetProcessDPIAware()  # before tk, as importing pyautogui did: tk and her clicks agree on pixels
 CRASH_LOG = None  # ~/.zehen/crash.log once she runs: native crashes, and the stacks if her window ever stalls
 
 # --- tuning knobs: every camera, hand and screen is different ---
@@ -666,11 +667,6 @@ def mix(a, b, f):
     f = min(1.0, max(0.0, f))
     ca, cb = (tuple(int(h[i:i + 2], 16) for i in (1, 3, 5)) for h in (a, b))
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * f) for x, y in zip(ca, cb))
-
-pyautogui.PAUSE = 0  # default 0.1 s sleep per call would cap tracking at ~10 fps
-pyautogui.FAILSAFE = False  # its corner stop fired whenever you used the touchpad near a corner;
-                            # ZEHEN yields to the real mouse instead (see _mouse_taken)
-
 
 def dist(a, b):
     return math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
@@ -889,13 +885,9 @@ if sys.platform == "win32":
 
 def pen(x, y, flags=0):
     """Real mouse input at screen pixel (x, y) through SendInput, the same events a physical mouse makes. Paint's
-    pen loses many of pyautogui's cursor jumps (dashed and missing lines); it never loses these.
+    pen loses many SetCursorPos jumps (dashed and missing lines); it never loses these.
     flags: 0 to move, 0x0002 to press the left button there, 0x0004 to release it."""
-    vx, vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)  # the virtual desktop: every monitor
-    vw, vh = max(2, u32.GetSystemMetrics(78)), max(2, u32.GetSystemMetrics(79))
-    inp = _MINPUT(0, _MOUSEINPUT(round((x - vx) * 65535 / (vw - 1)), round((y - vy) * 65535 / (vh - 1)), 0,
-                                 0x0001 | 0x8000 | 0x4000 | flags, 0, 0))  # MOVE | ABSOLUTE | VIRTUALDESK
-    _send_mouse(1, ctypes.byref(inp), ctypes.sizeof(_MINPUT))
+    _send([_move_event(round(x), round(y), _desk(), flags)])
 
 
 def unicode_events(text):
@@ -908,17 +900,311 @@ def unicode_events(text):
 def type_text(text):
     """Type text into the active window. Win32 SendInput avoids clipboard overwrites and process lag."""
     if sys.platform == "win32":
-        events = unicode_events(text)
-        if not events:
-            return
-        inputs = (_INPUT * len(events))()
-        for i, (u, flags) in enumerate(events):
-            inputs[i].type = 1  # INPUT_KEYBOARD
-            inputs[i].ki.wScan = u
-            inputs[i].ki.dwFlags = flags
-        u32.SendInput(len(inputs), inputs, ctypes.sizeof(_INPUT))
+        _send([(1, 0, u, f) for u, f in unicode_events(text)])
     else:
         pyautogui.write(text, interval=0.015)
+
+
+# --- mouse and keys: pyautogui's calls, one SendInput each ---
+# pyautogui sent every key and click on its own (keybd_event, mouse_event), so a key you typed could land inside one of
+# her shortcuts, and importing it took ~0.6 s and PIL with it. These are the calls ZEHEN makes, with pyautogui's
+# arguments and meanings; each is one batch Windows queues whole.
+
+INPUT_TAG = 0x5A45484E  # "ZEHN" in the dwExtraInfo of every event she sends: a hook tells her input from yours by it
+_SHIFTED = set('~!@#$%^&*()_+{}|:"<>?')  # pyautogui holds Shift for these (and capitals) whatever the layout
+# keys a keyboard sends with the E0 prefix (arrows, Home/End, PgUp/PgDn, Ins/Del, Win, menu, media, right Ctrl/Alt):
+# without the flag, apps that read the physical key take an arrow for the number pad
+_EXTENDED = {*range(0x21, 0x29), 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x5F, 0x6F, 0x90, 0xA3, 0xA5, *range(0xA6, 0xB8)}
+_VK = {"backspace": 0x08, "\b": 0x08, "super": 0x5B, "tab": 0x09, "\t": 0x09, "clear": 0x0C, "enter": 0x0D,
+       "\n": 0x0D, "return": 0x0D, "shift": 0x10, "ctrl": 0x11, "alt": 0x12, "pause": 0x13, "capslock": 0x14,
+       "kana": 0x15, "hanguel": 0x15, "hangul": 0x15, "junja": 0x17, "final": 0x18, "hanja": 0x19, "kanji": 0x19,
+       "esc": 0x1B, "escape": 0x1B, "convert": 0x1C, "nonconvert": 0x1D, "accept": 0x1E, "modechange": 0x1F,
+       "space": 0x20, "pgup": 0x21, "pageup": 0x21, "pgdn": 0x22, "pagedown": 0x22, "end": 0x23, "home": 0x24,
+       "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "select": 0x29, "print": 0x2A, "execute": 0x2B,
+       "prtsc": 0x2C, "prtscr": 0x2C, "prntscrn": 0x2C, "printscreen": 0x2C, "insert": 0x2D, "del": 0x2E,
+       "delete": 0x2E, "help": 0x2F, "win": 0x5B, "winleft": 0x5B, "winright": 0x5C, "apps": 0x5D, "sleep": 0x5F,
+       "multiply": 0x6A, "add": 0x6B, "separator": 0x6C, "subtract": 0x6D, "decimal": 0x6E, "divide": 0x6F,
+       "numlock": 0x90, "scrolllock": 0x91, "shiftleft": 0xA0, "shiftright": 0xA1, "ctrlleft": 0xA2,
+       "ctrlright": 0xA3, "altleft": 0xA4, "altright": 0xA5,
+       **{f"num{i}": 0x60 + i for i in range(10)}, **{f"f{i}": 0x6F + i for i in range(1, 25)},
+       **dict(zip(("browserback browserforward browserrefresh browserstop browsersearch browserfavorites browserhome "
+                   "volumemute volumedown volumeup nexttrack prevtrack stop playpause launchmail launchmediaselect "
+                   "launchapp1 launchapp2").split(), range(0xA6, 0xB8)))}  # pyautogui's Windows key map
+KEYBOARD_KEYS = frozenset(["\r", *(chr(c) for c in range(32, 127) if not chr(c).isupper()), "fn", "yen", "command",
+                           "option", "optionleft", "optionright", *(k for k in _VK if k not in ("\b", "super"))])
+_BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}  # (down, up)
+
+
+def _key(vk, up=False):
+    """One key event, (1, vk, scan, flags), with the scan code a real keyboard sends: web apps read the physical key."""
+    return 1, vk, u32.MapVirtualKeyW(vk, 0), (0x0002 if up else 0) | (0x0001 if vk in _EXTENDED else 0)
+
+
+def _key_events(key, up=False):
+    """pyautogui's keyDown or keyUp of one key name: a character that needs Shift (or AltGr's Ctrl+Alt) has them
+    pressed around it; a key Windows has no code for sends nothing."""
+    key = key.lower() if len(key) > 1 else key
+    code = _VK.get(key)
+    if code is None and len(key) == 1 and " " <= key <= "\x7f":
+        code = ctypes.c_short(u32.VkKeyScanW(ord(key))).value  # this layout's key for it, -1 for none
+        if code < 0 and key.isalnum():
+            code = ord(key.upper())  # a Hindi or Russian layout has no Latin letters, but Ctrl+A is still VK_A
+    if code is None or code < 0:
+        return []
+    mods, vk = divmod(code, 0x100)
+    held = [m for on, m in ((mods & 4, 0x12), (mods & 2, 0x11), (mods & 1 or key.isupper() or key in _SHIFTED, 0x10))
+            if on]
+    return [*(_key(m) for m in held), _key(vk, up), *(_key(m, True) for m in reversed(held))]
+
+
+def _text_events(c):
+    """One character of write(): newline and tab as their keys, a carriage return dropped (CR LF is one Enter, as in
+    pyautogui), the rest as Unicode, so Hindi and emoji arrive whatever the layout (pyautogui skipped them)."""
+    if c in "\n\t":
+        return _key_events(c) + _key_events(c, True)
+    return [] if c == "\r" else [(1, 0, u, f) for u, f in unicode_events(c)]
+
+
+def _desk():
+    """The virtual desktop, every monitor: (left, top, width, height) in her pixels."""
+    m = u32.GetSystemMetrics
+    return m(76), m(77), max(1, m(78)), max(1, m(79))
+
+
+def _move_event(x, y, desk, flags=0):
+    """An absolute move to pixel (x, y), (0, dx, dy, 0, flags): 0..65535 across the whole virtual desktop, scaled as
+    AutoHotkey and pyautogui do (the +1 makes Windows' rounding down land on that pixel, not the one before).
+    flags: a button pressed or let go there, in the same event."""
+    vx, vy, vw, vh = desk
+    return 0, 65536 * (x - vx) // vw + 1, 65536 * (y - vy) // vh + 1, 0, 0x0001 | 0x8000 | 0x4000 | flags  # VIRTUALDESK
+
+
+def _button(button):
+    """pyautogui's button names as (down, up) flags: primary and secondary follow Windows' swapped buttons (a
+    left-handed mouse, which Windows applies to sent clicks too); left and right are the physical ones."""
+    b = button.lower()
+    if b in ("primary", "secondary"):
+        b = "right" if (b == "primary") == bool(u32.GetSystemMetrics(23)) else "left"  # SM_SWAPBUTTON
+    return _BUTTONS[b]
+
+
+def _inputs(events):
+    """The INPUT array SendInput takes, every event tagged. Keys or mouse in one call, not both (two structs)."""
+    if events[0][0]:
+        return (_INPUT * len(events))(*(_INPUT(1, _KEYBDINPUT(vk, sc, fl, 0, INPUT_TAG)) for _, vk, sc, fl in events))
+    return (_MINPUT * len(events))(*(_MINPUT(0, _MOUSEINPUT(dx, dy, d & 0xFFFFFFFF, fl, 0, INPUT_TAG))
+                                     for _, dx, dy, d, fl in events))  # a wheel turned down is a negative DWORD
+
+
+def _send(events):
+    """Where every key and click of hers leaves: one SendInput call, which Windows queues whole, never split."""
+    if events:
+        arr = _inputs(events)
+        (u32.SendInput if events[0][0] else _send_mouse)(len(arr), arr, ctypes.sizeof(arr._type_))
+
+
+class _Input:
+    """The pyautogui calls ZEHEN makes, with its arguments and meanings, each sent through _send. Points are her
+    pixels (system DPI aware, as before), on any monitor. No fail-safe corner: ZEHEN had pyautogui's turned off."""
+    PAUSE = 0.1  # seconds after every call, as in pyautogui
+    KEYBOARD_KEYS = KEYBOARD_KEYS
+
+    def _go(self, batches, interval=0.0):
+        """Each batch then a wait of interval (pyautogui's sleep after each key or click), or with none all in one."""
+        if interval > 0:
+            for b in batches:
+                _send(b)
+                time.sleep(interval)
+        else:
+            _send([e for b in batches for e in b])
+        if self.PAUSE:
+            time.sleep(self.PAUSE)
+
+    def position(self):
+        pt = wintypes.POINT()
+        u32.GetCursorPos(ctypes.byref(pt))
+        return pt.x, pt.y
+
+    def size(self):
+        return u32.GetSystemMetrics(0), u32.GetSystemMetrics(1)  # the main screen
+
+    def _xy(self, x, y):
+        """pyautogui's x, y (or an (x, y) pair) as a point; a missing one is the pointer's own; None when both are,
+        and then nothing moves."""
+        if isinstance(x, (tuple, list)):
+            x, y = x
+        if x is None and y is None:
+            return None
+        px, py = self.position() if x is None or y is None else (x, y)
+        return int(px if x is None else x), int(py if y is None else y)
+
+    def _glide(self, pt, duration, tween):
+        """pyautogui's move with a duration: a step every 50 ms along tween, before the last one onto pt."""
+        if duration > 0.1:
+            (sx, sy), n = self.position(), int(duration / 0.05)
+            for i in range(n):
+                time.sleep(duration / n)
+                f = tween(i / n)
+                _send([_move_event(round(sx + (pt[0] - sx) * f), round(sy + (pt[1] - sy) * f), _desk())])
+            time.sleep(duration / n)
+
+    def moveTo(self, x=None, y=None, duration=0.0, tween=lambda n: n, **_):
+        pt = self._xy(x, y)
+        if pt:
+            self._glide(pt, duration, tween)
+        self._go([[_move_event(*pt, _desk())] if pt else []])
+
+    def click(self, x=None, y=None, clicks=1, interval=0.0, button="primary", duration=0.0, tween=lambda n: n, **_):
+        """The move there and every click in one call; with an interval, each further click after it."""
+        down, up = _button(button)
+        pt = self._xy(x, y)
+        batches = [[(0, 0, 0, 0, down), (0, 0, 0, 0, up)] for _ in range(clicks)] or [[]]
+        if pt:
+            self._glide(pt, duration, tween)
+            batches[0].insert(0, _move_event(*pt, _desk()))
+        self._go(batches, interval)
+
+    def doubleClick(self, x=None, y=None, interval=0.0, button="primary", duration=0.0, tween=lambda n: n, **_):
+        return self.click(x, y, 2, interval, button, duration, tween)  # self.click: through clear_of_me, as before
+
+    def rightClick(self, x=None, y=None, interval=0.0, duration=0.0, tween=lambda n: n, **_):
+        return self.click(x, y, 1, interval, "secondary", duration, tween)
+
+    def mouseDown(self, x=None, y=None, button="primary", **_):
+        pt = self._xy(x, y)
+        self._go([([_move_event(*pt, _desk())] if pt else []) + [(0, 0, 0, 0, _button(button)[0])]])
+
+    def mouseUp(self, x=None, y=None, button="primary", **_):
+        pt = self._xy(x, y)
+        self._go([([_move_event(*pt, _desk())] if pt else []) + [(0, 0, 0, 0, _button(button)[1])]])
+
+    def scroll(self, clicks, x=None, y=None, **_):
+        """The wheel in Windows' units (120 a notch, + is up). x, y are ignored, as pyautogui ignored them on
+        Windows: the wheel turns wherever the pointer is."""
+        self._go([[(0, 0, 0, int(clicks), 0x0800)]])  # MOUSEEVENTF_WHEEL
+
+    def keyDown(self, key, **_):
+        self._go([_key_events(key)])
+
+    def keyUp(self, key, **_):
+        self._go([_key_events(key, True)])
+
+    def press(self, keys, presses=1, interval=0.0, **_):
+        tap = [e for k in ([keys] if isinstance(keys, str) else keys) for up in (False, True) for e in _key_events(k, up)]
+        self._go([tap] * presses, interval)
+
+    def hotkey(self, *keys, interval=0.0, **_):
+        """Keys down in order, up in reverse (Ctrl, Shift, S, then S, Shift, Ctrl), all in one call."""
+        self._go([_key_events(k) for k in keys] + [_key_events(k, True) for k in reversed(keys)], interval)
+
+    def write(self, text, interval=0.0, **_):
+        """Text as typed characters (see _text_events): one call, or one per character with interval after each."""
+        self._go([_text_events(c) for c in text], interval)
+
+
+pyautogui = _Input()  # the name every call site already uses
+pyautogui.PAUSE = 0  # default 0.1 s sleep per call would cap tracking at ~10 fps
+pyautogui.FAILSAFE = False  # its corner stop fired whenever you used the touchpad near a corner;
+                            # ZEHEN yields to the real mouse instead (see _mouse_taken)
+
+
+def _selftest_input():
+    """The events each call builds, checked with _send swapped for a recorder: no key, click or move reaches Windows."""
+    if sys.platform != "win32":
+        return
+    sent, real_send, p = [], _send, _Input()  # a fresh one: no clear_of_me around its clicks
+    p.PAUSE = 0
+    globals()["_send"] = sent.append
+    try:
+        assert len(KEYBOARD_KEYS) == 194 and {"ctrl", "+", "\r", "fn", "volumeup"} <= KEYBOARD_KEYS  # pyautogui's 194
+        assert not {"A", "super", "\b"} & KEYBOARD_KEYS
+        assert _key_events("fn") == _key_events("é") == _key_events("\r") == []  # no key for these: nothing sent
+        assert _key(0x2E) == (1, 0x2E, 0x53, 1) and _key(0x0D, True) == (1, 0x0D, 0x1C, 2)  # Delete: E0 53
+        assert _key(0x5B)[3] == _key(0x25)[3] == _key(0xAF)[3] == 1 and _key(0x11)[3] == 0  # Win, Left, Vol+: E0
+
+        p.hotkey("ctrl", "shift", "s")  # down in order, up in reverse, one call
+        assert len(sent) == 1 and [(e[1], e[3]) for e in sent[0]] == [(0x11, 0), (0x10, 0), (0x53, 0), (0x53, 2),
+                                                                         (0x10, 2), (0x11, 2)], sent
+        assert sent[0][0] == (1, 0x11, 0x1D, 0) and all(e[2] for e in sent[0])  # real scan codes
+        sent.clear()
+        p.hotkey("Win", "D")  # names are lowercased, single characters aren't: "D" is Shift+D
+        assert [(e[1], e[3]) for e in sent[0]] == [(0x5B, 1), (0x10, 0), (0x44, 0), (0x10, 2), (0x10, 0), (0x44, 2),
+                                                   (0x10, 2), (0x5B, 3)], sent
+        sent.clear()
+        p.press("+")  # Shift around the key, on the press and on the release, as pyautogui
+        k = sent[0][1][1]
+        assert [e[1] for e in sent[0]] == [0x10, k, 0x10, 0x10, k, 0x10] and k not in (0x10, 0)
+        assert [e[3] & 2 for e in sent[0]] == [0, 0, 2, 0, 2, 2], sent
+        sent.clear()
+        p.press("backspace", presses=3)
+        p.keyDown("ctrl")
+        p.keyUp("ctrl")
+        assert sent == [[(1, 8, 0x0E, 0), (1, 8, 0x0E, 2)] * 3, [(1, 0x11, 0x1D, 0)], [(1, 0x11, 0x1D, 2)]], sent
+        sent.clear()
+        p.press("enter", presses=2, interval=0.001)  # an interval: one call per press
+        assert len(sent) == 2 and sent[0] == sent[1] == [(1, 0x0D, 0x1C, 0), (1, 0x0D, 0x1C, 2)]
+        sent.clear()
+
+        p.write("Hi\r\nनमस्ते 👋\tx")  # one call: Enter and Tab as keys, the rest Unicode, CR dropped
+        ev = sent[0]
+        assert len(sent) == 1 and ev[:4] == [(1, 0, 0x48, 4), (1, 0, 0x48, 6), (1, 0, 0x69, 4), (1, 0, 0x69, 6)]
+        assert ev[4:6] == [(1, 0x0D, 0x1C, 0), (1, 0x0D, 0x1C, 2)] and (1, 0, 0x0D, 4) not in ev
+        assert ev[6:8] == [(1, 0, 0x0928, 4), (1, 0, 0x0928, 6)] and len(ev) == 4 + 2 + 6 * 2 + 2 + 4 + 2 + 2
+        assert ev[-8:] == [(1, 0, 0xD83D, 4), (1, 0, 0xD83D, 6), (1, 0, 0xDC4B, 4), (1, 0, 0xDC4B, 6),
+                           (1, 0x09, 0x0F, 0), (1, 0x09, 0x0F, 2), (1, 0, 0x78, 4), (1, 0, 0x78, 6)], ev[-8:]
+        sent.clear()
+        p.write("a👋", interval=0.001)  # an interval: one call per character, a surrogate pair kept whole
+        assert [len(b) for b in sent] == [2, 4]
+        sent.clear()
+
+        for desk in ((0, 0, 1920, 1080), (-1920, -300, 4480, 1740), (0, 0, 3840, 2160), (0, 0, 1366, 768)):
+            for x in range(desk[0], desk[0] + desk[2]):  # every pixel round-trips, whether Windows floors or rounds
+                n = _move_event(x, 0, desk)[1]
+                assert 0 < n <= 65536 and desk[0] + (n * desk[2] >> 16) == x == desk[0] + round(n * desk[2] / 65536)
+        assert _move_event(-1920, -300, (-1920, -300, 4480, 1740)) == (0, 1, 1, 0, 0xC001)  # left monitor's corner
+        assert _move_event(0, 0, (-1920, -300, 4480, 1740), 0x0002)[1:] == (28087, 11300, 0, 0xC003)
+        left, right = _button("left"), _button("right")
+        assert left == (2, 4) and right == (8, 16) and _button("middle") == (0x20, 0x40)
+        assert _button("primary") == (right if u32.GetSystemMetrics(23) else left) != _button("secondary")
+        down, up = _button("primary")
+        desk = _desk()
+        p.click(100, 200)  # the move and the click in one call
+        p.doubleClick(10, 20)
+        p.click()  # where the pointer is: no move
+        p.rightClick()
+        assert sent == [[_move_event(100, 200, desk), (0, 0, 0, 0, down), (0, 0, 0, 0, up)],
+                        [_move_event(10, 20, desk), (0, 0, 0, 0, down), (0, 0, 0, 0, up), (0, 0, 0, 0, down),
+                         (0, 0, 0, 0, up)],
+                        [(0, 0, 0, 0, down), (0, 0, 0, 0, up)],
+                        [(0, 0, 0, 0, _button("secondary")[0]), (0, 0, 0, 0, _button("secondary")[1])]], sent
+        sent.clear()
+        p.click((5, 6), clicks=2, interval=0.001)  # an (x, y) pair; an interval splits the clicks
+        assert sent == [[_move_event(5, 6, desk), (0, 0, 0, 0, down), (0, 0, 0, 0, up)],
+                        [(0, 0, 0, 0, down), (0, 0, 0, 0, up)]], sent
+        sent.clear()
+        p.mouseDown(30, 40)  # a drag: press there, move, let go where it is
+        p.moveTo(50, 60)
+        p.mouseUp()
+        assert sent == [[_move_event(30, 40, desk), (0, 0, 0, 0, down)], [_move_event(50, 60, desk)],
+                        [(0, 0, 0, 0, up)]], sent
+        sent.clear()
+        p.moveTo(300, 300, duration=0.11)  # a glide: two steps, then onto the point
+        assert len(sent) == 3 and sent[-1] == [_move_event(300, 300, desk)], sent
+        sent.clear()
+        p.scroll(-240, x=5, y=5)
+        p.scroll(120)
+        assert sent == [[(0, 0, 0, -240, 0x0800)], [(0, 0, 0, 120, 0x0800)]], sent  # no move: pyautogui's didn't
+
+        arr = _inputs([(0, 0, 0, -240, 0x0800)])  # what SendInput gets: tagged, the wheel's minus as a DWORD
+        assert arr[0].type == 0 and arr[0].mi.mouseData == 0xFFFFFF10 and arr[0].mi.dwExtraInfo == INPUT_TAG
+        arr = _inputs([_key(0x41), (1, 0, 0x0928, 4)])
+        assert len(arr) == 2 and all(a.type == 1 and a.ki.dwExtraInfo == INPUT_TAG for a in arr)
+        assert arr[0].ki.wVk == 0x41 and arr[1].ki.wScan == 0x0928 and arr[1].ki.dwFlags == 4
+        assert ctypes.sizeof(arr._type_) == ctypes.sizeof(_MINPUT)  # SendInput checks the size
+        size = ctypes.sizeof(_INPUT)  # count 0 below: the real bindings take the arrays, and nothing is sent
+        assert u32.SendInput(0, arr, size) == _send_mouse(0, _inputs([(0, 0, 0, 0, 0)]), size) == 0
+    finally:
+        globals()["_send"] = real_send
 
 
 def system_battery():
@@ -6636,10 +6922,7 @@ def draw_bounds(shapes):
 def hotkey_code(*vks):
     """Press keys (virtual-key codes) with their real scan codes: web apps read the physical key (event.code), so
     Excalidraw's Shift+1 needs it where Ctrl+V doesn't."""
-    for vk in vks:
-        u32.keybd_event(vk, u32.MapVirtualKeyW(vk, 0), 0, 0)
-    for vk in reversed(vks):
-        u32.keybd_event(vk, u32.MapVirtualKeyW(vk, 0), 2, 0)  # KEYEVENTF_KEYUP
+    _send([_key(vk) for vk in vks] + [_key(vk, True) for vk in reversed(vks)])
 
 
 def real_escape(vk, flags):

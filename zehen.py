@@ -2831,8 +2831,8 @@ def strip_wake_prefix(text):
                        r"([a-z]{2,}.*)$", s, flags=re.I)
     if m_fused:
         return m_fused.group(1).lstrip(" ,.:!-"), True
-    # Multi-word Whisper homophones for "Hey Zehen" / "Zehen"
-    m_hom = re.match(r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:he's\s+a\s+hen|he\s+is\s+a\s+hen|is\s+a\s+hen|his\s+hen|the\s+hen|the\s+him|a\s+hen|as\s+a\s+(?:hen|hand|head))(?:[\s,.:!-]+(.*))?$",
+    # Multi-word Whisper homophones for "Hey Zehen" / "Zehen" (Moonshine: "Haze a hen", "Haze hen")
+    m_hom = re.match(r"^(?:(?:hey|hi|ok|okay)[\s,]+)?(?:he's\s+a\s+hen|he\s+is\s+a\s+hen|is\s+a\s+hen|his\s+hen|the\s+hen|the\s+him|a\s+hen|as\s+a\s+(?:hen|hand|head)|haze\s+(?:a\s+)?hen)(?:[\s,.:!-]+(.*))?$",
                      s, flags=re.I)
     if m_hom:
         return (m_hom.group(1) or "").strip(), True
@@ -2964,9 +2964,12 @@ def sample_says(phrase, heard):
     core = wake_core(phrase)
     if not words:
         return False
-    if core == ["zehen"]:  # not an English word: it is written as ones Vosk knows ("zane", "the hen", "he's a hen")
+    if core == ["zehen"]:  # not an English word: it is written as ones Vosk knows ("zane", "the hen", "hayes ahead")
+        said = sound_key("".join(words))  # "hayes ahead", "he's a hen" sound like "hey zehen": "hshn"
         return len(words) <= 3 and (words[0] in WAKE_LIKE | WAKE_MAYBE
-                                    or bool(difflib.get_close_matches(words[0], WAKE_SPELLINGS, 1, 0.7)))
+                                    or bool(difflib.get_close_matches(words[0], WAKE_SPELLINGS, 1, 0.7))
+                                    or any(difflib.SequenceMatcher(None, said, k).ratio() >= 0.75
+                                           for k in (sound_key("heyzehen"), sound_key("zehen"))))
     if len(words) > len(core) + 1:
         return False
     target = "".join(core)
@@ -10550,10 +10553,10 @@ class Voice:
             self.say(f"That didn't sound like {name}. Say just that.")
             return
         self.samples.append(pcm)
-        self.enroll_left -= 1
         if self.enroll_deadline:
             self.enroll_deadline = time.monotonic() + self.enroll_timeout
-        if self.enroll_left:
+        if len(self.samples) < 3:
+            self.enroll_left -= 1
             self.say(random.choice(["Got it. Again.", "Good. Once more.", "One more time."]))
             return
         tpl = [mfcc(x) for x in self.samples]
@@ -10572,7 +10575,7 @@ class Voice:
         DATA.mkdir(exist_ok=True)
         np.savez(DATA / "wake.npz", ver=2, thr=self.thr, phrase=np.array(wake_phrase(self.cfg)),
                  **{f"t{i}": t for i, t in enumerate(tpl)})
-        self.enrolled_now = True
+        self.enroll_left, self.enrolled_now = 0, True  # only now: the pill never shows the old phrase between
         self.say(f"Got it. Say {wake_phrase(self.cfg)} whenever you need me.")
 
     def _dtw_wake_pcm(self, pcm):
@@ -10893,7 +10896,8 @@ class Voice:
                         speech_frames = 0
                         stable = bstable = 0
                         checked_18 = checked_28 = False
-                        vosk_acc.clear()
+                        # the 0.16 s before the voice detector was sure: from its onset, "hey" was "[unk]"
+                        vosk_acc[:] = b"".join(list(preroll)[-6:-1])
                         barge_acc.clear()
                         rec.Reset()
                         brec.Reset()
@@ -11012,7 +11016,7 @@ class Voice:
                         stable += 1 if stable >= 0 else 0
                     else:
                         stable = 0 if stable >= 0 else stable
-                    early = (WAKE_CORE and in_speech  # your own phrase: "hey" alone is too soon to judge its name
+                    early = (in_speech  # "hey" alone is too soon to judge the name: half of "Hey Zehen" is "hey there"
                              and all(w in WAKE_GREET for w in getattr(self, "_wake_heard", [])))
                     if stable >= WAKE_STABLE and not woke and not early:  # with the name spotter too: it misses some
                         cand_pcm = b"".join(speech_buf)
@@ -11153,6 +11157,7 @@ class Voice:
         cut_frames = int(round((cut or 0.0) / 0.032)) if cut is not None else None
         n_pre, cmd_speech, silence_n, turn = 0, 0, 0, None
         n_pre_total, wake_only_pre, checked_pre = len(feed), False, not feed
+        named, said = True, ""  # was her name heard in what Vosk has so far, and what that is
         in_sp, vad_on, vad_off = False, 0, 0
         t0 = time.monotonic()
         max_wait_s = 10.0 if self.keep() else (7.0 if manual else 6.0)
@@ -11227,7 +11232,8 @@ class Voice:
                     part = json.loads(rec.PartialResult())["partial"]
                     raw_part = (" ".join(w["word"] for w in words) + " " + part).strip() if part else ""
                 if raw_part:
-                    self.partial = strip_wake_prefix(raw_part)[0] if phrase else raw_part
+                    self.partial, named = strip_wake_prefix(raw_part) if phrase else (raw_part, True)
+                    said = raw_part
 
             if live:
                 if cmd_speech < 5:
@@ -11243,8 +11249,9 @@ class Voice:
                         turn = None  # you spoke again: ask afresh at the next pause
                     elif silence_n == 8:  # 0.26 s of quiet: did that sound finished?
                         turn = end_of_turn(b"".join(b for b, _ in (frames[n_pre_total:] if wake_only_pre else frames)))
-                    if not ptoks:
-                        need_silence = 60  # only her name so far ("Zehen... "): ~2 s for you to say what you want
+                    if not ptoks or not (named or manual) and sample_says(wake_phrase(self.cfg), said):
+                        # only her name so far ("Zehen... ", or as Vosk spells it: "he's ahead"): ~2 s for you to
+                        need_silence = 60  # say what you want; a pause after "Hey Zehen," never ends your turn
                     elif last_w in DANGLING_WORDS:
                         need_silence = 39  # "open the": ~1.25 s, you're still choosing the word
                     else:  # finished-sounding: go now; unfinished: give you ~1.4 s; no model: ~0.64 s
@@ -21457,7 +21464,7 @@ class HUD:
                       font=self.font(9, True), tags="set_mic")
         ry += px(30)
         v = self.t.voice  # what wakes her now; a phrase she is still learning says so
-        self.row(c, ry, w, "Wake word", f"learning “{fit(v.enroll_name(), 12)}” {len(v.samples) + 1}/3"
+        self.row(c, ry, w, "Wake word", f"learning “{fit(v.enroll_name(), 12)}” {4 - v.enroll_left}/3"
                  if v and v.enroll_left else f"say “{fit(self.wake_now(), 20)}”")
         self.button(c, x1 - px(158), ry + px(4), x1 - px(82), ry + px(26), "CHANGE", "set_wake")
         self.button(c, x1 - px(76), ry + px(4), x1, ry + px(26), "RETRAIN", "set_enroll")
@@ -24139,6 +24146,7 @@ def selftest():
     assert not sane_transcript("PowerShell Prompt", ["Anaconda PowerShell Prompt"], "the house")
     assert sane_transcript("open Spotify", ["Spotify"], "open spot if i") and sane_transcript("Spotify", ["Spotify"], "spotify")
     assert strip_wake_prefix("He is going home") == ("He is going home", False)
+    assert strip_wake_prefix("Haze a hen open notepad") == ("open notepad", True)  # Moonshine's "Hey Zehen"
     # your own wake phrase: checked, learned word by word, and taken off the front of what Whisper heard
     assert check_wake_phrase("Hey Jarvis") is None and check_wake_phrase("Hey Zehen") is None
     assert all(check_wake_phrase(x) for x in ("hi", "hey", "open", "Hey you", "नूर", "Jarvis 2", "a b c d e"))
@@ -24198,6 +24206,7 @@ def selftest():
         assert not sample_says("Hey Jarvis", "open notepad") and not sample_says("Hey Jarvis", "jarvis open notepad")
         assert not sample_says("Hey Jarvis", "") and not sample_says("Hey Jarvis", "hey")
         assert sample_says("Hey Zehen", "hey the hen") and sample_says("Hey Zehen", "zane")
+        assert sample_says("Hey Zehen", "hayes ahead") and sample_says("Hey Zehen", "he's ahead")  # Vosk, 2 voices
         assert not sample_says("Hey Zehen", "open notepad") and not sample_says("Hey Zehen", "what is the time today")
         ev, said_ = Voice.__new__(Voice), []
         ev.cfg, ev.muted, ev.kws, ev.enroll_hearing, ev.say = {"wake_phrase": "hello"}, False, None, False, said_.append

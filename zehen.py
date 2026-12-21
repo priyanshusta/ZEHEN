@@ -4382,18 +4382,44 @@ def uia_thread():
             comtypes.CoInitializeEx()  # the shared apartment (sys.coinit_flags)
         except OSError:
             pass  # already on in this thread: Tk's own thread keeps the single-threaded one it made
+        _uia_client()
         _UIA.on = True
     return contextlib.nullcontext()
 
 
+_UIA_V2 = []
+UIA_TIMEOUT = -2146233083  # UIA_E_TIMEOUT: the app didn't answer in time
+
+
+def _uia_client():
+    """The UI Automation client every read and press goes through, set up once: Windows 8's (IUIAutomation2) in place
+    of the library's older one, whose calls into a hung app never came back (a frozen job). This one gives up after
+    2 s connecting and 5 s on a request (Windows' own "not responding" mark; a whole window's cached read is one), and
+    the read fails as not found."""
+    import uiautomation.uiautomation as ua
+    cl = ua._AutomationClient.instance()
+    if not _UIA_V2:
+        _UIA_V2.append(True)
+        with contextlib.suppress(Exception):  # none (before Windows 8): the old client stays
+            import comtypes.client
+            a = comtypes.client.CreateObject("{e22ad333-b25f-460c-83d0-0581107395c9}",  # CUIAutomation8
+                                             interface=cl.UIAutomationCore.IUIAutomation2)
+            a.ConnectionTimeout, a.TransactionTimeout = 2000, 5000
+            cl.IUIAutomation, cl.ViewWalker = a, a.RawViewWalker  # the library's own walker, from the new client
+    return cl.IUIAutomation
+
+
 def _uia_top(auto, top=None):
-    """The window in front (or top) as a UI Automation control, its web page awake (page_doc)."""
+    """The window in front (or top, a control or a window handle) as a UI Automation control, its web page awake
+    (page_doc)."""
     if top is None:
         try:
             c = auto.GetForegroundControl()
             top = c.GetTopLevelControl() if c else None
         except Exception:
             return None
+    elif isinstance(top, int):
+        top = auto.ControlFromHandle(top)  # here, inside the caller's try: a hung window times out, it doesn't freeze
     if top is not None:
         page_doc(auto, top)
     return top
@@ -4407,18 +4433,100 @@ def page_doc(auto, top):
     try:
         if not (top.ClassName or "").startswith("Chrome_WidgetWin"):
             return None
-        host = top.PaneControl(searchDepth=12, ClassName="Chrome_RenderWidgetHostHWND",
-                               Compare=lambda c, _: not c.IsOffscreen)  # the page's own window: there asleep or not
-        if not host.Exists(0, 0):
+        a = _uia_client()
+        cr = a.CreateCacheRequest()
+        cr.TreeFilter = a.RawViewCondition  # every control, as a walk sees them: a plain FindFirst skips this pane
+        host = top.Element.FindFirstBuildCache(4, a.CreateAndCondition(  # the page's own window, there asleep or not,
+            a.CreatePropertyCondition(30012, "Chrome_RenderWidgetHostHWND"),  # found by the app in one ask: a walk
+            a.CreatePropertyCondition(30022, False)), cr)  # past the tabs and bars cost a few calls a control
+        if not host:
             return None
+        host = auto.Control.CreateControlFromElement(host)
         for _ in range(8):
             doc = host.GetFirstChildControl()
             if doc and doc.GetFirstChildControl():
                 return doc
             time.sleep(0.2)
         return doc
-    except Exception:
+    except Exception as e:
+        if getattr(e, "hresult", 0) == UIA_TIMEOUT:
+            raise  # the app isn't answering: reading the rest of it would only wait out the timeout again
         return None
+
+
+def _uia_lib():
+    import uiautomation  # (loaded by uia_thread already: a lookup)
+    return uiautomation
+
+
+class _UiaNode:
+    """A control as one cached read (_uia_walk) saw it: these properties come from that read, no call into the app.
+    .ctl is the live control, to press, click or read again."""
+    __slots__ = ("el",)
+
+    def __init__(self, el):
+        self.el = el
+
+    ControlType = property(lambda s: s.el.CachedControlType)
+    ControlTypeName = property(lambda s: _uia_lib().ControlTypeNames.get(s.el.CachedControlType, ""))
+    Name = property(lambda s: s.el.CachedName or "")
+    AutomationId = property(lambda s: s.el.CachedAutomationId or "")
+    ClassName = property(lambda s: s.el.CachedClassName or "")
+    IsOffscreen = property(lambda s: bool(s.el.CachedIsOffscreen))
+
+    @property
+    def BoundingRectangle(self):
+        r = self.el.CachedBoundingRectangle
+        return _uia_lib().Rect(r.left, r.top, r.right, r.bottom)
+
+    @property
+    def ctl(self):
+        return _uia_lib().ControlConstructors.get(self.ControlType, _uia_lib().Control)(element=self.el)
+
+
+_UIA_READ = (30003, 30005, 30001, 30022, 30011, 30012)  # ControlType, Name, BoundingRectangle, IsOffscreen,
+# AutomationId, ClassName: what the readers below look at
+
+
+def _uia_walk(top, depth):
+    """auto.WalkControl(top, maxDepth=depth) through cached queries: the same controls in the same order,
+    [(_UiaNode, depth)], but the app is asked once for the lot instead of several times a control (a big page took
+    seconds, a cross-process call each). A hung app fails it at the client's timeout (_uia_client)."""
+    a = _uia_client()
+    cr = a.CreateCacheRequest()
+    for p in _UIA_READ:
+        cr.AddProperty(p)
+    cr.TreeFilter = a.RawViewCondition  # every control: the library walks the raw view
+    deep = depth > 12  # all of it in one ask; a shallow read (a browser's tabs) asks a level at a time instead,
+    cr.TreeScope = 7 if deep else 3  # so the page below them isn't read for nothing (one ask a control, still)
+    out = []
+
+    def add(el, d):
+        kids = el.GetCachedChildren()  # (a null pointer when there are none)
+        for i in range(kids.Length if kids else 0):
+            k = kids.GetElement(i)
+            out.append((_UiaNode(k), d))
+            if d < depth:
+                add(k if deep else k.BuildUpdatedCache(cr), d + 1)
+    add(top.Element.BuildUpdatedCache(cr), 1)
+    return out
+
+
+def _selftest_uia():
+    import uiautomation as auto
+    uia_thread()
+    a = _uia_client()
+    assert a.TransactionTimeout == 5000 and a.ConnectionTimeout == 2000  # the client whose waits end
+    root = auto.GetRootControl()  # the desktop's windows: the cached read sees what the walk does, in its order
+    for _ in range(3):  # (a window may open or close between the two reads)
+        old = [(c.ControlTypeName, c.ClassName, c.AutomationId, d) for c, d in auto.WalkControl(root, maxDepth=1)]
+        new = [(c.ControlTypeName, c.ClassName, c.AutomationId, d) for c, d in _uia_walk(root, 1)]
+        if old == new:
+            break
+    assert old == new, (old[:3], new[:3])
+    for c, _ in _uia_walk(root, 1)[:1]:  # a node reads like the control it is, and hands over the live one
+        assert type(c.ctl).__name__ == c.ControlTypeName and c.ctl.ClassName == c.ClassName
+        assert isinstance(c.Name, str) and isinstance(c.IsOffscreen, bool) and c.BoundingRectangle.width() >= 0
 
 
 def ui_controls(limit=400, top=None):
@@ -4426,16 +4534,16 @@ def ui_controls(limit=400, top=None):
     model, almost no RAM): [(kind, name, control)]. Works with any app that exposes accessibility, which is
     nearly all of them, Electron and browsers included."""
     import uiautomation as auto
-    out, t0 = [], time.monotonic()
+    out = []
     try:
         with uia_thread():
             top = _uia_top(auto, top)
-            for c, _ in auto.WalkControl(top, maxDepth=45) if top else []:  # web pages sit 25+ levels deep
-                if time.monotonic() - t0 > 4 or len(out) >= limit:
+            for c, _ in _uia_walk(top, 45) if top else []:  # web pages sit 25+ levels deep
+                if len(out) >= limit:
                     break  # a huge page: work with what we have
                 try:
                     if c.ControlTypeName in UI_KINDS and (name := c.Name.strip()) and not c.IsOffscreen:
-                        out.append((UI_KINDS[c.ControlTypeName], name.replace("\n", " "), c))
+                        out.append((UI_KINDS[c.ControlTypeName], name.replace("\n", " "), c.ctl))
                 except Exception:
                     continue
     except Exception:
@@ -4513,10 +4621,10 @@ def ui_tabs(top=None):
     try:
         with uia_thread():
             top = _uia_top(auto, top)
-            for c, _ in (auto.WalkControl(top, maxDepth=12) if top else []):
+            for c, _ in (_uia_walk(top, 12) if top else []):
                 try:
                     if c.ControlTypeName == "TabItemControl" and (name := c.Name.strip()) and not c.IsOffscreen:
-                        out.append((name, c))
+                        out.append((name, c.ctl))
                 except Exception:
                     continue
     except Exception:
@@ -4549,13 +4657,11 @@ def select_tab(c):
 def go_url(url, load=True):
     """Open a page in the browser you use, in the tab already on that site if there is one: no second YouTube tab
     for every request. load=False only switches to it (a video there keeps playing). Else a new tab."""
-    import uiautomation as auto
     word = site_word(url)
     for h, title in list_windows() if word else []:
         if process_exe(h) not in BROWSERS:
             continue
-        uia_thread()
-        tab = next((c for t, c in ui_tabs(auto.ControlFromHandle(h)) if re.search(rf"\b{word}\b", fold(t))), None)
+        tab = next((c for t, c in ui_tabs(h) if re.search(rf"\b{word}\b", fold(t))), None)  # a hung one: none
         if tab is None:
             continue
         focus_window(h)
@@ -4632,15 +4738,15 @@ def ui_elements(limit=60, top=None):
     import uiautomation as auto
     global _SOM_MAP, _SOM_RECT
     rect = front_window_rect()
-    raw, seen_pts, t0 = [], [], time.monotonic()
+    raw, seen_pts = [], []
     try:
         with uia_thread():
             root_c = _uia_top(auto, top)
             doc = page_doc(auto, root_c) if root_c else None
             roots = [(0, doc), (1, root_c)] if doc else [(1, root_c)]
-            walk = ((k, c) for k, r in roots if r for c, _ in auto.WalkControl(r, maxDepth=45))
+            walk = ((k, c) for k, r in roots if r for c, _ in _uia_walk(r, 45))  # (the window's read only if needed)
             for page_last, c in walk:
-                if time.monotonic() - t0 > 4 or len(raw) >= limit * 2:
+                if len(raw) >= limit * 2:
                     break
                 try:
                     ct = c.ControlTypeName
@@ -5297,13 +5403,11 @@ def video_links(top=None):
     """Videos on the page in front, in reading order: YouTube and most video sites name a video's link with its title and
     length ("... 7 minutes, 6 seconds"). Ads are skipped."""
     import uiautomation as auto
-    found, t0 = [], time.monotonic()
+    found = []
     try:
         with uia_thread():
             top = _uia_top(auto, top)
-            for c, _ in auto.WalkControl(top, maxDepth=60) if top else []:
-                if time.monotonic() - t0 > 5:
-                    break
+            for c, _ in _uia_walk(top, 60) if top else []:
                 try:
                     if c.ControlTypeName == "HyperlinkControl":
                         n = c.Name.strip()
@@ -5311,7 +5415,7 @@ def video_links(top=None):
                                 not re.search(r"sponsored|\bad\b", n, re.I) \
                                 and not c.IsOffscreen and c.BoundingRectangle.width() >= 120:
                             r = c.BoundingRectangle
-                            found.append((r.top // 40, r.left, n, c))  # rows of 40 px, then left to right
+                            found.append((r.top // 40, r.left, n, c.ctl))  # rows of 40 px, then left to right
                 except Exception:
                     continue
     except Exception:
@@ -5746,15 +5850,15 @@ def wa_open_row(who, enter=False):
     ..."; a group that only mentions Mom has its own name first. -> the chat's name as WhatsApp writes it, or "".
     enter=True opens the top row with Enter (WhatsApp's own way); a lower row is pressed."""
     import uiautomation as auto
-    rows, t0 = [], time.monotonic()
+    rows = []
     with contextlib.suppress(Exception), uia_thread():
-        for c, _ in auto.WalkControl(_uia_top(auto, None), maxDepth=45):
-            if time.monotonic() - t0 > 4 or len(rows) >= 10:
+        for c, _ in _uia_walk(_uia_top(auto, None), 45):
+            if len(rows) >= 10:
                 break
             if c.ControlTypeName == "DataItemControl" and c.Name and c.Name.strip().lower() not in (
                     "chats", "contacts", "messages", "groups", "groups in common", "calls"):  # section headings
                 rows.append(c)
-        scored = [(wa_row_score(c.Name, who), -i, c) for i, c in enumerate(rows)]
+        scored = [(wa_row_score(c.Name, who), -i, c.ctl) for i, c in enumerate(rows)]
         best = max(scored, key=lambda x: x[:2], default=None)
         if not best or best[0] < 0.8:
             return ""
@@ -6727,16 +6831,11 @@ def image_change(a, b):
 def _ag_controls(h):
     """Antigravity's chat, read through UI Automation: [(kind, name, control)] in reading order."""
     import uiautomation as auto
-    out, t0 = [], time.monotonic()
     with uia_thread():
-        for c, _ in auto.WalkControl(auto.ControlFromHandle(h), maxDepth=60):
-            if time.monotonic() - t0 > 15:  # slower while she's busy talking: a cut-off read counts as unfinished
-                break
-            try:
-                out.append((c.ControlTypeName, (c.Name or "").strip(), c))
-            except Exception:
-                continue
-    return out
+        try:
+            return [(c.ControlTypeName, c.Name.strip(), c.ctl) for c, _ in _uia_walk(auto.ControlFromHandle(h), 60)]
+        except Exception:
+            return []  # no answer in time (busy talking, or hung): an empty read counts as unfinished
 
 
 def ag_select_chat(h, title, items=None):
@@ -7180,7 +7279,7 @@ def paint_tools(h):
     import uiautomation as auto
     tools, items, picks, size = {}, [], [], None
     with uia_thread():
-        for c, _ in auto.WalkControl(auto.ControlFromHandle(h), maxDepth=30):
+        for c, _ in _uia_walk(auto.ControlFromHandle(h), 30):
             try:
                 k, n, r = c.ControlTypeName, c.Name or "", c.BoundingRectangle
             except Exception:
@@ -7293,9 +7392,9 @@ def paint_pick_size(h, size, pt, tap):
     time.sleep(0.4)
     for _ in range(8):
         items = {}
-        for c, _d in auto.WalkControl(auto.ControlFromHandle(h), maxDepth=40):
+        for c, _d in _uia_walk(auto.ControlFromHandle(h), 40):
             if c.ControlTypeName == "ListItemControl" and (c.Name or "").isdigit():
-                items.setdefault(int(c.Name), c)
+                items.setdefault(int(c.Name), c.ctl)  # live: where it is now, while the list glides
         if not items:
             break
         with contextlib.suppress(Exception):

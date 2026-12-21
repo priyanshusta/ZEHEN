@@ -11808,6 +11808,8 @@ class Tracker:
         self.mcp, self.mcp_stop_at = None, -99.0  # an AI app (Claude, Antigravity...) using her through MCP
         if start:
             threading.Thread(target=self._mcp_serve, daemon=True).start()
+            if os.environ.get("ZEHEN_DEBUG"):
+                threading.Thread(target=self._debug_inbox, daemon=True).start()
         if start:
             threading.Thread(target=memory_keeper, daemon=True).start()
         self.memory, self.camera_on = self._load_memory() if start else [], cfg.get("camera_on", bool(cfg.get("camera_ok")))
@@ -12242,6 +12244,20 @@ class Tracker:
             self.voice.say(text)
         self._remember(ask, text)
         return ""
+
+    def _debug_inbox(self):
+        """Debug only (ZEHEN_DEBUG=1): each line written to ~/.zehen/ask.txt runs as if typed in her box, so a test
+        drives the real app end to end, the same path as a request you type."""
+        box = DATA / "ask.txt"
+        while self.running:
+            time.sleep(0.5)
+            with contextlib.suppress(OSError):
+                lines = box.read_text(encoding="utf-8").splitlines()
+                box.unlink()
+                for line in filter(None, map(str.strip, lines)):
+                    trace("debug ask:", line)
+                    self.typed(line)
+                    trace("debug done:", self.reply)  # what the pill said: the test reads it from the log
 
     def typed(self, text):
         """A request typed in her box (a tap on the pill): run exactly as if you'd said it."""
@@ -12953,6 +12969,7 @@ class Tracker:
                 content, err = self._ask_user(str(args.get("question", "")))
             else:
                 AGENT_STILL[0] = True  # an AI app drives: the buddy stays home at its own work, where you can see it
+                self._request = ""  # its call is the whole ask: never redrawn or judged by your last spoken request
                 try:
                     content, err = mcp_call(self, tool, args)
                 finally:
@@ -23640,6 +23657,29 @@ def selftest():
     assert heavy_brain("zehen", {"claude"}) is None and heavy_brain("claude", {"claude"}) == "claude"
     assert heavy_brain("chatgpt", {"claude"}) is None and heavy_brain("hybrid", {"claude", "antigravity"}) == "antigravity"
     assert heavy_brain("hybrid", {"gemini"}) == "gemini" and heavy_brain("hybrid", set()) is None
+    ht, said, asked, toks = Tracker.__new__(Tracker), [], [], []  # big jobs: your app writes it, else her key
+    ht.cfg, ht._say, ht.ai_have = {"ai_route": "claude"}, lambda s, frac=None: said.append(s), lambda: {"claude"}
+
+    def app_ask(key, prompt, first=True, image=None, text=None):
+        asked.append((key, first, prompt))
+        if len(asked) > 1:
+            raise RuntimeError("Claude didn't answer.")
+        return "```python\nbox('A')\n```", None, {}
+    ht._app_ask, real_chat = app_ask, chat
+    globals()["chat"] = lambda cfg, msgs, note, max_tokens=1200: (toks.append(max_tokens), "box('B')")[1]
+    try:
+        hm = [{"role": "system", "content": "KIT"}, {"role": "user", "content": "Build: a car"}]
+        assert ht._heavy(hm, 3000).startswith("```python") and asked[0][:2] == ("claude", True)
+        assert "KIT" in asked[0][2] and HEAVY_ASK in asked[0][2] and said[-1] == "Asking Claude to write it"
+        hm += [{"role": "assistant", "content": "x"}, {"role": "user", "content": "Fix: NameError"}]
+        assert ht._heavy(hm, 3000) == "box('B')" and asked[1][1] is False and asked[1][2].startswith("Fix: NameError")
+        assert said[-1].endswith("I'll write it myself.") and ht._heavy_key is None  # no answer: her key, said so
+        hm += [{"role": "assistant", "content": "y"}, {"role": "user", "content": "Fix again"}]
+        assert ht._heavy(hm, 3000) == "box('B')" and len(asked) == 2  # its fixes keep to the key from then on
+        ht.cfg = {"ai_route": "zehen"}
+        assert ht._heavy(hm[:2], 2500) == "box('B')" and len(asked) == 2 and toks[-1] == 2500  # ZEHEN only: no app
+    finally:
+        globals()["chat"] = real_chat
     assert run_powershell("Write-Output hello") == "hello"
     fake = SimpleNamespace(tokenizer=SimpleNamespace(phonemize=lambda t, lang: f"<{lang}:{t.strip()}>"))
     assert tts_phonemes(fake, "I'm नूर. Say Zehen!") == "<en-us:I'm> <hi:नूर> <en-us:. Say> <hi:ज़ेहेन> <en-us:!>"

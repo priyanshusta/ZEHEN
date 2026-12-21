@@ -1,0 +1,12 @@
+[package]
+name = "zpipe"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "ZEHEN's named pipe: Python multiprocessing.connection's message pipe and key handshake, byte for byte"
+
+[dependencies]
+hmac = "0.12"
+sha2 = "0.10"
+md-5 = "0.10"

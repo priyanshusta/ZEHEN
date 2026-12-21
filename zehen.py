@@ -172,6 +172,13 @@ def mcp_tool_list():
     return out
 
 
+def mcp_contract():
+    """What zehen-mcp.exe answers on its own (initialize, tools/list), as the bytes of native/contract/mcp.json: it
+    is built with them inside, and serves only beside a zehen.py of the same version."""
+    return json.dumps({"version": VERSION, "skill": MCP_SKILL, "tools": mcp_tool_list()}, ensure_ascii=False,
+                      separators=(",", ":")).encode("utf-8")
+
+
 def mcp_client_name(info):
     """"claude-ai" -> "Claude": what the pill calls the app that is using her."""
     raw = str((info or {}).get("name") or "")
@@ -444,11 +451,14 @@ def mcp_bridge():
         sys.exit("ZEHEN's MCP server runs from the Python version of ZEHEN (ZEHEN-Setup.exe or source).")
     rx, tx = sys.stdin.buffer, sys.stdout.buffer
     sys.stdout = sys.stderr  # only JSON-RPC may reach the AI app on stdout
-    client, launched = "AI app", False
+    handed = os.environ.pop("ZEHEN_MCP_HANDOVER", None)  # zehen-mcp.exe's session: it opened (or tried) the app
+    client, launched = handed or "AI app", handed is not None
     while line := rx.readline():
         try:
             msg = json.loads(line)
         except ValueError:
+            continue
+        if not isinstance(msg, dict):  # a batch or a stray value: not a message we take (it used to crash the bridge)
             continue
         if msg.get("method") == "initialize":
             client = mcp_client_name((msg.get("params") or {}).get("clientInfo"))
@@ -7125,8 +7135,8 @@ def icon_tint(icon):
     return None if c.max() - c.min() < 30 else tuple(int(v) for v in np.clip(c * 235 / max(c.max(), 1), 0, 255))
 
 
-MCP_RUNTIMES = {"python.exe", "pythonw.exe", "py.exe", "cmd.exe", "conhost.exe", "openconsole.exe", "node.exe",
-                "npx.exe", "uv.exe", "uvx.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe", "wsl.exe"}
+MCP_RUNTIMES = {"python.exe", "pythonw.exe", "py.exe", "zehen-mcp.exe", "cmd.exe", "conhost.exe", "openconsole.exe",
+                "node.exe", "npx.exe", "uv.exe", "uvx.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe", "wsl.exe"}
 _FACES = {}
 
 
@@ -19242,6 +19252,10 @@ def main(forced_camera=None):
         drop_old_models()
         if tag := self_update():
             t._say(f"I updated myself to {tag.lstrip('v')}. The new version starts next time you open me.")
+        if INSTALLED.exists():
+            get_native_bridge(BASE / "zehen-mcp.exe", lambda url: urllib.request.urlopen(urllib.request.Request(
+                url, headers={"User-Agent": "ZEHEN"}), timeout=60).read())
+            mcp_relink()
     threading.Thread(target=update_later, daemon=True).start()
     root.mainloop()
 
@@ -19450,15 +19464,57 @@ def run_mcp(msg, client, tx):
             msg = json.loads(line)
         except ValueError:
             msg = None
+        if not isinstance(msg, dict):
+            msg = None
+
+
+def native_bridge(exe):
+    """zehen-mcp.exe, when it is here, Windows lets it run, and it serves exactly this zehen.py's tools."""
+    try:
+        return exe.is_file() and subprocess.run([str(exe), "--contract"], stdin=subprocess.DEVNULL, capture_output=True,
+                                                timeout=10, creationflags=0x08000000).stdout == mcp_contract()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def get_native_bridge(exe, fetch):
+    """An installed ZEHEN fetches zehen-mcp.exe for her version from its GitHub release when hers is missing or
+    another version's, and keeps it only if it runs here and serves her tools. True when it was replaced."""
+    for old in exe.parent.glob(exe.name + ".old*"):  # replaced while an AI app ran it: gone once that has closed
+        with contextlib.suppress(OSError):
+            old.unlink()
+    if native_bridge(exe):
+        return False
+    new = exe.with_name(exe.stem + "-new.exe")  # not "*.new": finish_update() would swap that in unchecked
+    try:
+        new.write_bytes(fetch(f"https://github.com/{REPO}/releases/download/v{VERSION}/{exe.name}"))
+        if not native_bridge(new):  # blocked here (Smart App Control, antivirus) or not hers: Python stays the bridge
+            new.unlink()
+            return False
+        try:
+            os.replace(new, exe)
+        except PermissionError:  # an AI app is running the old one: a running program can be renamed, not replaced
+            os.replace(exe, exe.with_name(f"{exe.name}.old{os.getpid()}"))
+            os.replace(new, exe)
+        return True
+    except (OSError, ValueError, urllib.error.URLError):  # offline, or a release without it: next start
+        with contextlib.suppress(OSError):
+            new.unlink()
+        return False
 
 
 def mcp_config():
-    """The block to paste into Claude Desktop, Antigravity, Cursor or VS Code. "-m zehen", not the file's path: run
-    as a script, Python's parser keeps ~60 MB of this big file for good; imported, the bridge idles at ~25 MB."""
+    """The block to paste into Claude Desktop, Antigravity, Cursor or VS Code. zehen-mcp.exe when it can: ~2 MB and
+    ready at once, the same bridge in Rust. Else "-m zehen", not the file's path: run as a script, Python's parser
+    keeps ~60 MB of this big file for good; imported, the bridge idles at ~25 MB."""
     py = Path(sys.executable)
     py = py.with_name("python.exe") if py.name.lower() == "pythonw.exe" else py
-    return json.dumps({"mcpServers": {"zehen": {"command": str(py), "args": ["-m", "zehen", "--mcp"],
-                                                "env": {"PYTHONPATH": str(Path(__file__).resolve().parent)}}}}, indent=2)
+    here = Path(__file__).resolve().parent
+    exe = here / "zehen-mcp.exe"
+    cmd, args = ((str(exe), ["--python", str(py), "--pipe", MCP_PIPE]) if native_bridge(exe) else
+                 (str(py), ["-m", "zehen", "--mcp"]))
+    return json.dumps({"mcpServers": {"zehen": {"command": cmd, "args": args, "env": {"PYTHONPATH": str(here)}}}},
+                      indent=2)
 
 
 def mcp_targets():
@@ -19477,33 +19533,110 @@ def mcp_targets():
     return [x for x in out if x[1].parent.is_dir()]
 
 
-def mcp_merge(f, key, entry):
+def mcp_merge(f, key, entry, relink=False):
     """ZEHEN into one app's MCP config; the app's other servers and settings stay as they are. A file that isn't
     plain JSON (comments) is left alone: an error, never a rewrite. Codex's TOML: its zehen table is replaced, every
-    other line kept as it was."""
+    other line kept as it was. relink: only a zehen entry already there for this copy of ZEHEN (same folder), and
+    only if it differs. True when the file was written."""
     txt = f.read_text(encoding="utf-8-sig") if f.exists() else ""
+    home = (entry.get("env") or {}).get("PYTHONPATH")
     if key == "toml":
-        keep, ours = [], False
+        keep, theirs, ours = [], [], False
         for line in txt.splitlines():
             if line.lstrip().startswith("["):
                 ours = bool(re.match(r"\s*\[mcp_servers\.zehen[.\]]", line))
-            if not ours:
-                keep.append(line)
+            (theirs if ours else keep).append(line)
         q = lambda v: json.dumps(v, ensure_ascii=False)  # a JSON string is a TOML basic string
         env = ", ".join(f"{k} = {q(v)}" for k, v in entry["env"].items())
         block = (f"[mcp_servers.zehen]\ncommand = {q(entry['command'])}\nargs = [{', '.join(map(q, entry['args']))}]\n"
                  f"env = {{ {env} }}\ntool_timeout_sec = 660\n")  # a long PowerShell job may take 600 s
+        if relink and (q(home) not in "\n".join(theirs) or "\n".join(theirs).strip() == block.strip()):
+            return False
         txt = "\n".join(keep).rstrip()
         tmp = f.with_name(f.name + ".zehen-tmp")
         tmp.write_text((txt + "\n\n" if txt else "") + block, encoding="utf-8")
-        return os.replace(tmp, f)
+        os.replace(tmp, f)
+        return True
     data = json.loads(txt) if txt.strip() else {}
     if not isinstance(data, dict) or not isinstance(data.setdefault(key, {}), dict):
         raise ValueError("not the usual layout")
+    had = data[key].get("zehen")
+    if relink and (not isinstance(had, dict) or (had.get("env") or {}).get("PYTHONPATH") != home or had == entry):
+        return False
     data[key]["zehen"] = entry
     tmp = f.with_name(f.name + ".zehen-tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(tmp, f)
+    return True
+
+
+def mcp_relink():
+    """The AI apps linked to this copy of ZEHEN follow her bridge: zehen-mcp.exe once it is here and runs, Python
+    again if it stops running, Python's new path after a reinstall. Links to another copy are left alone. -> the
+    apps changed (each picks it up at its next start)."""
+    entry = json.loads(mcp_config())["mcpServers"]["zehen"]
+    out = []
+    for name, f, key in mcp_targets():
+        with contextlib.suppress(Exception):
+            if mcp_merge(f, key, dict(entry, type="stdio") if key == "servers" else entry, relink=True):
+                out.append(name)
+    return out
+
+
+def _selftest_native_bridge():
+    """zehen-mcp.exe serves exactly these tools (its contract file, and the build when there is one); one an AI app
+    is running gets replaced by renaming it; linked AI apps follow her bridge, links to another copy stay."""
+    import tempfile
+    here = Path(__file__).resolve().parent
+    if (c := here / "native" / "contract" / "mcp.json").exists():
+        assert c.read_bytes() == mcp_contract(), "stale native/contract/mcp.json: python native/contract/gen.py, rebuild"
+    assert not native_bridge(here / "no-such-zehen-mcp.exe")
+    built, g = here / "native" / "target" / "release" / "zehen-mcp.exe", globals()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        if built.exists() and sys.platform == "win32":
+            assert native_bridge(built), "zehen-mcp.exe was built from another contract: cargo build --release in native/"
+            exe = td / "zehen-mcp.exe"
+            shutil.copy(built, exe)
+            app = subprocess.Popen([str(exe), "--dir", str(here)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                   creationflags=0x08000000)  # an AI app is using it
+            real = g["native_bridge"]
+            g["native_bridge"] = lambda e: e.name.endswith("-new.exe") and real(e)  # the running one: another version's
+            try:
+                assert get_native_bridge(exe, lambda url: built.read_bytes()) and len(list(td.glob("*.old*"))) == 1
+                assert not get_native_bridge(exe, lambda url: b"")  # a bad download changes nothing
+            finally:
+                g["native_bridge"] = real
+                app.stdin.close()
+                app.wait(10)
+            assert native_bridge(exe) and not get_native_bridge(exe, lambda url: 1 / 0)  # hers: nothing fetched
+            assert sorted(p.name for p in td.iterdir()) == ["zehen-mcp.exe"]  # the old one went once it closed
+        home, q = str(here), lambda v: json.dumps(v, ensure_ascii=False)
+        old = {"command": "C:\\py\\python.exe", "args": ["-m", "zehen", "--mcp"], "env": {"PYTHONPATH": home}}
+        new = {"command": "C:\\z\\zehen-mcp.exe", "args": ["--python", "C:\\py\\python.exe"], "env": {"PYTHONPATH": home}}
+        f = {n: td / n for n in ("a.json", "b.json", "c.json", "d.toml", "e.json")}
+        f["a.json"].write_text(json.dumps({"mcpServers": {"x": {"command": "keep"}, "zehen": old}, "theme": 1}))
+        f["b.json"].write_text(json.dumps({"mcpServers": {"zehen": dict(old, env={"PYTHONPATH": "C:\\another"})}}))
+        f["c.json"].write_text(json.dumps({"mcpServers": {"x": {}}}))
+        f["d.toml"].write_text(f'model = "x"\n\n[mcp_servers.zehen]\ncommand = {q(old["command"])}\n'
+                               f'env = {{ PYTHONPATH = {q(home)} }}\n\n[other]\na = 1\n', encoding="utf-8")
+        f["e.json"].write_text(json.dumps({"servers": {"zehen": dict(old, type="stdio")}}))
+        keys = {"a.json": "mcpServers", "b.json": "mcpServers", "c.json": "mcpServers", "d.toml": "toml", "e.json": "servers"}
+        real = g["mcp_targets"], g["mcp_config"]
+        g["mcp_targets"] = lambda: [(n[0].upper(), f[n], keys[n]) for n in f]
+        g["mcp_config"] = lambda: json.dumps({"mcpServers": {"zehen": new}})
+        try:
+            assert mcp_relink() == ["A", "D", "E"] and mcp_relink() == []  # then nothing left to change
+        finally:
+            g["mcp_targets"], g["mcp_config"] = real
+        a = json.loads(f["a.json"].read_text())
+        assert a == {"mcpServers": {"x": {"command": "keep"}, "zehen": new}, "theme": 1}, a
+        assert json.loads(f["b.json"].read_text())["mcpServers"]["zehen"]["command"] == old["command"]  # not ours
+        assert json.loads(f["c.json"].read_text()) == {"mcpServers": {"x": {}}}  # never linked: still not
+        assert json.loads(f["e.json"].read_text())["servers"]["zehen"] == dict(new, type="stdio")
+        t_ = f["d.toml"].read_text(encoding="utf-8")
+        assert t_.count("[mcp_servers.zehen]") == 1 and "zehen-mcp.exe" in t_ and "python.exe\"\n" not in t_, t_
+        assert 'model = "x"' in t_ and "[other]" in t_, t_
 
 
 def mcp_linked():

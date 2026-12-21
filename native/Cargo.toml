@@ -1,0 +1,19 @@
+# ZEHEN's native parts. Build in this folder: cargo build --release. After changing VERSION, MCP_TOOLS or MCP_SKILL
+# in zehen.py, first run python native/contract/gen.py (python zehen.py --test says when it is due).
+# Releases carry target/release/zehen-mcp.exe as the asset zehen-mcp.exe: installed copies fetch it from there.
+
+[workspace]
+resolver = "2"
+members = ["zpipe", "zehen-mcp"]
+
+[workspace.package]
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

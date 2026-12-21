@@ -3,3 +3,5 @@ build/
 dist/
 *.spec
 version_info.txt
+native/target/
+zehen-mcp*.exe*

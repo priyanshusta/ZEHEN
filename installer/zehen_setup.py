@@ -344,6 +344,8 @@ def install(note, progress, want_desktop=True, step=lambda i, state, text: None)
 
 def uninstall(remove_data):
     stop_running_zehen()
+    subprocess.run(["taskkill", "/f", "/im", "zehen-mcp.exe"], capture_output=True,  # an AI app's ZEHEN
+                   creationflags=NO_WINDOW)  # bridge holds the folder: it goes with her
     for lnk in (START_MENU / "ZEHEN.lnk", desktop() / "ZEHEN.lnk"):
         lnk.unlink(missing_ok=True)
     try:

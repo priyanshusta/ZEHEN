@@ -17937,8 +17937,12 @@ class HUD:
         gesture = next((g for g in GUIDE if g[0] == s.active), None)
         if gesture and s.hands:
             return LABELS[s.active], gesture[3], CYAN
-        if not self.t.camera_on:
-            return "VOICE ONLY", fit(f'say "{wake_phrase(self.cfg).lower()}" to talk', 26), CYAN
+        if not self.t.camera_on:  # the name you chose, big: the one thing to say
+            if mode == "idle":
+                return f'SAY "{fit(wake_phrase(self.cfg), 12).upper()}"', "then ask me anything", CYAN
+            if mode == "off":
+                return "VOICE OFF", fit(v.error if v and v.error else "turn it on in Settings", 26), DIM
+            return "WAKING UP", "a moment…", CYAN  # still loading her ear: not listening yet
         idle = (v.error if v and mode == "off" else fit(f'say "{wake_phrase(self.cfg).lower()}" to talk', 26)
                 if mode == "idle" else "waking up")
         return ("TRACKING", idle, GREEN) if s.hands else ("SHOW YOUR HAND", idle, AMBER)
@@ -18360,7 +18364,8 @@ class HUD:
             c.create_text(m + dx, px(26), text="ZEHEN", anchor="w", fill=tint, font=self.mono(16, True))
         word = c.create_text(m, px(26), text="ZEHEN", anchor="w", fill="#f2feff", font=self.mono(16, True))
         sx = c.bbox(word)[2] + px(10)
-        status = {"show your hand": "no hand", "voice only": "voice"}.get(label.lower(), label.lower())[:10]
+        status = ("ready" if label.startswith('SAY "') else  # the pill's 'SAY "HELLO"': she is listening for it
+                  {"show your hand": "no hand"}.get(label.lower(), label.lower())[:10])
         c.create_oval(sx, px(22), sx + px(7), px(29), fill=col, outline="")
         c.create_text(sx + px(12), px(26), text=status.upper(), anchor="w", fill=col, font=self.mono(8, True))
         cam = self.t.camera_on

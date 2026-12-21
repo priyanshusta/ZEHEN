@@ -2158,7 +2158,7 @@ def fetch(url, dest, unzip=False, progress=lambda done, size: None):
 def _unload_when_idle():
     """The offline brain is about 2 GB in memory: let it go after three quiet minutes, reload on the next request."""
     global _local
-    while _local is not None:
+    while _local is not None and not getattr(_local, "dead", False):
         time.sleep(20)
         if time.monotonic() - _local_used > 180 and _local_lock.acquire(blocking=False):
             try:
@@ -2173,31 +2173,142 @@ def _unload_when_idle():
                 _local_lock.release()
 
 
+# The offline brain's own process (BrainProcess): llama.cpp and the model load there, never in ZEHEN. One JSON
+# request a line on stdin, one reply a line on stdout; it ends when ZEHEN closes its stdin (or ZEHEN itself ends).
+BRAIN_SERVER = r"""
+import json, sys
+rx, tx = sys.stdin.buffer, sys.stdout.buffer
+sys.stdout = sys.stderr  # whatever else prints goes nowhere near the replies
+try:
+    from llama_cpp import Llama
+    llm = Llama(model_path=sys.argv[1], n_ctx=2048, n_batch=256, n_threads=int(sys.argv[2]), verbose=False)
+    tx.write(b'{"ready": true}\n')
+except Exception as e:
+    tx.write(json.dumps({"error": f"{type(e).__name__}: {e}"}).encode() + b"\n")
+    llm = None
+tx.flush()
+while llm is not None and (line := rx.readline()):
+    try:
+        out = llm.create_chat_completion(**json.loads(line))
+    except Exception as e:
+        out = {"error": f"{type(e).__name__}: {e}"}
+    tx.write(json.dumps(out).encode() + b"\n")
+    tx.flush()
+"""
+
+
+class BrainProcess:
+    """The offline brain in a process of its own, answering as llama_cpp.Llama does. Its ~2 GB go back to Windows
+    whole when it closes, and a crash inside llama.cpp ends only it: the next request starts a fresh one."""
+
+    def __init__(self, model, threads):
+        py = Path(sys.executable)
+        py = py.with_name("python.exe") if py.name.lower() == "pythonw.exe" else py
+        self.closed, self.p = False, subprocess.Popen(
+            [str(py), "-c", BRAIN_SERVER, str(model), str(threads)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, creationflags=0x08000000)  # no window
+        self._reply()  # {"ready": true} once the model is in
+
+    @property
+    def dead(self):
+        """Closed, or gone (a crash, or ended by hand): local_llm starts a fresh one."""
+        return self.closed or self.p.poll() is not None
+
+    def _reply(self):
+        while line := self.p.stdout.readline():
+            with contextlib.suppress(ValueError):
+                if isinstance(out := json.loads(line), dict):
+                    if "error" in out:
+                        raise RuntimeError("The offline brain: " + str(out["error"])[:200])
+                    return out
+        self.close()
+        raise RuntimeError("The offline brain stopped")
+
+    def create_chat_completion(self, **kw):
+        try:
+            self.p.stdin.write(json.dumps(kw).encode() + b"\n")
+            self.p.stdin.flush()
+        except OSError:
+            self.close()
+            raise RuntimeError("The offline brain stopped") from None
+        return self._reply()
+
+    def close(self):
+        self.closed = True
+        with contextlib.suppress(OSError):
+            self.p.stdin.close()
+        try:
+            self.p.wait(5)  # it finishes the line it is on and ends
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+
+
+def _selftest_brain_process():
+    """The brain's process, on a stand-in server (no model): replies past stray output, an error that leaves it
+    running, and one that ends it, which local_llm then sees as dead."""
+    real = globals()["BRAIN_SERVER"]
+    globals()["BRAIN_SERVER"] = r"""
+import json, sys
+print("llama.cpp chatter")
+print('{"ready": true}', flush=True)
+for line in sys.stdin:
+    kw = json.loads(line)
+    if kw.get("die"):
+        sys.exit(3)
+    print("more chatter", flush=True)
+    print(json.dumps({"error": "bad request"} if kw.get("bad") else {"choices": [{"message": {"content": kw["q"]}}]}), flush=True)
+"""
+    try:
+        b = BrainProcess("model.gguf", 2)
+        assert b.create_chat_completion(q="नमस्ते")["choices"][0]["message"]["content"] == "नमस्ते"
+        with contextlib.suppress(RuntimeError):
+            b.create_chat_completion(bad=True)
+            raise AssertionError("an error reply passed as an answer")
+        assert not b.dead and b.create_chat_completion(q="still here")["choices"][0]["message"]["content"] == "still here"
+        with contextlib.suppress(RuntimeError):
+            b.create_chat_completion(die=True)
+            raise AssertionError("a brain that ended answered")
+        assert b.dead and b.p.returncode == 3
+        b = BrainProcess("model.gguf", 2)
+        b.close()
+        assert b.dead and b.p.returncode is not None  # closing its stdin ends it
+    finally:
+        globals()["BRAIN_SERVER"] = real
+
+
 def local_llm(note=lambda s, frac=None: None, load=True):
-    """The offline brain: Qwen3 1.7B through llama.cpp. Installed and downloaded on first use, free forever.
-    load=False only makes sure it is installed and downloaded (first-run setup), without using the memory."""
+    """The offline brain: Qwen3 1.7B through llama.cpp, in a process of its own (BrainProcess). Installed and
+    downloaded on first use, free forever. load=False only makes sure it is installed and downloaded (first-run
+    setup), without using the memory."""
     global _local, _local_used
     _local_used = time.monotonic()
+    if _local is not None and getattr(_local, "dead", False):
+        _local = None  # it stopped (a crash in llama.cpp, or ended by hand): a fresh one
     if _local is None:
-        try:
-            from llama_cpp import Llama
-        except ImportError:
-            if getattr(sys, "frozen", False):
+        import importlib.util
+        frozen = getattr(sys, "frozen", False)
+        if importlib.util.find_spec("llama_cpp") is None:
+            if frozen:
                 raise RuntimeError("The offline brain needs the Python install, not the .exe: paste a free key")
             note("Installing the offline brain…")
             if subprocess.run([sys.executable, "-m", "pip", "install", "llama-cpp-python", "--only-binary=:all:",
                                "--extra-index-url", LLAMA_WHEELS], capture_output=True,
                               creationflags=0x08000000).returncode:
                 raise RuntimeError("Couldn't install the offline brain: paste a free key instead")
-            from llama_cpp import Llama
+            importlib.invalidate_caches()
         if not LOCAL_FILE.exists():
             fetch(LOCAL_URL, LOCAL_FILE, progress=lambda d, n: note(
                 f"Downloading brain {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None))
         if not load:
             return None
         note("Waking the offline brain…")
-        _local = Llama(model_path=str(LOCAL_FILE), n_ctx=2048, n_batch=256, n_threads=max(2, (os.cpu_count() or 4) // 2),
-                       verbose=False)  # 2048 tokens is plenty for one request, and half the memory of 4096
+        threads = max(2, (os.cpu_count() or 4) // 2)  # 2048 tokens: plenty for one request, half the memory of 4096
+        if frozen:
+            from llama_cpp import Llama
+            _local = Llama(model_path=str(LOCAL_FILE), n_ctx=2048, n_batch=256, n_threads=threads, verbose=False)
+        else:
+            _local = BrainProcess(LOCAL_FILE, threads)
         threading.Thread(target=_unload_when_idle, daemon=True).start()
     return _local
 

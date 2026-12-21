@@ -19354,6 +19354,9 @@ def selftest():
     assert not mt.mcp_active(time.monotonic()) and "Esc" in mt._mcp_job({"tool": "nope"})["content"][0]["text"]
     assert dll_version(Path("C:/nope/none.dll")) is None and (dll_version(MSVCP) is None or len(dll_version(MSVCP)) == 4)
     make_detector()  # model + mediapipe binaries load (catches broken .exe bundles)
+    for name, check in sorted(globals().items()):  # each area's own checks, _selftest_<area>(), live beside its code
+        if name.startswith("_selftest_") and callable(check):
+            check()
     print("selftest ok")
 
 

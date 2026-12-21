@@ -1899,7 +1899,41 @@ class SileroStreamVAD:
         return float(out.flat[0])
 
 
-_turn = None  # (onnx session, feature extractor) once loaded; False when this PC can't run it
+_turn = None  # the Smart Turn onnx session once loaded; False when this PC can't run it
+
+
+@functools.lru_cache(maxsize=1)
+def _whisper_mel():
+    """Whisper's 80 Slaney mel filters for a 400-point FFT at 16 kHz (80 x 201), built as faster-whisper builds them."""
+    m = np.linspace(0, 45.245640471924965, 82)
+    hz = np.where(m >= 15, 1000 * np.exp(np.log(6.4) / 27 * (m - 15)), 200 / 3 * m)  # linear to 1 kHz, log above
+    ramps = hz[:, None] - np.fft.rfftfreq(400, 1 / 16000)
+    fdiff = np.diff(hz)[:, None]
+    w = np.maximum(0, np.minimum(-ramps[:-2] / fdiff[:-1], ramps[2:] / fdiff[1:]))
+    return (w * (2 / (hz[2:] - hz[:-2]))[:, None]).astype(np.float32)  # each band the same energy
+
+
+def whisper_logmel(x):
+    """Whisper's log-mel features of 16 kHz audio (80 x len/160 float32), the same numbers faster-whisper's
+    FeatureExtractor(feature_size=80) gives with padding=0. Here in numpy: importing faster-whisper only for this
+    loaded its whole speech stack (200+ modules, 20-50 MB, up to 2 s cold), even when your ears are in the cloud."""
+    x = np.pad(np.asarray(x, np.float32), 200, mode="reflect")  # centred frames, as Whisper's STFT
+    frames = np.lib.stride_tricks.sliding_window_view(x, 400)[::160][:-1]  # 25 ms every 10 ms, the last one dropped
+    spec = np.abs(np.fft.rfft(frames * np.hanning(401)[:-1].astype(np.float32))) ** 2
+    mel = np.log10(np.maximum(_whisper_mel() @ spec.T, 1e-10))
+    return (np.maximum(mel, mel.max() - 8) + 4) / 4  # 80 dB below the peak, scaled to about -1..1
+
+
+def _selftest_smart_turn():
+    fb = _whisper_mel()  # values faster-whisper 1.2.1 gives, hard-coded so the test needs no faster-whisper
+    assert fb.shape == (80, 201) and fb.dtype == np.float32 and abs(float(fb.sum()) - 1.9990242) < 1e-6
+    t = np.arange(16000) / 16000
+    f = whisper_logmel(0.5 * np.sin(2 * np.pi * (200 + 1800 * t) * t))  # 1 s sweep, 200 Hz up to 3.8 kHz
+    assert f.shape == (80, 100) and f.dtype == np.float32
+    assert np.abs(f[[30, 40, 44, 45], 50] - [-0.555462, -0.146052, 1.387971, 1.147018]).max() < 1e-5, f[40:46, 50]
+    assert f.argmax(0)[::10].tolist() == [3, 14, 24, 32, 39, 44, 48, 52, 55, 58]  # the peak climbs with the sweep
+    assert abs(float(f.sum()) + 3105.127) < 0.05
+    assert np.all(whisper_logmel(np.zeros(128000)) == -1.5)  # silence: log10 of the 1e-10 floor, (-10 + 4) / 4
 
 
 def end_of_turn(pcm, load=False):
@@ -1913,13 +1947,11 @@ def end_of_turn(pcm, load=False):
             return None
         try:
             import onnxruntime as ort
-            from faster_whisper.feature_extractor import FeatureExtractor
             if not SMART_TURN_FILE.exists():
                 fetch(SMART_TURN_URL, SMART_TURN_FILE)
             so = ort.SessionOptions()
             so.inter_op_num_threads, so.intra_op_num_threads = 1, 2
-            _turn = (ort.InferenceSession(str(SMART_TURN_FILE), so, providers=["CPUExecutionProvider"]),
-                     FeatureExtractor(feature_size=80))
+            _turn = ort.InferenceSession(str(SMART_TURN_FILE), so, providers=["CPUExecutionProvider"])
         except Exception:
             _turn = False
     if not _turn or not pcm:
@@ -1927,8 +1959,8 @@ def end_of_turn(pcm, load=False):
     x = np.frombuffer(pcm, np.int16)[-128000:].astype(np.float32) / 32768
     x = np.pad(x, (128000 - len(x), 0))  # the model wants exactly 8 s, your words at the end
     x = (x - x.mean()) / np.sqrt(x.var() + 1e-7)  # what Whisper's extractor does with do_normalize
-    feats = _turn[1](x, padding=0)[None].astype(np.float32)  # 1 x 80 mel x 800 frames
-    return float(_turn[0].run(None, {"input_features": feats})[0].flat[0]) > 0.5
+    feats = whisper_logmel(x)[None]  # 1 x 80 mel x 800 frames
+    return float(_turn.run(None, {"input_features": feats})[0].flat[0]) > 0.5
 
 
 class EchoCanceller:

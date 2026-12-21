@@ -2800,6 +2800,57 @@ def tts_engine():
         return _tts
 
 
+_SAID, _SAID_LOCK = collections.OrderedDict(), threading.Lock()  # (sentence, voice, speed) -> its audio, newest last
+SAID_BYTES = 4 << 20  # about 40 s of her short replies
+
+
+def tts_audio(tts, sent, voice, speed, spec):
+    """One sentence's audio from the voice model: (float32 samples, rate), a copy the caller may change. A short one
+    she said before ("Opening YouTube.", "Okay, stopped.") comes from memory: the model makes the same audio for the
+    same words, and making it takes 0.6 to 0.8 s."""
+    key = (sent, spec, speed)
+    with _SAID_LOCK:
+        if (hit := _SAID.get(key)) is not None:
+            _SAID.move_to_end(key)
+            return hit[0].copy(), hit[1]
+    samples, rate = tts.create(tts_phonemes(tts, sent), voice=voice, speed=speed, is_phonemes=True)
+    out = np.asarray(samples, dtype=np.float32).reshape(-1), int(rate)
+    if len(sent) <= 60:
+        with _SAID_LOCK:
+            _SAID[key] = out[0].copy(), out[1]
+            while sum(a.nbytes for a, _ in _SAID.values()) > SAID_BYTES:
+                _SAID.popitem(last=False)
+    return out
+
+
+def _selftest_said():
+    calls = []
+
+    class Fake:
+        def create(self, ph, voice, speed, is_phonemes):
+            calls.append(ph)
+            return np.full(24000, len(calls), np.float32), 24000
+    real, saved = globals()["tts_phonemes"], dict(_SAID)
+    globals()["tts_phonemes"] = lambda tts, text: text
+    _SAID.clear()
+    try:
+        a, _ = tts_audio(Fake(), "Opening YouTube.", "af_heart", 1.0, "af_heart")
+        a *= 0  # the player fades its copy in place
+        b, rate = tts_audio(Fake(), "Opening YouTube.", "af_heart", 1.0, "af_heart")
+        assert len(calls) == 1 and rate == 24000 and b[0] == 1  # said again: from memory, untouched
+        tts_audio(Fake(), "Opening YouTube.", "af_heart", 1.2, "af_heart")
+        tts_audio(Fake(), "x" * 61, "af_heart", 1.0, "af_heart")
+        assert len(calls) == 3 and len(_SAID) == 2  # another speed is other audio; a long sentence isn't kept
+        for i in range(60):  # 96 KB each: the oldest go first, within the budget
+            tts_audio(Fake(), f"line {i}", "af_heart", 1.0, "af_heart")
+        assert sum(a.nbytes for a, _ in _SAID.values()) <= SAID_BYTES and ("line 59", "af_heart", 1.0) in _SAID
+        assert ("Opening YouTube.", "af_heart", 1.0) not in _SAID
+    finally:
+        globals()["tts_phonemes"] = real
+        _SAID.clear()
+        _SAID.update(saved)
+
+
 NAMES = {"zehen": "ज़ेहेन"}  # an English voice reads "Zehen" as "zee-hen": say it from its Hindi spelling instead
 
 
@@ -9440,7 +9491,8 @@ class Voice:
                     tts = None
                 if tts is not None:
                     import sounddevice as sd
-                    style = self._resolve_voice(tts, self.cfg.get("voice_name", VOICE_NAME))
+                    spec = self.cfg.get("voice_name", VOICE_NAME)
+                    style = self._resolve_voice(tts, spec)
                     speed = float(self.cfg.get("voice_speed", 1.02))
                     audio_q = queue.Queue(maxsize=2)
                     prod_err = []
@@ -9452,8 +9504,7 @@ class Voice:
                                 if self._stop_speak.is_set():
                                     break
                                 try:
-                                    samples, rate = tts.create(tts_phonemes(tts, sent), voice=style, speed=speed,
-                                                               is_phonemes=True)
+                                    samples, rate = tts_audio(tts, sent, style, speed, spec)
                                 except Exception:
                                     if made or k < len(chunks) - 1:  # one odd sentence: the rest is still said
                                         trace("voice skipped a sentence:", sent[:60])

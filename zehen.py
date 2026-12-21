@@ -9377,6 +9377,8 @@ class Voice:
         frame_bytes = self.FRAME * 2
 
         def cb(indata, frames, time_info, status):
+            if status.input_overflow:
+                MIC_LOST[0] += 1
             raw = bytes(indata)
             if down is not None:
                 raw = down(raw)
@@ -9385,6 +9387,7 @@ class Voice:
                 chunk = bytes(carry[:frame_bytes])
                 del carry[:frame_bytes]
                 if q.full():
+                    MIC_LOST[1] += 1
                     try:
                         q.get_nowait()
                     except queue.Empty:
@@ -19841,21 +19844,63 @@ def mem_stats():
     return {"ws": pmc.ws, "priv": pmc.priv, "threads": threads}
 
 
+def thread_cpu():
+    """{thread: CPU seconds so far} for every thread of this process: Python's by name, native ones (onnx, audio,
+    llama) as "native <id>". For ZEHEN_STATS' breakdown of where her CPU goes."""
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL("kernel32")  # its own handle: these declarations touch no one else's
+    k.CreateToolhelp32Snapshot.restype = k.OpenThread.restype = ctypes.c_void_p
+    k.OpenThread.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    k.GetThreadTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_ulonglong)] * 4
+
+    class TE(ctypes.Structure):  # THREADENTRY32
+        _fields_ = [("size", w.DWORD), ("use", w.DWORD), ("tid", w.DWORD), ("pid", w.DWORD), ("base", w.LONG),
+                    ("delta", w.LONG), ("flags", w.DWORD)]
+    k.Thread32First.argtypes = k.Thread32Next.argtypes = [ctypes.c_void_p, ctypes.POINTER(TE)]
+    names = {t.native_id: t.name for t in threading.enumerate()}
+    out, me, snap = {}, os.getpid(), k.CreateToolhelp32Snapshot(4, 0)  # TH32CS_SNAPTHREAD
+    if not snap or snap == ctypes.c_void_p(-1).value:
+        return out
+    try:
+        e = TE(size=ctypes.sizeof(TE))
+        ok = k.Thread32First(snap, ctypes.byref(e))
+        while ok:
+            if e.pid == me and (h := k.OpenThread(0x0800, False, e.tid)):  # THREAD_QUERY_LIMITED_INFORMATION
+                t = [ctypes.c_ulonglong() for _ in range(4)]
+                if k.GetThreadTimes(h, *map(ctypes.byref, t)):
+                    out[names.get(e.tid, f"native {e.tid}")] = (t[2].value + t[3].value) / 1e7  # kernel + user
+                k.CloseHandle(h)
+            ok = k.Thread32Next(snap, ctypes.byref(e))
+    finally:
+        k.CloseHandle(snap)
+    return out
+
+
+MIC_LOST = [0, 0]  # microphone blocks Windows dropped (her callback came late), 32 ms frames her ear fell behind on
+
+
 def stats_logger(every=30.0):
     """ZEHEN_STATS=1: a line every 30 s on stderr (~/.zehen/zehen.log under pythonw), to watch her memory and CPU:
-    'stats 12:00:00 ws=123MB priv=456MB threads=37 cpu=1.2%' (cpu: her share of the whole PC since the last line).
+    'stats 12:00:00 ws=123MB priv=456MB threads=37 cpu=1.2% mic_lost=0/0' (cpu: her share of the whole PC since the
+    last line; mic_lost: audio the microphone dropped / frames her ear skipped, since she started).
     Off by default, and then nothing at all runs."""
     if os.environ.get("ZEHEN_STATS") != "1":
         return
 
     def run():
         cores, cpu0, t0 = os.cpu_count() or 1, time.process_time(), time.monotonic()  # process_time: every thread
+        th0 = thread_cpu() if sys.platform == "win32" else {}
         while True:
             time.sleep(every)
             cpu, now, s = time.process_time(), time.monotonic(), mem_stats()
+            th = thread_cpu() if sys.platform == "win32" else {}
+            busy = sorted(((v - th0.get(n, 0)) / (now - t0) * 100, n) for n, v in th.items())[::-1][:5]
             print(f"stats {time.strftime('%H:%M:%S')} ws={s['ws'] >> 20}MB priv={s['priv'] >> 20}MB "
-                  f"threads={s['threads']} cpu={(cpu - cpu0) / (now - t0) / cores * 100:.1f}%", file=sys.stderr, flush=True)
-            cpu0, t0 = cpu, now
+                  f"threads={s['threads']} cpu={(cpu - cpu0) / (now - t0) / cores * 100:.1f}% "
+                  f"mic_lost={MIC_LOST[0]}/{MIC_LOST[1]} top: " + ", ".join(f"{n} {p:.1f}%" for p, n in busy if p >= 0.1),
+                  file=sys.stderr, flush=True)  # top: % of one core, by thread
+            cpu0, t0, th0 = cpu, now, th
     threading.Thread(target=run, daemon=True, name="stats").start()
 
 
@@ -19863,6 +19908,8 @@ def _selftest_stats():
     if sys.platform == "win32":
         s = mem_stats()
         assert s["ws"] > 1 << 20 and s["priv"] > 1 << 20 and s["threads"] >= threading.active_count(), s
+        th = thread_cpu()
+        assert threading.main_thread().name in th and len(th) >= threading.active_count(), th
     before, was = threading.active_count(), os.environ.pop("ZEHEN_STATS", None)
     try:
         stats_logger()

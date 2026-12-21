@@ -2020,7 +2020,7 @@ Reply with ONE JSON object and nothing else:
 Never reply with just "Done": say what you did ("Opened Spotify."). Never add filler like "let me know if you need anything else". Ask a question back only when you truly need the answer.
 ACTION is an object with exactly one key:
 {"open_app": "<app name>"}  {"focus_window": "<part of an open window's title>"}  {"open_url": "https://..."}
-{"search_web": "<query>"}  {"type": "<text to type>"}  {"press": "<key or combo like ctrl+t or win+d; several in a row: alt, n, p>"}
+{"search_web": "<query>"}  {"type": "<text the user asked you to write into an app>"}  {"press": "<key or combo like ctrl+t or win+d; several in a row: alt, n, p>"}
 {"send": ""} sends what was typed: presses the app's own Send button (any chat or mail app), else Enter
 {"window": "max"|"min"|"close"}  {"volume": "up"|"down"}  {"media": "playpause"|"nexttrack"|"prevtrack"}
 {"open_folder": "desktop"|"downloads"|"documents"|"pictures"|"music"|"videos"}
@@ -2061,7 +2061,20 @@ surer than clicking), else ui_map (or ui_list), click_id/fill_id/fill_form, pres
 Set "done": false when you must read an output (powershell, ui_list, ui_map) or see a page that is still loading
 before the next step. Keep going until every part of the request is finished; "done": true only when it all is.
 At most 5 actions per step.
-Chat, questions, advice, jokes and facts: answer in "say" and leave "do" empty. Act, don't ask permission."""
+Chat, questions, advice, jokes and facts: answer in "say" and leave "do" empty. Act, don't ask permission.
+"type" is only for text the user asked you to write into an app (a message, a note, a search box): never type an answer
+into a window, answers go in "say"."""
+# asked for words to land in an app: then a long "type" is the job, not an answer typed into your window
+TYPE_ASK = re.compile(r"\b(?:write|type|reply|respond|e-?mail|mail|message|notes?|notepad|fill|enter|paste|insert|"
+                      r"compose|draft|dictate|rewrite|rephrase|paraphrase|fix|correct|translate|edit|improve|polish|"
+                      r"shorten|post|comment|tweet|caption|make (?:it|this|that))\b")
+
+
+def typed_answer(ask, text):
+    """Is this "type" an answer the planner meant to type into your window? Long, and you asked for no writing."""
+    return len(str(text)) > 60 and not TYPE_ASK.search(fold(ask))
+
+
 PLEASANT = {"thank you", "thanks", "thank you so much", "thanks a lot", "ok", "okay", "cool", "nice", "great", "good", "awesome",
             "perfect", "bye", "goodbye", "that's all", "no thanks", "fine", "alright", "got it", "hmm", "yes", "no",
             "yeah", "yep", "nope", "sure", "right", "oh", "wow", "hello", "hi", "hey"}
@@ -9905,9 +9918,10 @@ def json_reply(text):
 
 KNOW_FILE = DATA / "knowledge.json"  # what she found out researching, with its sources: hers to answer from later
 WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
-RESEARCH = re.compile(r"(?:(?:please|can you|could you|hey|now)\s+)*(?:research|do (?:some |a )?research (?:on|about|into)|"
-                      r"look into|find out|dig into|fact ?check|check the facts (?:on|about))\s+(?:about\s+|on\s+)?"
-                      r"(?P<q>.{3,})")
+RESEARCH = re.compile(r"(?:(?:please|can you|could you|hey|now)\s+)*(?:(?:do|run|start)\s+(?:(?:a|an|some)\s+)?)?"
+                      r"(?:(?:deep|quick|proper|full|detailed)\s+)?(?:research|look into|find out|dig into|fact ?check|"
+                      r"check the facts|look up and(?=\s+compare\b))(?:\s+(?:on|about|into|for))?"
+                      r"(?:\s+and\s+(?:find(?: out)?|tell me|see|check))?\s+(?P<q>.{3,})")
 SHOW_RESEARCH = re.compile(r"(?:show|open|see)(?: me)? (?:my|your|the) (?:research|sources|knowledge|findings)")
 RESEARCH_SYSTEM = """You research for the user like a careful analyst and answer only from the numbered sources given, the newest facts first.
 Reply with ONE JSON object and nothing else, like:
@@ -10025,27 +10039,33 @@ SHOPS = {"amazon": "https://www.amazon.{tld}/s?k={q}", "flipkart": "https://www.
          "best buy": "https://www.bestbuy.com/site/searchpage.jsp?st={q}"}
 AMAZON_TLD = {"91": "in", "44": "co.uk", "49": "de", "33": "fr", "39": "it", "34": "es", "81": "co.jp", "61": "com.au",
               "971": "ae", "65": "sg", "1": "com"}  # your country's Amazon, from your phone code
+STORES = r"amazon|flipkart|ebay|walmart|target|best ?buy"
+CART = r"(?:to|in|into|in to)\s+(?:my\s+|the\s+)?(?:shopping\s+)?(?:cart|basket|bag|trolley)"
 SHOP = re.compile(r"(?:(?:please|can you|could you|hey|now)\s+)*(?:"
-                  r"(?:add|put)\s+(?P<a>.+?)\s+(?:to|in|into|in to)\s+(?:my\s+|the\s+)?(?:shopping\s+)?"
-                  r"(?:cart|basket|bag|trolley)"
+                  r"(?:add|put)\s+(?P<a>.+?)\s+" + CART +
                   r"|(?P<buy>buy|order|get)\s+(?:me\s+)?(?P<b>.+?)"
                   r"|(?:find|search(?: for)?|look for|show)\s+(?:me\s+)?(?:the\s+)?(?P<best>cheapest|best rated|top rated|"
-                  r"best|lowest priced?)\s+(?P<c>.+?))(?:\s+(?:on|from|at|in)\s+(?P<store>amazon|flipkart|ebay|walmart|"
-                  r"target|best ?buy))?(?:\s+(?:please|for me))*")
+                  r"best|lowest priced?)\s+(?P<c>.+?))(?:\s+(?:on|from|at|in)\s+(?:the\s+)?(?P<store>" + STORES + r"))?"
+                  r"(?:\s+(?:please|for me))*")
+SHOP_THIS = {"it", "this", "that", "this one", "that one", "first one"}  # the product in front, or the one she found
 
 
 def shop_said(t):
     """"add milk, bread and eggs to my cart on amazon" -> {"items": ["milk", "bread", "eggs"], "store": "amazon",
     "best": "", "add": True}; None when it isn't shopping. "buy" never means paying: she stops at the cart."""
+    t, then = re.subn(r"\s+and\s+(?:add|put)(?:\s+(?:it|them|that|this|one))?\s+" + CART + r"\b", "", t, count=1)
+    if m := re.match(r"(?:(?:please|can you|could you|hey|now)\s+)*(?:open|go to|on|in)\s+(?:the\s+)?(" + STORES +
+                     r")\s+(?:and\s+)?", t):  # "open flipkart and add shoes to my cart": the store goes last
+        t = f"{t[m.end():]} on {m[1]}"
     m = SHOP.fullmatch(t)
-    if not m or (m["buy"] and m["buy"] != "buy" and not m["store"]) or (m["c"] and not m["store"]):
+    if not m or (m["buy"] and m["buy"] != "buy" and not m["store"]) or (m["c"] and not m["store"] and not then):
         return None
     parts = [p.strip() for p in (m["a"] or m["b"] or m["c"]).split(",") if p.strip()]
     if len(parts) > 1:  # "milk, bread and eggs": a list
         parts[-1:] = [p.strip() for p in re.split(r"\s+and\s+", parts[-1]) if p.strip()]
-    parts = [re.sub(r"^(?:and|a|an|some)\s+", "", p) for p in parts]
+    parts = [re.sub(r"^(?:(?:and|a|an|some|the)\s+)+(?:new\s+)?", "", p) for p in parts]  # "a new shoes": shoes
     return {"items": [p for p in parts if p][:6], "store": re.sub(r"best ?buy", "best buy", m["store"] or "amazon"),
-            "best": m["best"] or "", "add": not m["c"]}
+            "best": m["best"] or "", "add": not m["c"] or bool(then)}
 
 
 def shop_url(store, item, cc="91"):
@@ -10146,6 +10166,7 @@ ADD_JS = r"""(() => {
   }
   return null;
 })()"""
+ADD_LABEL = re.compile(r"add to (?:cart|basket|bag|trolley|shopping (?:cart|bag))")  # ADD_JS's good, for UI Automation
 # what says the cart took it: "Added to cart" and friends, the cart's count, the page
 CART_JS = r"""(() => {
   const t = document.body ? document.body.innerText : '';
@@ -12253,12 +12274,20 @@ class Tracker:
         rated when you said so), open it, and press its own Add to cart. She never buys: checkout and paying are
         yours, in her browser window, where she leaves it all for you."""
         said, port, page, best = [], None, None, want["best"]
+        last = getattr(self, "shop_last", None)
+        if want["add"] and len(want["items"]) == 1 and fold(want["items"][0]) in SHOP_THIS and not (
+                last and window_pid(front_hwnd()) == web_pid()):  # "add this to my cart": the product in front
+            if here := self._add_in_front():
+                return self._tell(ask, here)
+            if not last:
+                return self._tell(ask, "I don't see a product with an Add to cart button in front. Open its page, or "
+                                       "tell me what to add, like: add shoes to my cart on Flipkart.")
         for item in want["items"]:
             if self.stop_now.is_set():
                 break
             last = getattr(self, "shop_last", None)
             try:
-                if fold(item) in ("it", "this", "that", "this one", "that one", "the first one") and last:
+                if fold(item) in SHOP_THIS and last:
                     port, page, prod, store = last["port"], last["page"], last["prod"], last["store"]
                     web_go(port, page, prod["url"])  # the one she just found
                 else:
@@ -12292,6 +12321,16 @@ class Tracker:
         if any(s.startswith("Added") for s in said):
             said.append("I stop before checkout: paying is yours.")
         return self._tell(ask, " ".join(said) or "Nothing to add.")
+
+    def _add_in_front(self):
+        """The product page in front of you, in any browser: its own Add to cart pressed, the way you would (never
+        Buy now). What to say, or '' when there's no such button."""
+        for _, name, c in ui_controls(top=front_hwnd()):
+            if ADD_LABEL.fullmatch(fold(name)):
+                agent_at(c, "Clicking " + name[:32])
+                c.Click()
+                return f"Pressed {name}. I stop before checkout: paying is yours."
+        return ""
 
     def _agent(self, text):
         """Voice: ask the model, do what it says, show it the output, repeat until done. Runs on the voice thread.
@@ -12582,8 +12621,11 @@ class Tracker:
                 before = screen_fingerprint() if acts else None
                 out, step_ui_miss, failed_before = [], False, len(failed)
                 for a in acts:
-                    executed.append(a)
                     kind, v = next(iter(a.items()))
+                    if kind == "type" and typed_answer(text, v):  # an answer typed into your window: said instead
+                        say, done = str(v), True
+                        break
+                    executed.append(a)
                     self._say(self._describe(kind, v))  # shows in the pill while it works: what she is doing right now
                     if kind != "wait":
                         self.steps.append({"text": self._describe(kind, v), "state": "doing"})
@@ -22855,6 +22897,17 @@ def _selftest_skydive():
     assert shop_said("order pizza") is None and shop_said("get me the weather") is None
     assert shop_said("find the best laptop under 50000") is None  # no store named: that's research, not shopping
     assert shop_said("add it to my cart")["items"] == ["it"]
+    assert shop_said("find the cheapest usb on the flipkart and add to my cart") == {  # from the user's log
+        "items": ["usb"], "store": "flipkart", "best": "cheapest", "add": True}
+    assert shop_said("open flipkart and add a new shoes in my cart") == {
+        "items": ["shoes"], "store": "flipkart", "best": "", "add": True}
+    assert shop_said("add this into my cart")["items"] == ["this"]
+    assert shop_said("find the cheapest usb and add it to my cart on flipkart")["add"]
+    assert shop_said("add new balance shoes to my cart")["items"] == ["new balance shoes"]  # "new" only after "a"
+    for said in ("open my cart folder", "search for flights to goa", "open amazon and search for shoes", "open flipkart"):
+        assert shop_said(said) is None, said
+    assert ADD_LABEL.fullmatch("add to cart") and ADD_LABEL.fullmatch("add to bag")
+    assert not any(ADD_LABEL.fullmatch(s) for s in ("buy now", "go to cart", "proceed to checkout", "add to wishlist"))
     assert shop_url("amazon", "usb c cable", "91") == "https://www.amazon.in/s?k=usb+c+cable"
     assert shop_url("amazon", "x", "1").startswith("https://www.amazon.com/") and shop_url("ebay", "a b").endswith("a+b")
     assert price_value("₹1,29,999.00") == 129999.0 and price_value("$19.99") == 19.99 and price_value("") is None
@@ -22881,6 +22934,13 @@ def _selftest_skydive():
     assert RESEARCH.fullmatch("research the best budget earbuds")["q"] == "the best budget earbuds"
     assert RESEARCH.fullmatch("can you find out who won the match")["q"] == "who won the match"
     assert RESEARCH.fullmatch("fact check that the moon is shrinking")["q"] == "that the moon is shrinking"
+    assert RESEARCH.fullmatch("do a research and find the best budget iphone")["q"] == "the best budget iphone"
+    assert RESEARCH.fullmatch("do some deep research on the which tools i can view")["q"] == "the which tools i can view"
+    assert RESEARCH.fullmatch("deep research ai chips")["q"] == "ai chips"
+    assert RESEARCH.fullmatch("research about solar panels")["q"] == "solar panels"
+    assert RESEARCH.fullmatch("look up and compare iphone 15 and pixel 8")["q"] == "compare iphone 15 and pixel 8"
+    for said in ("what is research", "search for flights to goa", "open my cart folder", "look up the weather"):
+        assert not RESEARCH.fullmatch(said), said
     assert SHOW_RESEARCH.fullmatch("show my research") and SHOW_RESEARCH.fullmatch("open the sources")
     steps = teach_steps('{"steps": [{"say": "Click Insert.", "at": "Insert"}, {"say": "", "at": "x"}, {"say": "Pick a '
                         'chart.", "at": null}, "junk"]}')
@@ -22908,6 +22968,27 @@ def _selftest_skydive():
         assert got[-1] == ("shop", ["milk", "bread", "eggs"], "flipkart")
         assert tr._agent("Teach me how to make a chart in Excel") == "t" and got[-1] == ("teach", "make a chart in excel")
         assert tr._agent("Where's the save button?") == "Right here." and got[-1] == ("where", "save")
+        for said, route in (("do a research and find the best budget iPhone.", ("research", "the best budget iphone")),
+                            ("do some deep research on the which tools I can view.",
+                             ("research", "the which tools i can view")),
+                            ("find the cheapest USB on the Flipkart and add to my cart.", ("shop", ["usb"], "flipkart")),
+                            ("Add this into my cart.", ("shop", ["this"], "amazon")),
+                            ("Open Flipkart and add a new shoes in my cart.", ("shop", ["shoes"], "flipkart"))):
+            tr._agent(said)  # what the user's log heard, "Hello," taken off: the planner never sees these
+            assert got[-1] == route, (said, got[-1])
+        pressed, real_ui, real_at = [], ui_controls, agent_at
+        btn = lambda n: SimpleNamespace(Click=lambda: pressed.append(n))  # noqa: E731
+        globals()["agent_at"] = lambda *a, **k: None
+        tr._tell = lambda ask, s: s
+        try:  # "add this to my cart": the product page in front gets its own Add to cart, never Buy now
+            globals()["ui_controls"] = lambda **k: [("button", n, btn(n)) for n in ("Buy Now", "Go to Cart", "Add to Cart")]
+            assert Tracker._shop(tr, "add this to my cart", shop_said("add this to my cart")).startswith("Pressed Add to Cart")
+            assert pressed == ["Add to Cart"]
+            globals()["ui_controls"] = lambda **k: [("button", "Buy Now", btn("Buy Now"))]
+            assert Tracker._shop(tr, "add it to my cart", shop_said("add it to my cart")).startswith("I don't see a product")
+            assert pressed == ["Add to Cart"]  # nothing else pressed
+        finally:
+            globals()["ui_controls"], globals()["agent_at"] = real_ui, real_at
     finally:
         globals()["RULES_FILE"] = real_rules
 
@@ -23331,8 +23412,18 @@ def selftest():
     globals()["chat"] = lambda cfg, msgs, note=None: (seen.append(msgs[-1]["content"]), next(script))[1]
     try:
         assert t._agent("what is the answer") == "It is 42"
+        answer = ("The installed apps that let you view content include Photos and Media Player. Edge opens PDFs. "
+                  "Paint opens pictures too.")
+        script = iter([json.dumps({"say": "Here.", "do": [{"type": answer}, {"press": "enter"}], "done": True})])
+        did, t._do = [], lambda kind, v, **k: did.append(kind)
+        try:  # an answer the planner typed into your window: said instead, two sentences, nothing typed or pressed
+            assert t._agent("which tools can I view") == answer.rsplit(" Paint", 1)[0] and did == []
+        finally:
+            del t._do
     finally:
         globals()["chat"] = real_chat
+    assert typed_answer("which tools can i view", answer) and not typed_answer("search for cats", "cats")
+    assert not typed_answer("write a note in notepad about my day", answer)  # asked to write: typed
     assert seen[1] == "Output:\n42", seen  # the model got to see what its command printed
     real_save = save_config
     globals()["save_config"] = lambda c: None  # the test must not touch your real settings

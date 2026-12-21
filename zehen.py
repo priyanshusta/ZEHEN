@@ -380,9 +380,14 @@ def _selftest_safety():
     user.CreateWindowExW.restype, user.DestroyWindow.argtypes = w.HWND, [w.HWND]
     user.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD] + [ctypes.c_int] * 4 + [w.HWND] + [ctypes.c_void_p] * 3
     wins = [user.CreateWindowExW(0, cls, None, style, 0, 0, 80, 20, None, None, None, None)
-            for cls, style in (("EDIT", 0x20), ("EDIT", 0), ("BUTTON", 0x20))]  # ES_PASSWORD; a plain edit; BS_LEFTTEXT
+            for cls, style in (("EDIT", 0x20), ("EDIT", 0), ("BUTTON", 0x20), ("EDIT", 0xC4), ("EDIT", 0x4 | 0x800),
+                               ("EDIT", 0x2000), ("STATIC", 0))]  # ES_PASSWORD; a plain edit; BS_LEFTTEXT; then a multiline
     try:
-        assert all(wins) and [password_hwnd(x) for x in wins] == [True, False, False]
+        assert all(wins) and [password_hwnd(x) for x in wins[:3]] == [True, False, False]
+        assert edit_insert("नमस्ते café ✓\nline two", wins[3]) and edit_insert("!", wins[3])  # ES_MULTILINE, scrolling as Notepad's
+        assert window_text(wins[3]) == "नमस्ते café ✓\r\nline two!"  # exactly, at the caret, lines as the box keeps them
+        assert not any(edit_insert("7", x) for x in (wins[0], *wins[4:]))  # password, read-only, digits-only, no edit
+        assert not edit_insert("a\nb", wins[1]) and edit_insert("ab", wins[1]) and window_text(wins[1]) == "ab"  # one line: Enter is a key
     finally:
         for x in wins:
             user.DestroyWindow(x)
@@ -815,11 +820,18 @@ if sys.platform == "win32":
                        ("ShowWindow", [wintypes.HWND, ctypes.c_int]),
                        ("SwitchToThisWindow", [wintypes.HWND, wintypes.BOOL]),
                        ("PostMessageW", [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]),
+                       ("SendMessageTimeoutW", [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPCWSTR,
+                                                wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]),
+                       ("IsWindowEnabled", [wintypes.HWND]),
                        ("OpenClipboard", [wintypes.HWND]), ("CloseClipboard", []),
                        ("EmptyClipboard", []),
                        ("GetClipboardData", [wintypes.UINT]),
                        ("SetClipboardData", [wintypes.UINT, wintypes.HANDLE])):
         getattr(u32, name).argtypes = args
+
+    class GUITHREADINFO(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD), ("active", wintypes.HWND),
+                    ("focus", wintypes.HWND), ("more", wintypes.HWND * 4), ("caret", wintypes.RECT)]
     u32.GetWindow.restype = u32.GetForegroundWindow.restype = wintypes.HWND
     u32.WindowFromPoint.argtypes, u32.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
     u32.GetAncestor.argtypes, u32.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
@@ -898,10 +910,40 @@ def unicode_events(text):
     return [(u, f) for u in units for f in (0x0004, 0x0006)]  # KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
 
 
+def focus_hwnd():
+    """The control with the keyboard focus, in whichever app is in front (None when Windows won't say)."""
+    g = GUITHREADINFO(ctypes.sizeof(GUITHREADINFO))
+    return g.focus if u32.GetGUIThreadInfo(0, ctypes.byref(g)) else None  # 0: the thread in front
+
+
+_EDIT_NO = 0x0800 | 0x0020 | 0x2000  # ES_READONLY, ES_PASSWORD, ES_NUMBER: boxes whose rules only keys go through
+
+
+def edit_insert(text, h=None):
+    """Text into a classic edit box (Notepad, the Run box, a file dialog's name), at the caret as typing puts it and
+    undone as one step, through EM_REPLACESEL: instant, exact, and the clipboard untouched. Windows 11 Notepad loses
+    and repeats keys sent closer than about 30 ms apart (it reads Shift and a sent character from state the next key
+    has already changed): a sentence sent at once came out 'Typed   cccccafé ✓'. False, for the keys to do it, when
+    the focus (or h) isn't an Edit or RichEdit box, or is read-only, a password or digits-only box, or is one line
+    and the text has lines (Enter there is a key: it presses the dialog's button)."""
+    h = h or focus_hwnd()
+    if not h or not window_text(h, "GetClassNameW").lower().startswith(("edit", "richedit")):
+        return False
+    style = u32.GetWindowLongW(h, -16)
+    if style & _EDIT_NO or "\n" in text and not style & 0x4 or not u32.IsWindowEnabled(h):  # 0x4: ES_MULTILINE
+        return False
+    done = ctypes.c_size_t()
+    return bool(u32.SendMessageTimeoutW(h, 0x00C2, 1, re.sub(r"\r?\n", "\r\n", text), 0x0002, 2000,
+                                        ctypes.byref(done)))  # EM_REPLACESEL, undoable; SMTO_ABORTIFHUNG
+
+
 def type_text(text):
-    """Type text into the active window. Win32 SendInput avoids clipboard overwrites and process lag."""
+    """Type text into the active window without touching the clipboard: a classic edit box takes it straight in
+    (edit_insert); anything else gets it as Unicode keys in one SendInput burst, which browsers, Electron and
+    Windows' own XAML boxes take whole (449 characters of Hindi, accents and symbols, not one lost)."""
     if sys.platform == "win32":
-        _send([(1, 0, u, f) for u, f in unicode_events(text)])
+        if not edit_insert(text):
+            _send([(1, 0, u, f) for u, f in unicode_events(text)])
     else:
         pyautogui.write(text, interval=0.015)
 
@@ -5182,14 +5224,7 @@ def password_box(hwnd=None, at=None):
     a password: the user does."""
     if sys.platform != "win32":
         return False
-    h = hwnd
-    if h is None:  # the control with the keyboard focus, in whichever app is in front
-
-        class GTI(ctypes.Structure):  # GUITHREADINFO
-            _fields_ = [("size", wintypes.DWORD), ("flags", wintypes.DWORD), ("active", wintypes.HWND),
-                        ("focus", wintypes.HWND), ("more", wintypes.HWND * 4), ("caret", wintypes.RECT)]
-        g = GTI(ctypes.sizeof(GTI))
-        h = g.focus if u32.GetGUIThreadInfo(0, ctypes.byref(g)) else None  # 0: the thread in front
+    h = focus_hwnd() if hwnd is None else hwnd
     if password_hwnd(h):
         return True
     try:
@@ -10403,10 +10438,7 @@ class Tracker:
             self._type(gap + best)
 
     def _type(self, text):
-        if sys.platform == "win32" and not text.isascii():
-            type_text(text)
-        else:
-            pyautogui.write(text, interval=0.015)
+        type_text(text)
         self.chunks.append(text)
 
     def _use_alt(self, alt):
@@ -19035,12 +19067,44 @@ def mcp_file(name, args, work=None):
             if q.suffix.lower() in MCP_RUNS:
                 return f"no: {q.name} is a program; run it with run_powershell instead", True
             os.startfile(str(q))
+            front_when_open(q)
             return f"opened {q}", False
     except (OSError, ValueError) as e:
         hint = (" (Windows may protect this folder: Controlled folder access; use ZEHEN-Projects)"
                 if getattr(e, "winerror", 0) == 2 and name == "write_file" else "")
         return f"no: {e}{hint}", True
     return f"unknown tool '{name}'", True
+
+
+WEB_PAGES = {".html", ".htm", ".xhtml", ".svg"}  # opened in the browser, whose window takes the page's own title
+
+
+def names_file(title, path):
+    """Does this window title name the file (or folder)? Its whole name, or its name without the extension as a
+    word of three letters or more ("report - Word"), so a short name isn't found inside every title."""
+    t, stem = title.lower(), path.stem.lower()
+    return path.name.lower() in t or (len(stem) >= 3 and re.search(rf"(?<![\w-]){re.escape(stem)}(?![\w-])", t) is not None)
+
+
+def front_when_open(path, wait=3.0):
+    """Windows may keep another window in front of the one a file opened in (Notepad opens it as a tab of a window
+    already there, behind your app), and the next step would type into the wrong one: the window naming the file
+    comes to the front once it shows. A page in the browser is titled by the page instead, so it is left as it opens."""
+    if sys.platform != "win32" or path.suffix.lower() in WEB_PAGES:
+        return
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        if h := next((h for h, title in list_windows() if names_file(title, path)), None):
+            return focus_window(h)
+        time.sleep(0.15)
+
+
+def _selftest_front():
+    f = Path("C:/x/stage0-live-test.txt")
+    assert names_file("stage0-live-test.txt - Notepad", f) and names_file("*stage0-live-test - Notepad", f)
+    assert not names_file("my-stage0-live-test-2.txt - Notepad", Path("C:/x/live-test.txt").with_name("test.txt"))
+    assert names_file("report - Word", Path("C:/x/report.docx")) and not names_file("reports - Word", Path("C:/x/report.docx"))
+    assert not names_file("Calculator", Path("C:/x/a.txt")) and not names_file("Paint", Path("C:/x/a.png"))
 
 
 def mcp_call(t, name, args):
@@ -19848,8 +19912,8 @@ def selftest():
         globals()["http_post"] = real_post
     dt = Tracker(None, {}, start=False)
     typed = []
-    real_w, real_p = pyautogui.write, pyautogui.press
-    pyautogui.write = lambda text, interval=0: typed.append(text)
+    real_w, real_p = globals()["type_text"], pyautogui.press
+    globals()["type_text"] = typed.append  # never into whatever box has the focus while the tests run
     pyautogui.press = lambda k, **kw: typed.append(("press", k))
     try:
         dt.dict_until = time.monotonic() + 25
@@ -19859,7 +19923,7 @@ def selftest():
         dt.dict_until = time.monotonic() + 25
         assert dt._agent("stop typing") == "Done typing." and not dt.dictating()
     finally:
-        pyautogui.write, pyautogui.press = real_w, real_p
+        globals()["type_text"], pyautogui.press = real_w, real_p
     calls = []
     def item(key, here=False, skip="", boom=False, core=False):
         def run(note):

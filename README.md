@@ -2,9 +2,9 @@
 
 <img src="docs/media/banner.svg" alt="ZEHEN: the open-source J.A.R.V.I.S. that runs your whole Windows PC, and an open-source alternative to OpenAI Skydive" width="100%">
 
-<h1>ZEHEN — Open-Source Alternative to OpenAI Skydive · a Real J.A.R.V.I.S. for Your Windows PC</h1>
+<h1>ZEHEN — a Real J.A.R.V.I.S. That Runs Your Whole Windows PC</h1>
 
-**The free, open-source alternative to OpenAI Skydive, for Windows 10 and 11. ZEHEN is not just a voice assistant: it is a J.A.R.V.I.S.-style AI agent that runs your whole PC. It opens apps and files, clicks, types, fills forms, reads your screen, knows the shortcuts of 46 apps, writes code and draws, step by step until the job is done. Ask by voice ("Hey Zehen", in English, Hindi or Hinglish), let Claude, Codex, Cursor or Antigravity drive it over MCP, or point with your hands. It runs on the Claude, Antigravity, ChatGPT or Gemini you already use, a free key, or fully offline: no API key needed.**
+**The free, open-source J.A.R.V.I.S. for Windows 10 and 11. ZEHEN is not just a voice assistant: it is a J.A.R.V.I.S.-style AI agent that runs your whole PC. It opens apps and files, clicks, types, fills forms, reads your screen, knows the shortcuts of 46 apps, writes code and draws, step by step until the job is done. Ask by voice ("Hey Zehen", in English, Hindi or Hinglish), let Claude, Codex, Cursor or Antigravity drive it over MCP, or point with your hands. It runs on the Claude, Antigravity, ChatGPT or Gemini you already use, a free key, or fully offline: no API key needed.**
 
 **New in 0.5.12: she knows the apps you work in.** 46 app guides and 1,577 real shortcuts, from Word, Excel and Outlook to Chrome, VS Code, Photoshop, Figma and CapCut, so "make it bold", "new slide" or "go to inbox" just happen.
 
@@ -20,7 +20,7 @@
 ![Camera stays local](https://img.shields.io/badge/camera-never%20leaves%20PC-3dff9a?style=flat-square&labelColor=08121a)
 [![Featured on Medium](https://img.shields.io/badge/featured%20on-Medium-3dff9a?style=flat-square&labelColor=08121a)](https://medium.com/ai-decode/10-crazy-github-projects-that-turn-your-devices-into-computer-controllers-778b1c478d78)
 
-[Website](https://zehen.cloud/) &nbsp;|&nbsp; [vs OpenAI Skydive](#looking-for-an-open-source-alternative-to-openai-skydive) &nbsp;|&nbsp; [Commands](https://zehen.cloud/commands/) &nbsp;|&nbsp; [Quick Start](#quick-start) &nbsp;|&nbsp; [Why ZEHEN](#why-zehen) &nbsp;|&nbsp; [AI Agent](#voice--ai-desktop-agent) &nbsp;|&nbsp; [Claude &amp; Antigravity](#use-your-claude-or-antigravity-subscription) &nbsp;|&nbsp; [Gestures](#hand-gestures-webcam-virtual-mouse) &nbsp;|&nbsp; [Architecture](#architecture) &nbsp;|&nbsp; [Privacy](#privacy--security) &nbsp;|&nbsp; [FAQ](#faq) &nbsp;|&nbsp; [Roadmap](ROADMAP.md)
+[Website](https://zehen.cloud/) &nbsp;|&nbsp; [Commands](https://zehen.cloud/commands/) &nbsp;|&nbsp; [Quick Start](#quick-start) &nbsp;|&nbsp; [Why ZEHEN](#why-zehen) &nbsp;|&nbsp; [AI Agent](#voice--ai-desktop-agent) &nbsp;|&nbsp; [Claude &amp; Antigravity](#use-your-claude-or-antigravity-subscription) &nbsp;|&nbsp; [Gestures](#hand-gestures-webcam-virtual-mouse) &nbsp;|&nbsp; [Architecture](#architecture) &nbsp;|&nbsp; [Privacy](#privacy--security) &nbsp;|&nbsp; [FAQ](#faq) &nbsp;|&nbsp; [Roadmap](ROADMAP.md)
 
 <br>
 
@@ -55,26 +55,9 @@
 
 <br>
 
-## Looking for an open-source alternative to OpenAI Skydive?
-
-OpenAI launched **Skydive** on December 14, 2026: ChatGPT that watches your Mac's screen and works your apps. For now it runs only on macOS and needs a ChatGPT Pro or Business Premium plan. **ZEHEN does that job on Windows 10 and 11 today, free and open source, on the AI you already use.**
-
-| | **ZEHEN** | OpenAI Skydive |
-|---|---|---|
-| **What it is** | A J.A.R.V.I.S.-style AI agent that runs your whole PC | A computer-use mode inside ChatGPT |
-| **Runs on** | **Windows 10 and 11, today** | macOS, in the ChatGPT desktop app; Windows announced as coming soon |
-| **Price** | **Free and open source (AGPL-3.0)** | ChatGPT Pro (from $100 a month, outside the EEA, UK and Switzerland) or Business Premium; not on Plus |
-| **AI brain** | Your Claude or Antigravity plan, ChatGPT or Gemini in your browser, a free key, or fully offline | ChatGPT |
-| **Ways to ask** | Voice ("Hey Zehen", English, Hindi, Hinglish), your AI app over MCP (Claude, Codex, Cursor, Antigravity), hand gestures | Voice or text in ChatGPT |
-| **Seeing the screen** | On demand: UI Automation and on-device OCR, a screenshot for vision models | A live view of the screen while it works |
-| **Usage limits** | None from ZEHEN (your AI provider's own limits apply) | Weekly hours set by your plan |
-| **Source code** | Open, right here | Closed |
-
-<sub>Skydive details are from <a href="https://openai.com/index/meet-skydive/">OpenAI's announcement</a> in December 2026 and may change. ZEHEN is an independent project, not affiliated with OpenAI. Full comparison: <a href="https://zehen.cloud/chatgpt-skydive-alternative/">zehen.cloud/chatgpt-skydive-alternative</a></sub>
-
 ## Overview
 
-**ZEHEN** is a free, open-source **J.A.R.V.I.S. / Iron Man–inspired AI agent that runs your whole Windows 10 or Windows 11 PC**, and an **open-source alternative to OpenAI Skydive**. It turns an ordinary microphone into an **AI desktop agent** that sees your screen and works your apps for you, and, as a bonus, an ordinary laptop webcam into a precision **hand-gesture virtual mouse**. No extra hardware.
+**ZEHEN** is a free, open-source **J.A.R.V.I.S. / Iron Man–inspired AI agent that runs your whole Windows 10 or Windows 11 PC**. It turns an ordinary microphone into an **AI desktop agent** that sees your screen and works your apps for you, and, as a bonus, an ordinary laptop webcam into a precision **hand-gesture virtual mouse**. No extra hardware.
 
 Say **"Zehen"** and the voice agent takes over: **seeing the window in front of you**, transcribing locally with `faster-whisper` (~0.4 s), planning multi-step actions via **Windows UI Automation** and **PowerShell**, and speaking back through an offline **Kokoro 82M** neural voice. Big jobs can go to the **Claude** or **Google Antigravity** app you already pay for, and it works the other way round too: as an **MCP server**, ZEHEN lets Claude, Antigravity, Codex, Cursor or any MCP app do jobs on your PC while you watch ([how it works](#let-claude-antigravity-codex-or-cursor-use-zehen-mcp)). Prefer your hands? MediaPipe tracks **21 landmarks per hand** for cursor movement, pinch clicks, scrolling, two-hand zoom, app switching, a launcher, and mid-air handwriting.
 
@@ -113,7 +96,7 @@ Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robot
 | Capability | ZEHEN | Typical Python "Jarvis" Scripts | Basic OpenCV Virtual Mouse |
 |---|---|---|---|
 | **Hand tracking &amp; cursor feel** | 21-point MediaPipe × 2 hands, One Euro filter, pinch click-lock, gesture debounce, yields to real mouse | None | Raw landmarks, cursor jitter, frequent false clicks |
-| **Screen awareness (Skydive-style)** | Reads the front window, your selection and all visible text on-device (Windows OCR, ~0.25 s); sends a screenshot to vision-capable keys; clicks any words it can see | None | None |
+| **Screen awareness** | Reads the front window, your selection and all visible text on-device (Windows OCR, ~0.25 s); sends a screenshot to vision-capable keys; clicks any words it can see | None | None |
 | **Desktop automation (Computer Use)** | Multi-step AI agent via Windows UI Automation (`ui_list`, `click` by control name) + PowerShell | Hardcoded `if/elif` commands or basic `webbrowser` calls | Cursor movement only |
 | **Wake word &amp; hearing** | On-device MFCC + DTW voice enrollment (3 samples) + local `faster-whisper` (~0.4 s) + Vosk backup | Cloud-only STT or noisy keyword triggers | None |
 | **Spoken replies** | Offline Kokoro 82M (`int8`) neural TTS | Robotic `pyttsx3` system voice | None |
@@ -187,7 +170,7 @@ After ZEHEN greets you, say **"Zehen"** at the start of a phrase followed by a p
 5. **Look.** PowerShell stdout and accessible UI control lists are fed back to the model so it can verify progress and continue, round after round, until every part of the request is done (up to 8 rounds).
 6. **Answer.** It speaks the outcome aloud via Kokoro 82M, retains recent conversation context, and listens briefly for a follow-up reply without repeating the wake word. Say **"Zehen"** while it is talking to cut it off mid-sentence and give a new request (after voice enrollment, so its own voice never interrupts itself).
 
-### Screen Awareness (a free, open-source Skydive-style assistant for Windows)
+### Screen Awareness
 
 Ask about what you are looking at, and ZEHEN looks first:
 
@@ -208,8 +191,6 @@ Ask about what you are looking at, and ZEHEN looks first:
 - **"Click on the first Priyanshu":** order words (first, second, last) pick which match, and a stray number from speech is ignored. "Move the mouse to <words>" moves without clicking.
 - **Rewriting in place:** for "rewrite", "fix" or "translate" with text selected, the new text is typed over the selection.
 - **Only when you ask:** screen text is gathered only for requests about the screen (`this`, `screen`, `summarise`, `explain`, `reply`, `read`...). Everything else gets the window title alone. Set `"screen": false` to turn it off, or `"vision": false` to never send a picture.
-
-> **OpenAI Skydive** (ChatGPT Skydive) is OpenAI's new interface that turns words into actions on your computer: it sees your screen and clicks and types for you. It [launched on December 14, 2026](https://openai.com/index/meet-skydive/) in the ChatGPT desktop app for macOS, for Pro and Business Premium plans; Windows is announced as coming soon. ZEHEN is an independent, unaffiliated, open-source alternative that brings the same idea to Windows today: free, no subscription, able to run fully offline, with a hand-gesture mouse on top. See the [side-by-side comparison](#looking-for-an-open-source-alternative-to-openai-skydive).
 
 ### The Buddy
 
@@ -435,9 +416,9 @@ Report vulnerabilities or review full security guidelines in [SECURITY.md](SECUR
 ## FAQ
 
 <details>
-<summary><b>Is ZEHEN an open-source alternative to OpenAI Skydive?</b></summary>
+<summary><b>Is ZEHEN a copy of OpenAI Skydive?</b></summary>
 <br>
-Yes. OpenAI launched Skydive on December 14, 2026 inside the ChatGPT desktop app for macOS, for ChatGPT Pro and Business Premium plans, with Windows announced as coming soon. ZEHEN is a free, open-source (AGPL-3.0) alternative that works on Windows 10 and 11 today: it sees your screen, clicks, types, opens apps and runs multi-step jobs on your PC. It runs on the Claude or Google Antigravity plan you already have, ChatGPT or Gemini in your browser, a free key, or fully offline. ZEHEN is an independent project, not affiliated with OpenAI.
+No. ZEHEN came first: it has been free and open source on GitHub since October 19, 2026, two months before OpenAI launched Skydive on December 14, 2026. It is its own project, made independently and not affiliated with OpenAI. If you are looking for an open-source alternative to OpenAI Skydive on Windows, ZEHEN does that kind of work today: it sees your screen, clicks, types, opens apps and runs multi-step jobs, free, on the Claude, Antigravity, ChatGPT or Gemini you already use, or fully offline.
 </details>
 
 <details>

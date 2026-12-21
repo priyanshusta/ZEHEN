@@ -1678,23 +1678,32 @@ KWS_PART = "-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
 KWS_FILES = ["encoder" + KWS_PART, "decoder" + KWS_PART, "joiner" + KWS_PART, "tokens.txt", "bpe.model"]
 
 
-def fetch_kws(note=lambda s, frac=None: None):
-    """The keyword spotter (17.6 MB download, 5.5 MB kept), checked by SHA-256 against the release."""
-    if all((KWS_DIR / f).exists() for f in KWS_FILES):
+def fetch_tar(url, sha, folder, files, label, note=lambda s, frac=None: None):
+    """A model that comes as a .tar.bz2 release: downloaded once, checked by SHA-256 against the release, and only
+    the files it needs kept, each written whole before it counts as there."""
+    if all((folder / f).exists() for f in files):
         return
     import tarfile
-    arc = DATA / "kws.tar.bz2"
-    fetch(KWS_URL, arc, progress=lambda d, n: note(f"Wake name {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None))
+    arc = folder.with_name(folder.name + ".tar.bz2")
+    fetch(url, arc, progress=lambda d, n: note(f"{label} {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None))
     try:
-        if hashlib.sha256(arc.read_bytes()).hexdigest() != KWS_SHA:
-            raise RuntimeError("The wake name download didn't match the release")
-        KWS_DIR.mkdir(parents=True, exist_ok=True)
+        with open(arc, "rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != sha:
+                raise RuntimeError(f"The {label.lower()} download didn't match the release")
+        folder.mkdir(parents=True, exist_ok=True)
         with tarfile.open(arc, "r:bz2") as t:
             for m in t.getmembers():
-                if m.isfile() and Path(m.name).name in KWS_FILES:
-                    (KWS_DIR / Path(m.name).name).write_bytes(t.extractfile(m).read())
+                if m.isfile() and (name := Path(m.name).name) in files:
+                    part = folder / (name + ".part")
+                    part.write_bytes(t.extractfile(m).read())
+                    part.replace(folder / name)
     finally:
         arc.unlink(missing_ok=True)
+
+
+def fetch_kws(note=lambda s, frac=None: None):
+    """The keyword spotter (17.6 MB download, 5.5 MB kept)."""
+    fetch_tar(KWS_URL, KWS_SHA, KWS_DIR, KWS_FILES, "Wake name", note)
 
 
 def spm_pieces(path):
@@ -2155,6 +2164,132 @@ def fetch_whisper(name, note=lambda s, frac=None: None, label="hearing"):
             fetch(WHISPER_URL % name + f, folder / f, progress=lambda d, n: note(
                 f"Downloading {label} {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None))
     return folder
+
+
+# Her own English ear: Moonshine v2 base (MIT) through sherpa-onnx. It reads only the audio you spoke, where Whisper
+# always works through a 30 s window: on 336 spoken commands it had the text 0.10 s after you stopped, Whisper 0.72 s
+# (more cores don't help Whisper), with about as few mistakes (2.7% of words against 2.4%; it spells names like
+# Arijit and lo-fi better), a quarter of the CPU, and nothing at all written for silence, a fan or typing. Whisper
+# still hears Hindi, stands in if this one can't load, and is yours with "ear": "whisper" in .zehen.json.
+EAR_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+           "sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2")
+EAR_SHA = "43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891"
+EAR_DIR = DATA / "moonshine-base-en"
+EAR_FILES = ["encoder_model.ort", "decoder_model_merged.ort", "tokens.txt"]
+_ear, _ear_used, _ear_lock = None, 0.0, threading.Lock()
+
+
+def fetch_ear(note=lambda s, frac=None: None):
+    """Moonshine (111 MB download, 135 MB kept)."""
+    fetch_tar(EAR_URL, EAR_SHA, EAR_DIR, EAR_FILES, "Hearing", note)
+
+
+def moonshine_wanted(cfg):
+    """English may be spoken (you didn't choose Hindi only), and you haven't asked for Whisper."""
+    return cfg.get("ear") != "whisper" and cfg.get("language", "auto") != "hi"
+
+
+def maybe_hindi(cfg):
+    """Hindi or English, either may come (the Hindi ear is set up, the language is left on auto): Whisper tells them
+    apart, so Moonshine's English is taken only when the wake ear agrees (ears_agree)."""
+    return cfg.get("language", "auto") == "auto" and hindi_ready() and cfg.get("hindi", True)
+
+
+def ears_agree(text, rough):
+    """Both English ears heard the same English: the wake ear (Vosk) was sure of its words (mean confidence 0.9 or
+    more) and heard at least 80% of Moonshine's. rough: [(word, confidence)] of what the wake ear heard after her
+    name. On 336 English commands, 140 Hindi and Hinglish ones, 68% of the English passed and none of the rest."""
+    if not rough or sum(c for _, c in rough) / len(rough) < 0.9:
+        return False
+    said, heard = re.findall(r"[a-z0-9']+", strip_wake_prefix(text)[0].lower()), {w for w, _ in rough}
+    return bool(said) and sum(w in heard for w in said) / len(said) >= 0.8
+
+
+def quick_ear(cfg):
+    """Moonshine hears the next request: it is wanted and downloaded (until then Whisper hears, never a wait)."""
+    return moonshine_wanted(cfg) and all((EAR_DIR / f).exists() for f in EAR_FILES)
+
+
+def ear_engine():
+    global _ear, _ear_used
+    with _ear_lock:
+        _ear_used = time.monotonic()
+        if _ear is None:
+            import sherpa_onnx
+            m = lambda f: str(EAR_DIR / f)  # noqa: E731
+            _ear = sherpa_onnx.OfflineRecognizer.from_moonshine_v2(
+                encoder=m(EAR_FILES[0]), decoder=m(EAR_FILES[1]), tokens=m(EAR_FILES[2]),
+                num_threads=min(4, physical_cores()))
+        return _ear
+
+
+def local_ear(cfg, note=lambda s, frac=None: None):
+    """Load the ears hear_local will use (while you are still talking): Moonshine, and Whisper when Hindi may come
+    or Moonshine can't load."""
+    ear = None
+    if quick_ear(cfg):
+        try:
+            ear = ear_engine()
+        except Exception as e:
+            trace("Moonshine couldn't load, Whisper hears instead:", repr(e)[:120])
+    return stt_engine(cfg, note) if ear is None or maybe_hindi(cfg) else ear
+
+
+def moonshine_text(x):
+    """What Moonshine heard in 16 kHz float audio. It puts quotation marks round what it takes for a quote: typed
+    out, the marks would go in too, so they are left off."""
+    rec = ear_engine()
+    st = rec.create_stream()
+    st.accept_waveform(16000, x)
+    rec.decode_stream(st)
+    return re.sub(r'["\u201c\u201d]', "", st.result.text).strip()
+
+
+def _selftest_ear():
+    """Which ear hears, Moonshine's quotes left off, and a release archive checked and unpacked whole."""
+    import tarfile
+    import tempfile
+    real = {k: globals()[k] for k in ("hindi_ready", "ear_engine", "fetch")}
+    try:
+        globals()["hindi_ready"] = lambda: False
+        assert moonshine_wanted({}) and moonshine_wanted({"language": "en"}) and not maybe_hindi({})
+        assert not moonshine_wanted({"ear": "whisper"}) and not moonshine_wanted({"language": "hi"})
+        globals()["hindi_ready"] = lambda: True  # the Hindi ear is set up: Whisper tells Hindi from English
+        assert maybe_hindi({}) and not maybe_hindi({"language": "en"}) and not maybe_hindi({"hindi": False})
+        sure = [("open", 1.0), ("notepad", 0.95)]
+        assert ears_agree("Hey Zehen, open Notepad.", sure) and ears_agree("open notepad", sure)
+        assert not ears_agree("open notepad", [("open", 0.9), ("notepad", 0.7)])  # the wake ear wasn't sure
+        assert not ears_agree("YouTube Colo", [("you", 1.0), ("too", 1.0), ("cola", 0.95)])  # "YouTube kholo"
+        assert not ears_agree("open notepad", []) and not ears_agree("", sure)
+
+        class Rec:
+            def create_stream(self):
+                return SimpleNamespace(accept_waveform=lambda rate, x: None,
+                                       result=SimpleNamespace(text=' Open Notepad and type "Hello". '))
+
+            def decode_stream(self, st):
+                pass
+        globals()["ear_engine"] = Rec
+        assert moonshine_text(np.zeros(16000, np.float32)) == "Open Notepad and type Hello."
+        with tempfile.TemporaryDirectory() as tmp:
+            src, folder = Path(tmp) / "src.tar.bz2", Path(tmp) / "model"
+            with tarfile.open(src, "w:bz2") as t:
+                for name, data in (("pack/tokens.txt", b"a 1"), ("pack/enc.ort", b"x" * 100), ("pack/README", b"r")):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    t.addfile(info, io.BytesIO(data))
+            globals()["fetch"] = lambda url, dest, progress=None: shutil.copy(src, dest)
+            sha = hashlib.sha256(src.read_bytes()).hexdigest()
+            try:
+                fetch_tar("u", "0" * 64, folder, ["tokens.txt", "enc.ort"], "Test")
+                raise AssertionError("a download that doesn't match must be refused")
+            except RuntimeError:
+                assert not folder.exists() and not list(Path(tmp).glob("model.tar.bz2"))
+            fetch_tar("u", sha, folder, ["tokens.txt", "enc.ort"], "Test")
+            assert sorted(f.name for f in folder.iterdir()) == ["enc.ort", "tokens.txt"]  # only what it needs
+            assert (folder / "enc.ort").read_bytes() == b"x" * 100 and not list(Path(tmp).glob("model.tar.bz2"))
+    finally:
+        globals().update(real)
 
 
 def stt_engine(cfg, note=lambda s, frac=None: None):
@@ -2641,10 +2776,11 @@ def split_sentences(text):
     return [c for c in out if c]
 
 
-def hear_local(cfg, pcm, hints=()):
-    """What was said, from 16 kHz int16 audio. Segments Whisper itself doubts are dropped. With "language": "auto"
-    (the default) English is heard by the quick English model, and Hindi or Hinglish it can't make sense of is heard
-    again by the multilingual one, in Devanagari; "en" never does that, "hi" always uses the multilingual model."""
+def hear_local(cfg, pcm, hints=(), rough=None):
+    """What was said, from 16 kHz int16 audio. English is heard by Moonshine (0.1 s); where Hindi may come too, only
+    when the wake ear heard the same English (rough: its [(word, confidence)], see ears_agree). Otherwise Whisper:
+    segments it doubts are dropped, and with "language": "auto" Hindi or Hinglish the English model can't make sense
+    of is heard again by the multilingual one, in Devanagari; "en" never does that, "hi" always uses that model."""
     pcm = normalize_pcm(pcm)
     x = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768
     if len(x) < 3200:
@@ -2656,6 +2792,15 @@ def hear_local(cfg, pcm, hints=()):
     join = lambda segs: " ".join(g.text.strip() for g in segs if g.no_speech_prob < 0.65 and g.avg_logprob > -1.35).strip()
     if lang == "hi" and hindi_ready():
         return join(stt_hindi().transcribe(x, language="hi", initial_prompt="ज़ेहेन, यूट्यूब खोलो। " + names, **opts)[0])
+    hi = maybe_hindi(cfg)
+    sure = bool(rough) and sum(c for _, c in rough) / len(rough) >= 0.9  # (else ears_agree can't pass: no need to ask)
+    if quick_ear(cfg) and (not hi or sure):
+        try:
+            text = moonshine_text(x)
+            if not hi or ears_agree(text, rough):
+                return text
+        except Exception as e:
+            trace("Moonshine failed, Whisper hears it:", repr(e)[:120])
     segs = list(stt_engine(cfg).transcribe(x, language="en", initial_prompt=prompt, **opts)[0])
     worst = min((g.avg_logprob for g in segs), default=0.0)
     if lang != "auto" or worst >= HINDI_DOUBT or not hindi_ready() or not cfg.get("hindi", True):
@@ -2697,8 +2842,13 @@ def forget_idle(now, trimmed):
     """One pass of memory_keeper. A quiet stretch is trimmed once, and again after something is dropped: trimming
     every 20 s would make Windows fault the pages she keeps using (her wake word, the HUD) straight back in.
     Returns whether this quiet stretch is trimmed."""
-    global _tts, _stt, _stt_hi
+    global _tts, _stt, _stt_hi, _ear
     dropped = False
+    if _ear is not None and now - _ear_used > 300 and _ear_lock.acquire(blocking=False):
+        try:
+            _ear, dropped = None, True
+        finally:
+            _ear_lock.release()
     if _tts is not None and now - _tts_used > 300 and _tts_lock.acquire(blocking=False):
         try:
             _tts, dropped = None, True
@@ -2714,7 +2864,7 @@ def forget_idle(now, trimmed):
             _stt_hi, dropped = None, True
         finally:
             _stt_hi_lock.release()
-    quiet = now - max(_tts_used, _stt_used, _stt_hi_used, _local_used) > 60
+    quiet = now - max(_tts_used, _stt_used, _stt_hi_used, _local_used, _ear_used) > 60
     if quiet and (dropped or not trimmed):
         trim_memory()
     return quiet
@@ -2750,17 +2900,17 @@ def _selftest_lifecycle():
     clean-up, and "-m zehen" finding this file."""
     import importlib.util
     import tempfile
-    global _tts, _stt, _stt_hi, _tts_used, _stt_used, _stt_hi_used, _local_used, OLD_VOSK, trim_memory
+    global _tts, _stt, _stt_hi, _ear, _tts_used, _stt_used, _stt_hi_used, _ear_used, _local_used, OLD_VOSK, trim_memory
     assert trim_memory() is (sys.platform == "win32")  # it once failed every time (error 6) and trimmed nothing
     assert 1 <= physical_cores() <= (os.cpu_count() or 1)
-    saved = _tts, _stt, _stt_hi, _tts_used, _stt_used, _stt_hi_used, _local_used, OLD_VOSK, trim_memory
+    saved = _tts, _stt, _stt_hi, _ear, _tts_used, _stt_used, _stt_hi_used, _ear_used, _local_used, OLD_VOSK, trim_memory
     trims, now = [], time.monotonic()
     try:
         trim_memory = lambda: trims.append(1) or True
-        _tts, _stt, _stt_hi = object(), object(), None
-        _tts_used, _stt_used, _stt_hi_used, _local_used = now - 299, now - 301, 0.0, 0.0
+        _tts, _stt, _stt_hi, _ear = object(), object(), None, object()
+        _tts_used, _stt_used, _stt_hi_used, _ear_used, _local_used = now - 299, now - 301, 0.0, now - 301, 0.0
         assert forget_idle(now, False) and trims == [1]  # a quiet minute: trimmed
-        assert _tts is not None and _stt is None  # the ear went after five minutes, the voice not yet
+        assert _tts is not None and _stt is None and _ear is None  # the ears went after five minutes, the voice not yet
         assert forget_idle(now + 1, True) and trims == [1]  # still quiet, nothing dropped: not trimmed again
         assert forget_idle(now + 2, True) and _tts is None and trims == [1, 1]  # the voice dropped: trimmed again
         _tts_used = now + 2  # you spoke
@@ -2775,7 +2925,7 @@ def _selftest_lifecycle():
                 drop_old_models()  # already gone: nothing more to do or say
             assert not OLD_VOSK.exists() and Path(tmp).is_dir() and log.getvalue().count("removed") == 1
     finally:
-        _tts, _stt, _stt_hi, _tts_used, _stt_used, _stt_hi_used, _local_used, OLD_VOSK, trim_memory = saved
+        _tts, _stt, _stt_hi, _ear, _tts_used, _stt_used, _stt_hi_used, _ear_used, _local_used, OLD_VOSK, trim_memory = saved
     if not getattr(sys, "frozen", False):  # every launch is "pythonw -m zehen" from this folder
         assert Path(importlib.util.find_spec("zehen").origin).resolve() == Path(__file__).resolve()
 
@@ -8739,16 +8889,20 @@ class Voice:
         if ep := llm_endpoint(self.cfg):  # the cloud's connection opens while you talk (its handshake, off the wait)
             threading.Thread(target=net_warm, args=(ep[0],), daemon=True).start()
         cloud = cloud_ears(self.cfg) and not _NET_BLOCKED  # turned away once: the PC's ear stands by as well
-        for load in ((tts_engine,) if cloud else (lambda: stt_engine(self.cfg), tts_engine)):
+        for load in ((tts_engine,) if cloud else (lambda: local_ear(self.cfg), tts_engine)):
             try:
                 load()
             except Exception:
                 pass
 
     def _warm_ears(self):
-        try:  # with a cloud ear the PC's own stays on disk, unloaded (~1.1 GB), until the cloud one fails
-            fetch_whisper(self.cfg.get("stt_model", "base.en"), self.note) if cloud_ears(self.cfg) else \
-                stt_engine(self.cfg, self.note)
+        try:  # her own ear, there even when a cloud one hears for her: it stands in when that fails
+            if moonshine_wanted(self.cfg):
+                fetch_ear(self.note)
+            if not quick_ear(self.cfg) or maybe_hindi(self.cfg):
+                fetch_whisper(self.cfg.get("stt_model", "base.en"), self.note)
+            if not cloud_ears(self.cfg):  # with a cloud ear the PC's own stays on disk, unloaded, until it's needed
+                local_ear(self.cfg, self.note)
             self.note("")
         except Exception:
             pass  # the small model still hears; she tries again next launch
@@ -9387,8 +9541,8 @@ class Voice:
                 elif end is not None:
                     break
             cut_s = end if end is not None else words[0]["start"] + 0.4
-        text = " ".join(w["word"] for w in words if w["start"] >= cut_s) if (phrase and not manual) else " ".join(
-            w["word"] for w in words)
+        after = [w for w in words if w["start"] >= cut_s] if (phrase and not manual) else words  # what followed her name
+        text = " ".join(w["word"] for w in after)
         if phrase and not manual and text:
             text = strip_wake_prefix(text)[0]
         self.partial = ""
@@ -9406,7 +9560,7 @@ class Voice:
         if not heard:
             try:
                 hints = self.hints()
-                heard = hear_local(self.cfg, pcm, hints)
+                heard = hear_local(self.cfg, pcm, hints, [(w["word"], w.get("conf", 0.0)) for w in after])
                 if heard and (not sane_transcript(heard, hints, small) or is_hallucination(heard, speech_s)
                               or is_prompt_echo(heard, small)):
                     self.state = "idle"  # made up from silence or its own hints: nothing is run
@@ -9770,6 +9924,12 @@ def setup_items(cfg):
     """The checklist, in order. check(): already here? skip(): not needed right now. run(note): get it."""
     name = cfg.get("stt_model", "base.en")
     whisper_dir = DATA / ("whisper-" + name)
+    hearing = (dict(key="hearing", name="Hearing (Moonshine)", core=True,
+                    check=lambda: all((EAR_DIR / f).exists() for f in EAR_FILES), run=fetch_ear)
+               if moonshine_wanted(cfg) else
+               dict(key="hearing", name="Hearing (Whisper)", core=True,
+                    check=lambda: all((whisper_dir / f).exists() for f in WHISPER_FILES),
+                    run=_fetch_all(WHISPER_URL % name, whisper_dir, WHISPER_FILES, "Hearing")))
     items = [
         dict(key="packages", name="Python packages", core=True, check=lambda: not _missing_packages(),
              run=_install_packages),
@@ -9786,9 +9946,7 @@ def setup_items(cfg):
                  run=_fetch_all(KOKORO_URL, DATA, KOKORO_FILES, "Voice")),
             dict(key="vad", name="Speech detector (Silero v6.3)", core=False, check=SILERO_FILE.exists,
                  run=fetch_silero),
-            dict(key="hearing", name="Hearing (Whisper)", core=True,
-                 check=lambda: all((whisper_dir / f).exists() for f in WHISPER_FILES),
-                 run=_fetch_all(WHISPER_URL % name, whisper_dir, WHISPER_FILES, "Hearing")),
+            hearing,
             dict(key="brain", name="Offline brain (Qwen3)", core=False,
                  skip=lambda: ("using your cloud key" if llm_endpoint(cfg) else
                                "using your Claude / Antigravity plan"

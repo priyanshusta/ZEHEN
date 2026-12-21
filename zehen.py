@@ -8253,6 +8253,8 @@ AI_BRIEF = ("\n\n(Asked by voice through ZEHEN, my assistant, who says your repl
             "short plain sentences, no markdown or lists unless I ask. A question gets answered straight from what you know: "
             "don't open files, run tools or search unless I ask for real work. A picture I attach is my screen right now. "
             "For real work, do it, then say in one line what you did.)")
+AI_NUDGE = ("\n\n(Asked by voice through ZEHEN, read aloud: the answer first, in one to three short plain sentences, no "
+            "headings or lists unless I ask. For real work, do it, then say in one line what you did.)")  # every turn after
 # what is open on this PC: she can read it, an app in the browser can't ("I can't see any tabs")
 PC_STATE = re.compile(r"\b(?:which|what|how many|list|name|tell me)\b.*\b(?:tabs?|windows?|apps?|programs?)\b.*"
                       r"\b(?:open|opened|running)\b|\b(?:can|do) you see (?:my|the|what)\b|"
@@ -8262,8 +8264,11 @@ APP_WORDS = re.compile(r"\b(?:antigravity|claude|gemini|chatgpt|openai|anthropic
 # questions about ZEHEN herself: she answers those, not the app (it would describe itself)
 SELF_Q = re.compile(r"\b(?:what (?:can|do) you do|what you can do|what can i ask you|what are you able to do|what (?:stuff|things) (?:can|do) you|how (?:do )?you work|who are you|"
                     r"what are you|about yourself|what (?:can|does) zehen do|your (?:features|abilities|skills))\b")
-AI_MODELS = {}  # the models each app offers, read from its own menu: {"antigravity": ["Gemini 4 Neon Medium", ...]}
-_TIER = {"low": 0, "flash": 0, "fast": 0, "lite": 0, "medium": 1, "high": 2, "pro": 2, "thinking": 2, "max": 3}
+AI_MODELS = {}  # the models each app offers, read from its own menu: {"antigravity": ["Gemini Neon Low", ...]}
+_TIER = {"low": 0, "flash": 0, "fast": 0, "lite": 0, "medium": 1, "high": 2, "pro": 2, "thinking": 2, "max": 3,
+         "extra": 3}
+QUICK_MODEL = re.compile(r"\b(?:helium|hydrogen|flash|lite|haiku)\b", re.I)  # made for speed: "fast" prefers them
+AG_EFFORT = re.compile(r"^(.*?)\s+(Low|Medium|High|Extra High)\b")
 
 
 def model_name(item):
@@ -8276,11 +8281,257 @@ def pick_model(names, want):
     """Which of the app's models: a name you chose, or 'fast' (lowest tier) / 'best' (highest). Index or None."""
     if want in names:
         return names.index(want)
-    if not names or want not in ("fast", "best"):
+    if not names or not want:
         return None
-    tier = [max([_TIER[w] for w in n.lower().replace("(", " ").replace(")", " ").split() if w in _TIER] or [1])
-            for n in names]  # only the words that say a speed: "Gemini" and "4" say nothing
-    return (tier.index(min(tier)) if want == "fast" else tier.index(max(tier)))
+    if want not in ("fast", "best"):  # a name from before the app renamed it: "Gemini 4 Neon Medium" -> "Gemini Neon Medium"
+        bare = lambda n: [w for w in n.lower().split() if not w.isdigit()]
+        return next((i for i, n in enumerate(names) if bare(n) == bare(want)), None)
+    pool = [i for i, n in enumerate(names) if not n.startswith("Orchestrator")] or list(range(len(names)))
+    tier = {i: max([_TIER[w] for w in names[i].lower().replace("(", " ").replace(")", " ").split() if w in _TIER] or [1])
+            for i in pool}  # only the words that say a speed: "Gemini" and "4" say nothing
+    quick = {i: bool(QUICK_MODEL.search(names[i])) for i in pool}
+    if want == "fast":
+        return min(pool, key=lambda i: (tier[i], not quick[i]))
+    return max(pool, key=lambda i: (tier[i], not quick[i]))
+
+
+def ag_item(name):
+    """A model in Antigravity's menu, (model, thinking effort): 'Gemini Neon Medium New' -> ('Gemini Neon', 'Medium');
+    'Orchestrator Gemini Neon High New' -> ('Orchestrator Gemini Neon', 'High')."""
+    m = AG_EFFORT.match(" ".join((name or "").split()))
+    return (m[1], m[2]) if m else (model_name(name), "")
+
+
+def ag_label(m):
+    """A model on a panel chip: 'Gemini Neon Extra High' -> 'Neon X-High', 'Orchestrator Claude Opus 5.5 Low' ->
+    'Orch · Opus 5.5 Low'."""
+    s = re.sub(r"^Orchestrator\s+", "Orch · ", model_name(m).replace("Extra High", "X-High"))
+    return re.sub(r"\b(?:Gemini|Claude)\s+", "", s)
+
+
+def ag_current(h):
+    """The model and effort this Antigravity chat is on, from its model button ('Gemini Helium Medium'), or ''."""
+    btn = next((n for k, n, c in _ag_controls(h) if n.startswith("Select model")), "")
+    cur = (re.search(r"current: (.+?)(?:\.(?:\s|$)|$)", btn) or [None, ""])[1].strip()  # "5.5" keeps its dot
+    return model_name(cur) if cur else ""
+
+
+def _ag_menu_of(h, name):
+    """The controls inside the open submenu called name (it shares the name of the item it opened from), in order."""
+    import uiautomation as auto
+    with uia_thread():
+        try:
+            rows = [(c.ControlTypeName, c.Name.strip(), c.ctl, d) for c, d in _uia_walk(auto.ControlFromHandle(h), 60)]
+        except Exception:
+            return []
+    for i, (k, n, c, d) in enumerate(rows):
+        if k == "MenuControl" and n == name:
+            out = []
+            for k2, n2, c2, d2 in rows[i + 1:]:
+                if d2 <= d:
+                    break
+                out.append((k2, n2, c2))
+            return out
+    return []
+
+
+def _ag_open_sub(h, item, name):
+    """Open the submenu beside a model in Antigravity's menu: only the Right arrow opens it (a press doesn't). Its
+    controls, or [] when it didn't open."""
+    for _ in range(2):
+        try:
+            item.SetFocus()
+        except Exception:
+            return []
+        time.sleep(0.15)
+        pyautogui.press("right")
+        t_end = time.monotonic() + 1.5
+        while time.monotonic() < t_end:
+            time.sleep(0.2)
+            sub = _ag_menu_of(h, name)
+            if any(k in ("RadioButtonControl", "MenuItemControl") for k, n, c in sub):
+                return sub
+    return []
+
+
+def _ag_close_sub():
+    pyautogui.press("left")
+    time.sleep(0.3)
+
+
+def ag_read_models(h, items):
+    """Every model Antigravity offers with every thinking effort it takes ('Gemini Neon Low' ... 'Gemini Neon Extra
+    High', and the Orchestrator with each of its models), read from the submenu beside each one in its open menu.
+    items: [(menu text, control)]. A submenu that doesn't open leaves that model at the effort it shows."""
+    out = []
+    for name, c in items:
+        base, eff = ag_item(name)
+        sub = _ag_open_sub(h, c, name)
+        if name.startswith("Orchestrator"):
+            for n2, c2 in [(n2, c2) for k2, n2, c2 in sub if k2 == "MenuItemControl"]:
+                b2, e2 = ag_item(n2)
+                inner = _ag_open_sub(h, c2, n2)
+                out += [f"Orchestrator {b2} {r}" for k3, r, _ in inner if k3 == "RadioButtonControl"] or [f"Orchestrator {b2} {e2}".strip()]
+                if inner:
+                    _ag_close_sub()
+            if not any(m.startswith("Orchestrator") for m in out):
+                out.append(f"{base} {eff}".strip())
+        else:
+            out += [f"{base} {r}" for k2, r, _ in sub if k2 == "RadioButtonControl"] or [f"{base} {eff}".strip()]
+        if sub:
+            _ag_close_sub()
+    return out
+
+
+def _ag_base(n):
+    return "Orchestrator" if n.startswith("Orchestrator") else ag_item(n)[0]
+
+
+def _selftest_ag_models():
+    assert ag_item("Gemini Neon Medium New") == ("Gemini Neon", "Medium")
+    assert ag_item("Gemini Carbon Medium For your hardest, long-horizon tasks") == ("Gemini Carbon", "Medium")
+    assert ag_item("Gemini Hydrogen Medium The precursor to Helium for speed and efficiency") == ("Gemini Hydrogen", "Medium")
+    assert ag_item("Orchestrator Gemini Neon High New") == ("Orchestrator Gemini Neon", "High")
+    assert ag_item("Gemini Neon Extra High") == ("Gemini Neon", "Extra High") and ag_item("Claude Opus 5.5 Low") == ("Claude Opus 5.5", "Low")
+    assert model_name("Gemini Helium Extra High") == "Gemini Helium Extra High"
+    assert ag_label("Gemini Neon Extra High") == "Neon X-High" and ag_label("Orchestrator Claude Opus 5.5 Low") == "Orch · Opus 5.5 Low"
+    names = ["Gemini Neon Low", "Gemini Neon Extra High", "Gemini Helium Low", "Gemini Helium Extra High",
+             "Orchestrator Gemini Neon Extra High", "Claude Sonnet 5.5 Medium"]
+    assert names[pick_model(names, "fast")] == "Gemini Helium Low"  # made for speed, at its lowest effort
+    assert names[pick_model(names, "best")] == "Gemini Neon Extra High"  # never the Orchestrator by itself
+    assert names[pick_model(names, "Gemini 4 Neon Low")] == "Gemini Neon Low"  # a name from before it was renamed
+    assert pick_model(names, "Gemini Carbon High") is None and pick_model([], "fast") is None
+    # a stand-in for Antigravity's menu as it is (December 2026): each model's thinking effort in a submenu beside it
+    # (opened only by the Right arrow), the Orchestrator's own models one level deeper; an effort picked there is set,
+    # and pressing the model then puts the chat on it
+    eff = {"Gemini Neon": ["Low", "Medium", "High", "Extra High"], "Claude Opus 5.5": ["Low", "Medium", "High"]}
+    st = {"cur": "Gemini Neon Medium", "on": {b: "Medium" for b in eff}, "orch": dict.fromkeys(eff, "Medium"),
+          "open": [], "focus": None}
+
+    class Ctl:  # a menu item, effort or model: press = Invoke, pick an effort = Select
+        def __init__(self, kind, name, info=(), press=None, pick=None):
+            self.kind, self.Name, self.info, self.press, self.pick = kind, name, info, press, pick
+
+        def SetFocus(self):
+            st["focus"] = self
+
+        def GetInvokePattern(self):
+            return self
+
+        GetSelectionItemPattern = GetInvokePattern
+
+        def Invoke(self):
+            if self.press is None:
+                raise RuntimeError("not a button")
+            self.press()
+            st["open"].clear()  # a model pressed: the menu closes
+
+        def Select(self):
+            self.pick()
+
+    def put(cur):
+        st["cur"] = cur
+
+    def top():
+        out = [Ctl("MenuItemControl", f"{b} {st['on'][b]} New", ("model", b),
+                   press=lambda b=b: put(f"{b} {st['on'][b]}")) for b in eff]
+        return out + [Ctl("MenuItemControl", "Orchestrator Gemini Neon High New", ("orch", ""))]
+
+    def contents(item):
+        kind, b = item.info
+        if kind == "orch":
+            return [Ctl("MenuItemControl", f"{x} {st['orch'][x]}", ("inner", x),
+                        press=lambda x=x: put(f"Orchestrator {x} {st['orch'][x]}")) for x in eff]
+        table = st["orch"] if kind == "inner" else st["on"]
+        return [Ctl("TextControl", "Thinking effort")] + [
+            Ctl("RadioButtonControl", r, pick=lambda b=b, r=r: table.__setitem__(b, r)) for r in eff[b]]
+
+    def flat(cs):
+        return [(c.kind, c.Name, c) for c in cs]
+
+    def rows():
+        out = [("ButtonControl", f"Select model, current: {st['cur']}", None)] + flat(top())
+        for item in st["open"]:
+            out += [("MenuControl", item.Name, None)] + flat(contents(item))
+        return out
+
+    def key(k):
+        if k == "right" and st["focus"] is not None:
+            st["open"].append(st["focus"])
+        elif k == "left" and st["open"]:
+            st["open"].pop()
+
+    def menu_of(h, name):
+        return next((flat(contents(item)) for item in st["open"] if item.Name == name), [])
+
+    real = _ag_controls, _ag_menu_of
+    globals()["_ag_controls"], globals()["_ag_menu_of"] = lambda h: rows(), menu_of
+    pyautogui.press = key
+    menu = lambda: [(c.Name, c) for c in top()]
+    try:
+        got = ag_read_models(1, menu())
+        assert got == ["Gemini Neon Low", "Gemini Neon Medium", "Gemini Neon High", "Gemini Neon Extra High",
+                       "Claude Opus 5.5 Low", "Claude Opus 5.5 Medium", "Claude Opus 5.5 High",
+                       "Orchestrator Gemini Neon Low", "Orchestrator Gemini Neon Medium", "Orchestrator Gemini Neon High",
+                       "Orchestrator Gemini Neon Extra High", "Orchestrator Claude Opus 5.5 Low",
+                       "Orchestrator Claude Opus 5.5 Medium", "Orchestrator Claude Opus 5.5 High"], got
+        assert not st["open"] and ag_current(1) == "Gemini Neon Medium"  # every submenu it opened is closed again
+        assert ag_choose(1, menu(), "Claude Opus 5.5 High") and st["cur"] == "Claude Opus 5.5 High"  # effort, then model
+        assert ag_choose(1, menu(), "Gemini Neon Medium") and st["cur"] == "Gemini Neon Medium"  # the effort it shows
+        assert ag_choose(1, menu(), "Orchestrator Claude Opus 5.5 Low") and st["cur"] == "Orchestrator Claude Opus 5.5 Low"
+        assert not ag_choose(1, menu(), "Gemini Carbon Low") and st["cur"] == "Orchestrator Claude Opus 5.5 Low"
+    finally:
+        globals()["_ag_controls"], globals()["_ag_menu_of"] = real
+        del pyautogui.press
+    said = spoken_summary("You're on the PowerPoint start screen, so click your deck under Recent, or double-click Blank "
+                          "Presentation to start fresh. Inside it, add slides with Ctrl+M.\nStart-Screen Workflow\n"
+                          + "\n".join(f"Step {i}: a long instruction about one part of PowerPoint's start screen and "
+                                       f"what it does when you click it." for i in range(1, 9)))
+    assert said.startswith("You're on the PowerPoint start screen") and said.endswith("The rest is in the app."), said
+    assert "Step 1" not in said and "Workflow" not in said, said
+    assert spoken_summary("Opening Notepad.") == "Opening Notepad."  # a short answer, whole
+    said = spoken_summary("Sure, here is how:\n1. Click New.\n2. Pick a theme.\n3. Type your title.\n" + "More detail. " * 60)
+    assert said == "Sure, here is how: 1. Click New. 2. Pick a theme. 3. Type your title. The rest is in the app.", said
+
+
+def ag_choose(h, items, want):
+    """Pick want ('Gemini Neon High', 'Orchestrator Claude Opus 5.5 Low') in Antigravity's open model menu: the
+    model, and its thinking effort in the submenu beside it when that isn't the one it shows. True when done."""
+    base, eff = ag_item(want)
+    orch = want.startswith("Orchestrator")
+    top = next(((n, c) for n, c in items if _ag_base(n) == ("Orchestrator" if orch else base)), None)
+    if top is None:
+        return False
+    name, c = top
+    if not orch and ag_item(name)[1] == eff:
+        return ui_press(c)
+    sub = _ag_open_sub(h, c, name)
+    if orch:
+        inner = base[len("Orchestrator "):]
+        it = next(((n2, c2) for k2, n2, c2 in sub if k2 == "MenuItemControl" and ag_item(n2)[0] == inner), None)
+        if it is None:
+            return False
+        name, c = it
+        sub = _ag_open_sub(h, c, name)
+    radio = next((c2 for k2, n2, c2 in sub if k2 == "RadioButtonControl" and n2 == eff), None)
+    if radio is None:
+        return False
+    try:
+        radio.GetSelectionItemPattern().Select()
+    except Exception:
+        if not ui_press(radio):
+            try:
+                radio.SetFocus()
+                pyautogui.press("enter")
+            except Exception:
+                return False
+    time.sleep(0.4)
+    if ag_current(h) != want:  # the effort is set: the model itself is picked with it
+        try:
+            ui_press(c)
+        except Exception:
+            pass
+    return True
 
 
 def ag_pick_model(h, want):
@@ -8301,7 +8552,7 @@ def ag_pick_model(h, want):
         pyautogui.press("enter")
     elif not ui_press(btn):
         return
-    menu = lambda: [(model_name(n), c) for k, n, c in _ag_controls(h) if k == "MenuItemControl" and re.search(
+    menu = lambda: [(n, c) for k, n, c in _ag_controls(h) if k == "MenuItemControl" and re.search(
         r"gemini|claude|gpt|sonnet|opus|flash|pro\b", n, re.I) and not re.match(r"google ai\b", n, re.I)]  # a plan
     t0, items = time.monotonic(), []
     while not items and time.monotonic() - t0 < 3:  # it takes a moment to open
@@ -8309,11 +8560,15 @@ def ag_pick_model(h, want):
         items = menu()
     trace("model menu", "open" if items else "didn't open", "| focused button:", focused)
     if items:
-        AI_MODELS["antigravity"] = [n for n, _ in items]
-        i = pick_model(AI_MODELS["antigravity"], want)
-        trace("models", AI_MODELS["antigravity"], "current", current, "want", want, "->", i)
-        if i is not None and items[i][0] != current:
-            ui_press(items[i][1])
+        known = AI_MODELS.get("antigravity") or []
+        if sorted({_ag_base(n) for n in known}) != sorted({_ag_base(n) for n, _ in items}):  # new or renamed models
+            known = ag_read_models(h, items) or [model_name(n) for n, _ in items]  # every effort, read once
+            items = menu() or items
+        AI_MODELS["antigravity"] = known
+        i = pick_model(known, want)
+        trace("models", known, "current", current, "want", want, "->", i)
+        if i is not None and known[i] != model_name(current):
+            ag_choose(h, items, known[i])
     for _ in range(4):  # closed before anything is typed: an open menu swallows the Enter
         time.sleep(0.3)
         if not menu():
@@ -8571,10 +8826,10 @@ def probe_ai_app(key, saved_models=None, have=True, app_id=None, wake_if_closed=
                     if k_c == "ButtonControl" and n_c.startswith("Select model"):
                         cur = (re.search(r"current:\s*(.+?)(?:\.\s*Applies|$)", n_c) or [None, ""])[1].strip()
                         info["model"] = model_name(cur) if cur else ""
-                    elif k_c in ("TextControl", "ButtonControl") and re.search(r"\b(?:quota|rate limit|limit reached|credits? exhausted)\b", n_c, re.I):
+                    elif k_c in ("TextControl", "ButtonControl") and re.search(r"\b(?:quota|rate limit|limit reached|credits? exhausted|insufficient ai credits)\b", n_c, re.I):
                         if len(n_c) < 120 and "Asked by voice" not in n_c and "run.log" not in n_c:
-                            info["limited"] = bool(re.search(r"exhausted|limit reached|exceeded", n_c, re.I))
-                            info["quota"] = fit(n_c, 32)
+                            info["limited"] = bool(re.search(r"exhausted|limit reached|exceeded|insufficient", n_c, re.I))
+                            info["quota"] = "Out of AI credits" if re.search(r"insufficient", n_c, re.I) else fit(n_c, 32)
                 if any(any(p in m.lower() for p in ("neon", "carbon", "opus")) for m in models + ([info["model"]] if info["model"] else [])):
                     info["plan"] = "Pro"
                 if not info["limited"]:
@@ -8733,21 +8988,11 @@ def ag_send_background(h, prompt, new_chat=False, model=None, chat_title=None):
     box = ag_send_box(h, new_chat, chat_title=chat_title)
     if box is None:
         return False
-    if model:  # only when the chat isn't on it already, and only by pressing (no keyboard, no focus)
-        try:
-            btn = next((c for k, n, c in _ag_controls(h) if n.startswith("Select model")), None)
-            cur = (re.search(r"current: (.+?)(?:\.(?:\s|$)|$)", (btn.Name if btn else "") or "") or [None, ""])[1].strip()
-            names = AI_MODELS.get("antigravity") or []
-            i = pick_model(names, model) if names else None
-            if btn is not None and i is not None and model_name(cur) != names[i] and ui_press(btn):
-                time.sleep(0.5)
-                item = next((c for k, n, c in _ag_controls(h) if k == "MenuItemControl" and model_name(n) == names[i]), None)
-                if item is None or not ui_press(item):
-                    ui_press(btn)  # close the menu again: the chat keeps the model it has
-                time.sleep(0.4)
-                box = ag_send_box(h) or box
-        except Exception:
-            pass
+    if model:  # its model menu opens only from the keyboard: a chat on another model goes the way that can press keys
+        names = AI_MODELS.get("antigravity") or []
+        i = pick_model(names, model) if names else None
+        if not names or (i is not None and ag_current(h) != names[i]):
+            return False
     try:
         if ag_box_text(box):
             return False  # something of yours is typed there: never overwritten
@@ -9018,9 +9263,22 @@ def claude_reply(img, request, sent="", found=None):
 def spoken_summary(answer, sent=""):
     """What she says: the app's own answer, which its brief already asks for in one to three short plain sentences
     in her voice. Code blocks and unprompted app self-mentions are left out (kept when you specifically asked about
-    Claude/Antigravity/Gemini). All of it is read, whole sentences only: a very long one stops at a sentence's end
-    and says the rest is in the app, never part way through a word."""
+    Claude/Antigravity/Gemini). A short answer is read whole; a long one in paragraphs (a guide with steps) up to the
+    end of its opening paragraph. Whole sentences only: a very long one stops at a sentence's end and says the rest
+    is in the app, never part way through a word."""
     answer = re.sub(r"```.*?```", " ", answer, flags=re.S)
+    paras = [x for x in answer.splitlines() if x.strip()]
+    more = len(answer) > SPOKEN_LEAD and len(paras) > 1
+    if more:  # a guide (headings, steps): its first paragraph answers, the steps are for reading in the app
+        lead = []
+        for x in paras:  # up to a heading or a step, or once a paragraph or two have said it
+            step = re.match(r"\s*(?:[-*\u2022]|\d+[.)])\s", x)  # "Here's how:" and its steps: the steps are the answer
+            head = (step and not lead[0].rstrip().endswith(":")) if lead else False
+            head = head or (not step and (re.match(r"\s*#{1,6}\s", x) or (len(x) < 60 and not re.search(r"[.!?:]\W*$", x))))
+            if lead and (head or sum(map(len, lead)) >= 200 or sum(map(len, lead)) + len(x) > SPOKEN_LEAD):
+                break
+            lead.append(x)
+        more, answer = len(lead) < len(paras), "\n".join(lead)
     user_q = (sent or "").split("(Asked by voice through ZEHEN")[0]
     ask_app = bool(re.search(r"\b(?:antigravity|claude|claud|clawd|cloud|gemini|chat ?gpt|openai)\b", user_q, re.I))
     keep = [x for x in split_sentences(clean_for_speech(answer)) if (ask_app or not APP_WORDS.search(x))
@@ -9032,10 +9290,13 @@ def spoken_summary(answer, sent=""):
             break
         said.append(x)
         n += len(x) + 1
+    if more and said and said[-1] != "The rest is in the app.":
+        said.append("The rest is in the app.")
     return " ".join(said) or "Done."
 
 
 SPOKEN_MAX = 1400  # about a minute and a half of her voice: past that, the screen reads better than she does
+SPOKEN_LEAD = 600  # a longer answer in paragraphs (a guide): its opening paragraph is said, the rest left to read
 
 
 def cloud_ears(cfg):
@@ -12131,6 +12392,15 @@ class Tracker:
                     msg = f"Your Claude limit is reached{rst}. Try again after it resets, or install Antigravity."
                     self._say(msg)
                     return msg
+        if key == "antigravity" and AI_TELEMETRY.get("antigravity", {}).get("limited"):  # out of AI credits
+            if probe_ai_app("antigravity", self.cfg.get("ai_models", {}).get("antigravity"), True).get("limited"):
+                if "claude" in have and not AI_TELEMETRY.get("claude", {}).get("limited"):
+                    key = "claude"
+                else:
+                    msg = "Antigravity is out of AI credits. Add credits there, or pick another brain in my panel."
+                    self._say(msg)
+                    return msg
+        AI_MODELS.setdefault("antigravity", self.cfg.get("ai_models", {}).get("antigravity", []))  # read before, kept
         name = BRAIN_NAMES[key]
         prompt = request
         if ON_SCREEN.search(fold(request)) and self.cfg.get("screen", True):  # read it now, before the app takes the front
@@ -12171,6 +12441,8 @@ class Tracker:
             briefed.discard(key) if not draw else None
         elif not draw and key in briefed:  # this chat has been drawing: this one isn't a drawing
             prompt += "\n\n(Not a drawing this time: answer in plain words, short, to be read aloud.)"
+        elif not draw:  # a long chat forgets its first brief: a guide with headings would be read out whole
+            prompt += AI_NUDGE
         image = None
         if self.cfg.get("screen", True) and (ON_SCREEN.search(fold(request)) or LOOK_Q.search(fold(request))):
             try:
@@ -12193,6 +12465,9 @@ class Tracker:
             err = send_to_ai_app(key, prompt, new_chat, ai_apps(self.apps).get(key), self._say, hide=speak, model=want,
                                  image=image, target_h=h, job=job, chat_title=chat_title)
         h = job.get("hwnd") or (app_any_window(AI_APPS[key]["exe"]) if key in AI_APPS else None)
+        if AI_MODELS.get(key) and self.cfg.get("ai_models", {}).get(key) != AI_MODELS[key]:
+            self.cfg["ai_models"] = {**self.cfg.get("ai_models", {}), key: AI_MODELS[key]}  # for the panel, next run too
+            save_config(self.cfg)
         if (err or not speak) and self.ai_job is job:
             self.ai_job = None
         if err and h:
@@ -12200,9 +12475,6 @@ class Tracker:
         if err:  # what went wrong stays in the log; out loud she keeps it simple
             print(f"[hand-off] {name}: {err}", file=sys.stderr or open(os.devnull, "w"), flush=True)
             return job.get("say") or "I couldn't get to that just now. Try again in a moment."
-        if AI_MODELS.get(key) and self.cfg.get("ai_models", {}).get(key) != AI_MODELS[key]:
-            self.cfg["ai_models"] = {**self.cfg.get("ai_models", {}), key: AI_MODELS[key]}  # for the panel, next run too
-            save_config(self.cfg)
         cur_title = window_text(h) if (h and key == "antigravity") else None
         keep_title = (chat_title if (chat_title and not new_chat) else cur_title)
         self.ai_chats[key] = {"at": time.monotonic(), "title": keep_title, "hwnd": h}
@@ -19149,7 +19421,7 @@ class HUD:
             tone = AMBER if busy == mdl else GREEN if on else TEXT if hov else SUB
             self.cut(bx, by, bx + gw, by + px(24), px(6), fill="#0a2e38" if on else CARD_HI if hov else "#061219",
                      outline=tone if (on or hov or busy == mdl) else HAIR, tags=f"brain_model_{i}")
-            name = model_name(mdl) if cid == "antigravity" else mdl.split("/")[-1].removesuffix(":free")
+            name = ag_label(mdl) if cid == "antigravity" else mdl.split("/")[-1].removesuffix(":free")
             c.create_text(bx + px(10), by + px(12), text=fit(name, 19), anchor="w", fill=tone, font=self.mono(8, True),
                           tags=f"brain_model_{i}")
             if on:

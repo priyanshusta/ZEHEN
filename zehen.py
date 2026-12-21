@@ -2047,6 +2047,9 @@ circle cx cy r | ellipse cx cy rx ry | line x1 y1 x2 y2 | arrow x1 y1 x2 y2 | re
 whole canvas, but a simple shape that was asked for ("a perfect circle") is just that shape. "Paint" or "painting":
 just draw (it opens Paint itself, no open_app or click needed). Only for Excalidraw, a whiteboard, a diagram or "draw
 what we talk about": open_url https://excalidraw.com, wait 3, then draw.
+{"blender": "<what to build, in detail>"} makes a 3D model, scene or animation: a script builds it and it opens in a
+Blender window of its own (no open_app first). Anything 3D or in Blender ("make a car in Blender", "animate a
+bouncing ball", "make the car red"): always this, never Blender's keys or clicks.
 {"click_text": "<words you can see on screen>"} clicks those words wherever they are, even in pictures or apps with no
 accessible names.  {"read_screen": ""} returns the visible text of the window in front.
 You may be given the user's screen: the front window, any selected text, the visible text, and sometimes a picture.
@@ -2104,7 +2107,7 @@ ACTIONS = {"open_app", "focus_window", "open_url", "search_web", "type", "send",
            "powershell", "wait", "ui_list", "ui_map", "click", "click_id", "fill_id", "fill_form", "extract",
            "workflow", "scroll", "mouse", "zoom", "open_folder", "tab", "switch", "play",
            "focus_input", "dictate", "system_info", "clipboard", "empty_recycle_bin", "timer", "network", "open_download",
-           "click_text", "read_screen", "move", "draw", "look", "autoscroll"}
+           "click_text", "read_screen", "move", "draw", "look", "autoscroll", "blender"}
 _scroll_stop = None  # set while "keep scrolling" runs: setting it stops the scroll
 
 
@@ -4794,11 +4797,12 @@ def _chat_local(messages, note):
 _NO_EFFORT = set()  # services that turned down "reasoning_effort": asked once, then never again this run
 
 
-def chat(cfg, messages, note=lambda s, frac=None: None):
+def chat(cfg, messages, note=lambda s, frac=None: None, max_tokens=1200):
     """One model call: the free cloud key if there is one, else the offline model. A key that is missing, rejected,
     out of free requests or offline never leaves her speechless: she falls back to the offline brain.
     Works with any OpenAI-compatible service: thinking models are asked to think briefly (Groq's gpt-oss answers in
-    0.6 s instead of 1.4 s); a service that refuses that, or refuses a screenshot, gets one plain retry instead."""
+    0.6 s instead of 1.4 s); a service that refuses that, or refuses a screenshot, gets one plain retry instead.
+    max_tokens: more room (and time) for a long answer, a whole script."""
     ep = llm_endpoint(cfg)
     if not ep:
         return _chat_local(messages, note)
@@ -4816,23 +4820,27 @@ def chat(cfg, messages, note=lambda s, frac=None: None):
         except Exception:
             pass  # busy (a free minute holds about 8 screenshots), or retired: the words still go to the main model
         messages = _text_only(messages)
-    body = {"model": model, "temperature": 0.1, "max_tokens": 1200, "messages": messages}
+    body = {"model": model, "temperature": 0.1, "max_tokens": max_tokens, "messages": messages}
     if url not in _NO_EFFORT:
         body["reasoning_effort"] = "low"
     try:
         try:
             if net_blocked(url):
                 raise RuntimeError(NET_BLOCKED_MSG)  # refused a moment ago: not asked again for five minutes
-            for _ in range(3):
+            for attempt in range(3):
                 try:
                     text = json.loads(http_post(url.rstrip("/") + "/chat/completions", json.dumps(body).encode(), {
                         "Content-Type": "application/json", "Authorization": "Bearer " + key,
-                        "User-Agent": "ZEHEN"}, 30))["choices"][0]["message"].get("content") or ""
+                        "User-Agent": "ZEHEN"}, 30 if max_tokens <= 1200 else 120))["choices"][0]["message"].get("content") or ""
                     if not text.strip():
                         raise RuntimeError("the AI sent back an empty answer")
                     return text
                 except urllib.error.HTTPError as e:
-                    if e.code == 400 and "reasoning_effort" in body:  # it doesn't know the setting: plain request
+                    wait = e.code == 429 and max_tokens > 1200 and attempt < 2 and float(e.headers.get("retry-after") or 30)
+                    if wait and wait <= 60:  # a long job (a whole script) waits out the free minute: no point
+                        note("Waiting a moment for the free AI limit")  # in handing it to the small offline brain
+                        time.sleep(wait + 0.5)
+                    elif e.code == 400 and "reasoning_effort" in body:  # it doesn't know the setting: plain request
                         _NO_EFFORT.add(url)
                         del body["reasoning_effort"]
                     elif e.code == 400 and body["messages"] != _text_only(body["messages"]):  # it can't take pictures
@@ -7231,7 +7239,7 @@ AI_SWITCH = re.compile(
     r"(?:\s+(?:now|then|instead|from now on|for everything|for now|please|right|okay|ok|again))*")
 
 
-STEP_FAILS = ("no ", "invalid id", "Warning:", "Action blocked:")  # what a step says when it didn't work
+STEP_FAILS = ("no ", "invalid id", "Warning:", "Action blocked:", "Sorry")  # what a step says when it didn't work
 
 
 def fit(text, n):
@@ -7634,6 +7642,95 @@ DRAW_SYSTEM = ("You are an illustrator for a drawing robot. Reply with ONLY a dr
                "line 240 54 240 27\nline 384 135 432 135\nline 344 76 384 54\npoly 1376 792 1384 630\npoly 1416 792 1408 630\n"
                "blob 1392 468 1504 504 1536 576 1440 630 1328 621 1264 558 1304 495\n"
                "curve 0 792 192 774 400 788\ncurve 1200 788 1408 774 1600 792")
+BLENDER_SYSTEM = """You are a 3D artist who writes Blender 4 Python (bpy). Reply with ONLY one complete Python script
+that builds what is asked in an empty scene: it runs with blender --background, then opens in Blender for the user.
+Make it look good: real proportions in metres (Z up, the ground at z=0), every object named, 10 to 80 parts, bevelled
+shapes and a colour palette that fits. A car is a bevelled body, a cabin, glass windows, four wheels (black tyres with
+silver hubs: cylinders turned 90 degrees on X), headlights and tail lights; a road is a long asphalt strip with dashed
+white centre lines and grass either side.
+How:
+- parts: bpy.ops.mesh.primitive_cube_add / _cylinder_add / _uv_sphere_add / _plane_add / _cone_add / _torus_add(size or
+  radius and depth, location=(x, y, z), rotation=(rx, ry, rz)), then obj = bpy.context.active_object; set obj.name and
+  obj.scale; bevel: obj.modifiers.new("Bevel", "BEVEL").width = 0.05; smooth: bpy.ops.object.shade_smooth().
+- materials: m = bpy.data.materials.new("Paint"); m.use_nodes = True; p = m.node_tree.nodes["Principled BSDF"];
+  p.inputs["Base Color"].default_value = (r, g, b, 1); also "Metallic", "Roughness", "Alpha"; lights glow with
+  "Emission Color" and "Emission Strength"; obj.data.materials.append(m). Blender 4 names only: never "Specular",
+  "Emission" or "Subsurface" on their own.
+- what moves: make an Empty first (car = bpy.data.objects.new("Car", None);
+  bpy.context.scene.collection.objects.link(car)), parent its parts to it while it is at the origin (part.parent = car),
+  then animate it: car.location = (x, y, z); car.keyframe_insert("location", frame=1), again at the last frame; wheels
+  spin with rotation_euler keyframes. Set scene.frame_start = 1 and scene.frame_end (24 frames a second, 120 to 240).
+  Keys are linear already.
+- always a sun light (energy 3 to 5), the sky colour (w = bpy.context.scene.world; w.use_nodes = True;
+  w.node_tree.nodes["Background"].inputs["Color"].default_value = (r, g, b, 1)) and a camera set as scene.camera
+  that sees it all, aimed with a "TRACK_TO" constraint (track_axis "TRACK_NEGATIVE_Z", up_axis "UP_Y"); something
+  that travels is followed (the camera parented to it) or the camera frames its whole path.
+- Never edit mode, bpy.ops.transform, mode_set, view3d or screen operators, saving or quitting."""
+# Inside Blender (--background): an empty scene, the model's script, a light and camera if it forgot them, saved
+BLENDER_RUN = r"""
+import bpy, sys, traceback
+from mathutils import Vector
+src, out = sys.argv[sys.argv.index("--") + 1:][:2]
+for o in list(bpy.data.objects):
+    bpy.data.objects.remove(o)
+sc = bpy.context.scene
+sc.world = sc.world or bpy.data.worlds.new("World")
+bpy.context.preferences.edit.keyframe_new_interpolation_type = "LINEAR"
+try:
+    exec(compile(open(src, encoding="utf-8").read(), src, "exec"), {"__name__": "__main__"})
+    sc = bpy.context.scene
+    bpy.context.view_layer.update()
+    if not any(o.type == "LIGHT" for o in sc.objects):
+        sun = bpy.data.objects.new("Sun", bpy.data.lights.new("Sun", "SUN"))
+        sun.data.energy, sun.rotation_euler = 3, (0.7, 0.2, 0.6)
+        sc.collection.objects.link(sun)
+    sc.camera = sc.camera or next((o for o in sc.objects if o.type == "CAMERA"), None)
+    if not sc.camera:
+        pts = [o.matrix_world @ Vector(c) for o in sc.objects if o.type == "MESH" for c in o.bound_box] or [Vector()]
+        lo = Vector([min(p[i] for p in pts) for i in range(3)])
+        hi = Vector([max(p[i] for p in pts) for i in range(3)])
+        mid, r = (lo + hi) / 2, max((hi - lo).length, 2.0)
+        cam = bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))
+        sc.collection.objects.link(cam)
+        cam.location = mid + Vector((r * 1.1, -r * 1.1, r * 0.7))
+        cam.rotation_euler = (mid - cam.location).to_track_quat("-Z", "Y").to_euler()
+        sc.camera = cam
+    moves = any(o.animation_data and o.animation_data.action for o in sc.objects)
+    bpy.ops.wm.save_as_mainfile(filepath=out)
+    print("ZEHEN_OK", len(sc.objects), sc.frame_start, sc.frame_end, moves)
+except Exception:
+    traceback.print_exc()
+"""
+# When it opens: lit and coloured, seen through its camera, playing if it moves
+BLENDER_VIEW = r"""
+import bpy
+def _zehen_view():
+    sc = bpy.context.scene
+    for w in bpy.context.window_manager.windows:
+        for a in w.screen.areas:
+            if a.type == "VIEW_3D":
+                sp = a.spaces.active
+                sp.shading.type = "MATERIAL"
+                if sc.camera:
+                    sp.region_3d.view_perspective = "CAMERA"
+                if any(o.animation_data and o.animation_data.action for o in sc.objects):
+                    with bpy.context.temp_override(window=w, area=a):
+                        bpy.ops.screen.animation_play()
+                return None
+bpy.app.timers.register(_zehen_view, first_interval=1.5)
+"""
+
+
+def find_blender():
+    """blender.exe: on PATH, else the newest one installed (Program Files, Steam, per user); '' when there's none."""
+    if p := shutil.which("blender"):
+        return p
+    found = [str(p) for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA") if os.environ.get(k)
+             for pat in ("Blender Foundation/*/blender.exe", "Programs/Blender Foundation/*/blender.exe",
+                         "Steam/steamapps/common/Blender/blender.exe") for p in Path(os.environ[k]).glob(pat)]
+    return max(found, key=lambda p: [int(n) for n in re.findall(r"\d+", p)], default="")
+
+
 CAN_DO = ("I run your PC by voice. I open apps and websites, click, type, fill in forms, read your screen, manage "
           "windows and files, play music and videos, and do whole tasks step by step. Bigger jobs, like writing, research "
           "or code, I hand to your own Claude or Antigravity and do the steps on your PC. I can paint and draw diagrams too, "
@@ -12094,7 +12191,7 @@ class Tracker:
                         out.append(o)
                         if o.startswith(("Warning:", "Action blocked:")):
                             return o
-                        if o.startswith(("no ", "invalid id")):
+                        if o.startswith(("no ", "invalid id", "Sorry")):
                             failed.append(o)
                             if o.startswith(("no '", "invalid id")):
                                 step_ui_miss = True
@@ -12146,7 +12243,7 @@ class Tracker:
         say = re.sub(r"\s+", " ", re.sub(r"[^\w\s.,!?'\-:;()%/&+@#$]", "", say)).strip()  # no emoji or markdown to read aloud
         if failed:  # it didn't work: say so, whatever the model claimed
             what = failed[0].split("'")[1] if "'" in failed[0] else "that"
-            say = f"I couldn't find {what}."
+            say = failed[0].split(" | ")[0] if failed[0].startswith("Sorry") else f"I couldn't find {what}."
         elif acts and say.lower().strip(" .!") in ("", "done", "ok", "okay"):
             say = (worked[-1][:1].upper() + worked[-1][1:] if worked else  # what really happened, not "Done"
                    self._describe(*next(iter(acts[-1].items())), past=True)) + "."
@@ -12530,6 +12627,53 @@ class Tracker:
         if not out.startswith("stopped"):
             self._drew_at = time.monotonic()
         return out
+
+    def _blender(self, what):
+        """A 3D model, scene or animation made the way a 3D artist would: the model writes a Blender script, Blender
+        builds it in the background (an error goes back to the model to fix, twice at most), it's saved in
+        ZEHEN-Projects\\Blender and opens in a Blender window of its own, playing when it moves. Never by pressing
+        Blender's keys: those land in the wrong mode and leave a mess in the user's own scene."""
+        exe = find_blender()
+        if not exe:
+            return "no 'Blender' on this PC: get it free from blender.org"
+        folder = Path.home() / "ZEHEN-Projects" / "Blender"
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = folder / ("-".join(re.findall(r"[a-z0-9]+", what.lower())[:5]) + time.strftime("-%H%M%S"))
+        src, out = stem.with_name(stem.name + ".py"), stem.with_name(stem.name + ".blend")
+        msg = f"Build: {what}\n(What the user said: {getattr(self, '_request', '') or what})"
+        last = getattr(self, "_blender_last", None)
+        if last and time.monotonic() - last[0] < 1800:  # "make the car red": a change to the scene just made
+            msg += f"\nThe scene made just before was built by this script; if this changes it, start from it:\n{last[1]}"
+        msgs, err = [{"role": "system", "content": BLENDER_SYSTEM}, {"role": "user", "content": msg}], ""
+        for _ in range(3):
+            room = 7400 - sum(len(x["content"]) for x in msgs) // 3  # a free Groq minute holds about 8000 tokens
+            reply = chat(self.cfg, msgs, self._say, max_tokens=max(2500, min(6000, room)))
+            code = (f[1] if (f := re.search(r"```(?:python|py)?[^\n]*\n(.*?)```", reply, re.S)) else reply).strip()
+            src.write_text(code + "\n", encoding="utf-8")
+            try:
+                r = subprocess.run([exe, "--background", "--factory-startup", "--python-expr", BLENDER_RUN, "--",
+                                    str(src), str(out)], capture_output=True, encoding="utf-8", errors="replace",
+                                   timeout=180, creationflags=0x08000000)
+                log = r.stdout + r.stderr
+            except subprocess.TimeoutExpired:
+                log = "Blender timed out after 180 s: build it with fewer parts and subdivisions."
+            if ok := re.search(r"ZEHEN_OK (\d+) (\d+) (\d+) (True|False)", log):
+                self._blender_last = (time.monotonic(), code)
+                subprocess.Popen([exe, str(out), "--python-expr", BLENDER_VIEW], cwd=str(folder))
+
+                def front():  # its window to the front once it's up (Windows may open it behind)
+                    for _ in range(40):
+                        time.sleep(0.5)
+                        if self._front(re.escape(stem.name)):
+                            return
+                threading.Thread(target=front, daemon=True).start()
+                return (f"opened it in Blender: {ok[1]} objects"
+                        + (f", playing frames {ok[2]} to {ok[3]}" if ok[4] == "True" else "") + f", saved as {out}")
+            err = (log[log.find("Traceback"):] if "Traceback" in log else log)[-1500:]
+            trace("blender", err[-300:])
+            msgs += [{"role": "assistant", "content": reply},
+                     {"role": "user", "content": f"Blender stopped with this error:\n{err}\nSend the whole fixed script."}]
+        return "Sorry, Blender couldn't build that one. | " + err[-300:]
 
     def _ready(self, run, desc, no):
         """Something is filled in and waiting: it goes only when you say yes (send it / call / save), within 2 min."""
@@ -13342,6 +13486,7 @@ class Tracker:
                      "extract": ("Extracting data", "Extracted data"), "workflow": ("Running workflow", "Ran workflow"),
                      "wait": ("Waiting", "Waited"), "volume": ("Volume {}", "Volume {}"), "window": ("Window {}", "Window {}"),
                      "media": ("Media", "Media"), "mouse": ("Clicking", "Clicked"), "zoom": ("Zooming", "Zoomed"), "draw": ("Drawing", "Drew"),
+                     "blender": ("Building it in Blender", "Built it in Blender"),
                      "focus_input": ("Finding the text box", "Ready to type"), "dictate": ("Ready to type", "Ready to type"),
                      "click_text": ("Clicking {}", "Clicked {}"), "move": ("Moving to {}", "Moved to {}"), "read_screen": ("Reading the screen", "Read the screen"),
                      "system_info": ("Checking system status", "Checked system status"),
@@ -13384,6 +13529,8 @@ class Tracker:
                 self.voice.follow = True
             return f"Warning: This will {reason}. Are you sure? Say 'confirm' to proceed or 'cancel' to abort."
 
+        if kind == "blender":
+            return self._blender(v)
         if kind == "draw":
             if (len(parse_draw(v)) < 12 and getattr(self, "_request", "") and not getattr(self, "_brain_active", None)
                     and not BASIC_SHAPE.search(fold(self._request))):  # "a perfect circle" stays one circle
@@ -20024,7 +20171,7 @@ class HUD:
             c.create_text(px(52), h / 2 - (px(7) if detail else 0), text=label, anchor="w",
                           fill=mix(col, SUB, pop * 0.7), font=self.mono(11, True))
             if detail:
-                c.create_text(px(52), h / 2 + px(8), text=detail[:20], anchor="w", fill=SUB, font=self.mono(8))
+                c.create_text(px(52), h / 2 + px(8), text=fit(detail, 28), anchor="w", fill=SUB, font=self.mono(8))
             gx, gy, on = w - px(20), h / 2, self.hot(w - px(32), 0, w, h)
             if on != getattr(self, "_gear_on", False):  # a hand over the gear: it's a button
                 self._gear_on = on
@@ -22678,6 +22825,8 @@ def selftest():
     assert qc("open my desktop folder")[1] == [{"open_folder": "desktop"}] and qc("show downloads")[1][0]["open_folder"]
     assert parse_plan('{"say": "x", "do": [{"powershell": "dir"}], "done": false}')[2] is False
     assert len(parse_plan('{"do": [' + ", ".join(['{"type": "a"}'] * 8) + "]}")[1]) == 5
+    assert parse_plan('{"say": "x", "do": [{"blender": "a red car"}], "done": true}')[1] == [{"blender": "a red car"}]
+    assert compile(BLENDER_RUN, "run", "exec") and compile(BLENDER_VIEW, "view", "exec") and isinstance(find_blender(), str)
     assert run_powershell("Write-Output hello") == "hello"
     fake = SimpleNamespace(tokenizer=SimpleNamespace(phonemize=lambda t, lang: f"<{lang}:{t.strip()}>"))
     assert tts_phonemes(fake, "I'm नूर. Say Zehen!") == "<en-us:I'm> <hi:नूर> <en-us:. Say> <hi:ज़ेहेन> <en-us:!>"

@@ -2398,6 +2398,12 @@ def stt_hindi(note=lambda s, frac=None: None):
         return _stt_hi
 
 
+def sounds_foreign(text):
+    """A short request with letters neither English nor Hindi uses ("A vayú."): the ear guessed at a mumble in some
+    other language. She asks again rather than act on a guess."""
+    return len(text.split()) <= 3 and bool(re.search(r"[À-ÖØ-öø-ÿĀ-ž]", text))
+
+
 def sane_transcript(text, hints=(), other=""):
     """False for what Whisper writes when there is nothing to hear: its hints read back, one phrase on repeat, or a
     long sentence where the other ear heard a word or two."""
@@ -9861,6 +9867,14 @@ class Voice:
             text = cleaned or heard
         if is_hallucination(text, speech_s):
             self.state = "idle"
+            return
+        if sounds_foreign(text):
+            trace("unclear, asked again:", repr(text))
+            self.say("Sorry, say that again?")
+            started = time.monotonic() + 1.5
+            while not self.muted and time.monotonic() < started:  # she's talking before she listens again
+                time.sleep(0.01)
+            self.follow = True
             return
         self.alts = [small] if small and small.lower().strip(" .") != text.lower().strip(" .") else []
         if len(text.strip()) > 1:
@@ -20638,6 +20652,8 @@ def selftest():
         assert strip_wake_prefix("Jarvis") == ("", True)
         assert strip_wake_prefix("open notepad") == ("open notepad", False)
         assert strip_wake_prefix("Hey Zehen, open Spotify") == ("Hey Zehen, open Spotify", False)  # Zehen no longer
+        assert sounds_foreign("A vayú.") and not sounds_foreign("Open Notepad") and not sounds_foreign("YouTube खोलो")
+        assert not sounds_foreign("Play Beyoncé's new song on Spotify")  # a whole request with a name in it is real
         assert not strip_wake_prefix("Jard is at the door.")[1] and not strip_wake_prefix("Jared is at the door.")[1]
         assert strip_wake_prefix("Hey, Jar vis. Open Paint.") == ("Open Paint.", True)
         set_wake("Okay Mister Robot")

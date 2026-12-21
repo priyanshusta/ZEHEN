@@ -5489,16 +5489,22 @@ READ_ALOUD = {"read this", "read it", "read that", "read this out", "read it out
               "read my screen", "read it to me", "read this to me", "read the selection", "read selected text"}
 
 
+def front_hwnd(h=None):
+    """The window in front (or h), never her own panel: then you mean your window behind it."""
+    h = h or u32.GetForegroundWindow()
+    pid = wintypes.DWORD()
+    u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+    if h and pid.value == os.getpid():
+        h = next((w for w, _ in list_windows()), None)
+    return h
+
+
 def front_window_rect(h=None):
     """(left, top, right, bottom) of the window in front (or of window h), clamped to the main screen; the whole
     screen otherwise."""
     sw, sh = pyautogui.size()
     if sys.platform == "win32":
-        h = h or u32.GetForegroundWindow()
-        pid = wintypes.DWORD()
-        u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
-        if h and pid.value == os.getpid():  # her own panel is in front: you mean your window behind it
-            h = next((w for w, _ in list_windows()), None)
+        h = front_hwnd(h)
         r = wintypes.RECT()
         if h and ctypes.windll.user32.GetWindowRect(wintypes.HWND(h), ctypes.byref(r)):
             box = max(r.left, 0), max(r.top, 0), min(r.right, sw), min(r.bottom, sh)
@@ -5508,15 +5514,24 @@ def front_window_rect(h=None):
 
 
 def screen_shot(rect=None):
-    """A picture of the window in front, with ZEHEN's own overlay painted out.
+    """A picture of the window in front as you see it, without ZEHEN's own pill, cards and buddy over it: where they
+    sit, the window's own picture shows through (PrintWindow), so she never reads herself and nothing is blacked out.
+    Only what no window picture covers is left blank.
     ponytail: main monitor only; a window on a second screen is cropped to the first."""
     from PIL import ImageDraw, ImageGrab
     rect = rect or front_window_rect()
     img = ImageGrab.grab(bbox=rect)
-    if _hud_boxes:
+    boxes = [b for b in list(_hud_boxes) if b[0] < rect[2] and b[2] > rect[0] and b[1] < rect[3] and b[3] > rect[1]]
+    if boxes:
+        h, r, under = front_hwnd() if sys.platform == "win32" else None, wintypes.RECT(), None
+        if h and ctypes.windll.user32.GetWindowRect(wintypes.HWND(h), ctypes.byref(r)):
+            under = window_image(h)
         d = ImageDraw.Draw(img)
-        for x0, y0, x1, y1 in list(_hud_boxes):
+        for x0, y0, x1, y1 in boxes:
             d.rectangle([x0 - rect[0], y0 - rect[1], x1 - rect[0], y1 - rect[1]], fill="black")
+            a, b, c, e = max(x0, r.left, rect[0]), max(y0, r.top, rect[1]), min(x1, r.right, rect[2]), min(y1, r.bottom, rect[3])
+            if under is not None and c > a and e > b:
+                img.paste(under.crop((a - r.left, b - r.top, c - r.left, e - r.top)), (a - rect[0], b - rect[1]))
     return img, rect
 
 

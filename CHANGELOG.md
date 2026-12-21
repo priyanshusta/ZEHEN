@@ -16,6 +16,19 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 - `ZEHEN_STATS=1` logs memory, CPU per thread and any lost microphone audio every 30 s.
 - Antigravity's models with every thinking effort (Low, Medium, High, Extra High) and the Orchestrator's own
   models, read from its menu; the one you pick, effort included, is set there for real.
+- Standing rules: "from now on...", "always..." or "never...", "what are my rules", "forget rule 2". Every brain
+  gets them, and a "never open" rule holds on every open, whoever asks.
+- Research: "research...", "find out...", "fact check...". She reads the best pages, answers from them out loud,
+  names her sources and remembers what she found; "show my research" opens it all, sources linked.
+- Shopping up to the cart on Amazon (your country's), Flipkart, eBay, Walmart, Target and Best Buy: "add milk, bread
+  and eggs to my cart", "find the cheapest USB C cable on Flipkart", then "add it to my cart". She never pays: Place
+  order, Buy now, Checkout and Pay are refused for every brain and every AI app.
+- "Where's the bold button?" rings it; "teach me how to make a chart in Excel" points at each step and says it,
+  going on when you've done it.
+- Type instead of talking: tap the pill for a box.
+- His big ones, to impress her: he works in a cartoon cloud of dust (checking his plan halfway, its back to you)
+  until it clears on a gold supercar he drives up to her, the Taj Mahal or a fairy-tale castle; or he turns his
+  laptop round to her (its screen hers to see: you get its pink light on her face). She's won over: little stars.
 
 ### Changed
 - The offline brain (Qwen3 1.7B) runs in a process of its own: its 2 GB no longer sit inside ZEHEN, it is freed

@@ -15700,7 +15700,10 @@ def mv_impress(t, D, v):
     """He tries to impress her. He fluffs himself up, walks over to her, and: holds out a flower (she gasps, smells
     it and takes it with a happy wiggle... or sneezes all over it), sings to her (she sways along, or his voice
     cracks and she giggles), does a big flip (a perfect landing she claps for, or flat on his face), or talks
-    himself up, chest out (she's won over, or she laughs and he deflates). Then back to his place, proud or sheepish."""
+    himself up, chest out (she's won over, or she laughs and he deflates). Then back to his place, proud or sheepish.
+    Or one of his big ones (mv_showoff): a car, his laptop, the Taj Mahal, a castle."""
+    if v["how"] in _SHOW:
+        return mv_showoff(t, D, v)
     how, ok = v["how"], v["end"] == "charmed"
     a, b = _duo()
     bods, props = [a, b], []
@@ -15823,6 +15826,520 @@ def mv_impress(t, D, v):
             if t >= 5.2:
                 _laugh(b, t)
     return _home(bods, t, D, 0.7), props
+
+
+_SHOW = ("car", "laptop", "taj", "castle")  # his big ones: he makes something to win her over
+SHOW_D = 13.0  # how long one lasts
+_BACKDROP = ("taj", "castle")  # what he builds stands behind the two of them
+_SHOWPIECES = ("car", "taj", "castle", "cloud", "plan", "hammer", "shades")
+CAR_K, _CAR_RX, TK = 1.35, -0.95, 1.4  # the car's size and where its back wheel meets the ground; a building's size
+
+
+def _behind(q):
+    """Is it behind the two of them? What he builds is, and the car too unless he's sitting in it."""
+    return q[0] in _BACKDROP or (q[0] == "car" and not q[9])
+
+
+def _back(x):
+    """Ease out with a little overshoot: a thing dropped into place settles."""
+    x = _c(x) - 1
+    return 1 + 2.7 * x ** 3 + 1.7 * x ** 2
+
+
+def _onion(u0, v0, hw, H, n=24):
+    """An onion dome (the Taj's): its outline from its foot at (u0, v0), hw wide at the foot, H tall."""
+    pts = []
+    for i in range(n + 1):
+        s = i / n
+        w = (0.40 + 0.24 * math.sin(math.pi * s / 0.75) - 0.10 * (s / 0.75) ** 2) / 0.40 if s < 0.75 else \
+            0.75 * ((1 - s) / 0.25) ** 1.8
+        pts.append((u0 + hw * w, v0 + H * s))
+    return pts + [(2 * u0 - u, v) for u, v in reversed(pts[:-1])]
+
+
+def _car_pt(fx, fy, tilt):
+    """A point of the car (fx forward, fy up, in its own units), its nose lifted tilt radians about the back wheel."""
+    c, s = math.cos(tilt), math.sin(tilt)
+    return _CAR_RX + (fx - _CAR_RX) * c - fy * s, (fx - _CAR_RX) * s + fy * c
+
+
+def _seat(X, d, tilt, k=DUO_K):
+    """Him in the driver's seat of the car at X facing d: his x, y and lean, riding along as it lifts its nose."""
+    fx, fy = _car_pt(-0.2, 0.12 + k / CAR_K, tilt)
+    return X + d * fx * CAR_K, k - fy * CAR_K, -d * tilt
+
+
+_STARRY = ((255, 244, 200), BUDDY_COL["gold"], BUDDY_COL["pink"], BUDDY_COL["sky"])
+
+
+def _starry(x, y, t, t0, t1, every=0.12):
+    """She's won over: little stars all round her (x, y her middle), one every so often from t0 to t1, each
+    twinkling up and away."""
+    out = []
+    for j in range(max(0, int((t - t0 - 1.0) / every)), max(0, int((t - t0) / every) + 1)):
+        u = (t - t0 - j * every) / 1.0
+        if 0 < u < 1 and t0 + j * every <= t1:
+            an, r = j * 2.39996, 0.7 + 0.25 * u  # the golden angle: all round her, never bunched
+            out.append(("star", x + r * math.cos(an), y + 0.75 * r * math.sin(an) - 0.6 * u, 0.12 + 0.06 * (j % 2),
+                        _STARRY[j % 4], math.sin(math.pi * u) ** 0.7))
+    return out
+
+
+def _twinkle(spots, t, k=1.0):
+    """Little stars twinkling on what he made, each in its own time."""
+    out = []
+    for j, (x, y) in enumerate(spots):
+        w = max(0.0, math.sin(t * 3.3 + j * 2.4)) ** 3 * k
+        if w > 0.02:
+            out.append(("star", x, y, 0.05 + 0.08 * w, (255, 244, 200) if j % 2 else BUDDY_COL["gold"], w))
+    return out
+
+
+def _dust(t, t0, t1, x, w, h, props, busy=(), flips=()):
+    """A cartoon fight cloud of dust on the ground at x (w half as wide as it is, h high): poof, up it bursts
+    at t0, and it clears at t1. He's in there working and nobody sees on what. While he's busy (busy: from, to) it
+    boils and jitters, stars and dust fly out of it, and at each of flips his hammer comes spinning up out of it."""
+    if not t0 <= t < t1 + 0.6:
+        return
+    g, c = _back(_seg(t, t0, t0 + 0.3)), _seg(t, t1, t1 + 0.45)
+    boil = max([_seg(t, s, s + 0.2) * (1 - _seg(t, e - 0.2, e)) for s, e in busy] + [0.0])
+    W, H = w * g, h * g
+    props.append(("cloud", x + 0.05 * math.sin(t * 23) * boil, GROUND, W, H, 1.0, boil, c))
+    props += _spark(x, GROUND - 0.5 * h, c, 10, 0.75 * w, 0.16)  # ta-da
+    if c > 0:
+        return
+    for j in range(6):  # stars flying out of it, arcing over and falling
+        u = ((t - t0) / 0.8 + j / 6) % 1
+        te = t - 0.8 * u
+        if any(s <= te < e for s, e in busy):
+            an = 0.7 * (2 * _rnd(j * 7 + int((te - t0) / 0.8)) - 1)  # which way, from straight up
+            x0, y0 = x + 0.85 * W * math.sin(an), GROUND - 0.5 * H - 0.55 * H * math.cos(an)
+            props.append(("star", x0 + 1.2 * u * math.sin(an), y0 - 1.3 * u * math.cos(an) + 0.9 * u * u,
+                          0.19 - 0.07 * u, BUDDY_COL[_COLS[j % 6]], 1 - u * u))
+    k = int((t - t0) / 0.4)  # bang: a puff of dust and sparks bursting out of its edge
+    u = (t - t0) / 0.4 - k
+    if any(s <= t0 + 0.4 * k < e for s, e in busy):
+        an = -math.pi * (0.15 + 0.7 * _rnd(k + 3))
+        bx, by = x + 0.8 * W * math.cos(an), GROUND - 0.5 * H + 0.4 * H * math.sin(an)
+        props.append(("puff", bx, by, 0.12 + 0.22 * u, 0.8 * (1 - u), (222, 213, 199)))
+        props += _spark(bx, by, u, 5, 0.55, 0.17)
+    for f0 in flips:  # his hammer, spinning up out of it and back in
+        u = _seg(t, f0, f0 + 0.65)
+        if 0 < u < 1:
+            props.append(("hammer", x + 0.3 * W * (u - 0.5), GROUND - 0.85 * H - 1.3 * _arc(u), 620 * u,
+                          _c(6 * u) * _c(6 * (1 - u))))
+
+
+def _won(a, t, t0):
+    """She's won over: a gasp, a little hop, then happy eyes and a dreamy sway."""
+    if t < t0:
+        return
+    if t < t0 + 0.35:
+        a.update(eyes="wide", mouth="o", y=a["y"] - 0.1 * _arc(_seg(t, t0, t0 + 0.35)))
+        return
+    y, sx, sy = _hop(t - t0 - 0.35, 0.55, 1, 0.3, 0.08)
+    w = math.sin((t - t0) * 2.6)
+    a.update(eyes="happy", mouth="grin", y=a["y"] + y, sx=sx, sy=sy, x=a["x"] + 0.04 * w, spin=0.08 * w)
+
+
+def _study(b, t, t0, d, what, props):
+    """He stops and checks his plan (1.2 seconds from t0, d the way his work is): a blueprint unrolls, held open to
+    him (you see its back, the lines showing through), his eyes run over it, up at the work and back down; a nod, an
+    o (got it), and it rolls up and is gone."""
+    u = t - t0
+    if not 0 <= u < 1.2:
+        return
+    op = _back(_c(u / 0.3)) * (1 - _eio(_seg(u, 1.0, 1.15)))
+    props.append(("plan", b["x"] + d * 0.5, 0.5, op, 1 - _seg(u, 1.1, 1.2), what, d))
+    if u < 0.7:  # reading it, eyes running along the lines
+        b.update(look=(d * 0.3 + 0.35 * math.sin(u * 14), 0.95), eyes="open", mouth="closed")
+    elif u < 0.85:  # up at the work...
+        b.update(look=(d, -0.7), eyes="open", mouth="closed")
+    else:  # ...and back down: a nod. Got it
+        k = math.sin(math.pi * _seg(u, 0.85, 1.05))
+        b.update(look=(d * 0.3, 0.8), eyes="happy" if u > 0.95 else "open", mouth="o" if u < 0.95 else "grin",
+                 sy=1 - 0.06 * k)
+    if u >= 0.9:
+        props += _spark(b["x"] - d * 0.1, -0.8, _seg(u, 0.9, 1.2), 3, 0.3, 0.09)  # the idea
+    if u >= 1.08:
+        props.append(("puff", b["x"] + d * 0.5, 0.5, 0.2 + 0.2 * _seg(u, 1.08, 1.2), 1 - _seg(u, 1.08, 1.2)))
+
+
+def _in_dust(b, t, x, x_out, peek, out, back, d_in=0.6):
+    """Him and the dust cloud at x (_dust): in he dives (by t = 0.9), a peek out of its side at peek (a grin at her,
+    and back in), out he hops to x_out at out (one or two times: he checks his plan, he's done), back in he dives at
+    back. Out of the cloud (where it can't hide him) only between, which this leaves to the caller: True if he's in."""
+    if 0.5 <= t < 0.9:  # a leap into the spot: poof
+        b["x"], b["y"] = _fly(_eio((t - 0.5) / 0.4), (DUO_B, 0.0), (x, 0.0), 0.9)
+        b.update(look=(1, 0.3), eyes="happy", mouth="grin", sy=1 + 0.08 * _arc((t - 0.5) / 0.4))
+        return False
+    for o in out:  # out he pops, tumbling, and lands by it
+        if o <= t < o + 0.3:
+            q = (t - o) / 0.3
+            b["x"], b["y"] = _fly(_eio(q), (x + 1.1, -0.2), (x_out, 0.0), 0.9)
+            b.update(look=(-1, 0.2), eyes="wide" if q < 0.5 else "happy", mouth="o" if q < 0.5 else "grin",
+                     spin=-0.6 * (1 - _eo(q)), sy=1 + 0.08 * _arc(q))
+            return False
+    for o in back:  # and back in he dives
+        if o <= t < o + 0.3:
+            q = (t - o) / 0.3
+            b["x"], b["y"] = _fly(_eio(q), (x_out, 0.0), (x + d_in, 0.0), 0.9)
+            b.update(look=(-1, 0.3), eyes="squint", mouth="grin", sy=1 + 0.08 * _arc(q))
+            return False
+    inside = 0.9 <= t and not any(o + 0.3 <= t < c for o, c in zip(out, back + (99.0,)))
+    if inside:
+        b.update(x=x, y=0.0, look=(1, 0.0), eyes="squint", mouth="grin")
+        pk = _back(_seg(t, peek, peek + 0.15)) * (1 - _eio(_seg(t, peek + 0.3, peek + 0.45)))
+        if pk > 0:  # his head pops out of its side: a grin at her, and back in
+            b.update(x=x + 1.95 * pk, y=-0.15 * pk, look=(1, -0.1), eyes="happy" if pk > 0.7 else "open",
+                     mouth="grin")
+    return inside
+
+
+def mv_showoff(t, D, v):
+    """His big ones, to win her over. He fluffs up and grins at you (watch this), then dives into a cartoon fight
+    cloud of dust and works away in there: stars and dust fly out, his hammer comes spinning up, and nobody
+    sees on what (once he pokes his head out and grins at her). Halfway he hops out and checks his plan (it faces
+    him: you see its back, the lines showing through), and dives back in. The dust clears: a gold supercar (on go his
+    shades; he revs it, pulls a wheelie and a donut, rolls up beside her and hops out, shades up and a grin), the
+    Taj Mahal (he offers her a flower) or a fairy-tale castle (like a prince of old: a crown drops onto his head and he
+    bows to her, a tiara onto hers), little stars twinkling on it. Or he makes something on his laptop (she tries to
+    peek: not yet!) and turns it round to her: what's on it is for the two of them, you only see its light go pink on
+    her face. When it goes wrong first (he trips climbing out and his shades fly off, a bug, the top pops off and he
+    stamps it back on) she laughs, but she's won over all the same: little stars all round her. Then poof, it's gone,
+    and they walk home."""
+    a, b = _duo()
+    props = []
+    if t < 0.5:  # he fluffs himself up and grins at you: watch this
+        b.update(fluff=math.sin(math.pi * t / 0.5), eyes="happy", mouth="grin", look=(0.0, 0.1),
+                 sx=1 + 0.04 * math.sin(t * 40))
+    {"car": _show_car, "laptop": _show_laptop}.get(v["how"], _show_build)(t, a, b, props, v["how"],
+                                                                           v["end"] == "charmed")
+    for bd in (a, b):  # upright again before they walk home
+        bd["spin"] *= 1 - _seg(t, D - 1.0, D - 0.7)
+    return _home([a, b], t, D, 0.7), props
+
+
+def _watch(a, t, x, she, peek, out, back, clear):
+    """Her, while he works in the dust at x (until it clears): the poof makes her jump back to she; she watches it,
+    giggles at his peek, tilts her head at him while he checks his plan."""
+    if t < 0.85:
+        a["look"] = (-1, 0.0)
+    elif t < 1.3:  # poof! she jumps back
+        q = _seg(t, 0.85, 1.3)
+        a["x"], a["y"] = _fly(_eio(q), (DUO_A, 0.0), (she, 0.0), 0.45)
+        a.update(look=(-1, -0.2), eyes="wide", mouth="o", sy=1 + 0.06 * _arc(q))
+    elif t >= clear:
+        a["x"] = she
+    else:
+        a.update(x=she, look=(x - she, 0.1), eyes="wide" if (t * 1.3) % 2.6 < 1.6 else "open", mouth="o",
+                 spin=-0.06 * math.sin(t * 1.7))
+        if peek + 0.1 <= t < peek + 0.6:  # she giggles at him
+            _laugh(a, t)
+            a["look"] = (-1, -0.1)
+        for o, c in zip(out, back):  # tilts her head at him and his plan
+            if o + 0.3 <= t < c:
+                a.update(look=(-1, 0.4), eyes="open", mouth="smile",
+                         spin=0.12 * math.sin(math.pi * _seg(t, o + 0.3, c)))
+
+
+def _show_car(t, a, b, props, how, ok):
+    """The car (mv_showoff): made in a cloud of dust, shown off, driven up to her, and out he hops."""
+    X0, X1, XS, XO, SHE = -2.35, -1.8, 0.5, 0.45, DUO_A + 2.2  # where it's made, parked; he stands, lands; she
+    X, d, tilt, bob = X0 + (X1 - X0) * _eio(_seg(t, 9.5, 9.95)), 1.0, 0.0, 0.0
+    in_car = 6.675 <= t < 10.35  # (in front of him only while he's in it)
+    _dust(t, 0.85, 5.3, X0, 2.0, 2.1 + 0.3 * _seg(t, 1.0, 5.0), props, ((0.95, 2.4), (4.2, 5.0)), (1.45, 4.45))
+    _watch(a, t, X0, SHE, 1.6, (2.4, 5.0), (3.9,), 5.3)
+    b["shades"] = _eo(_seg(t, 6.0, 6.3)) * (1 - _seg(t, 11.9, 12.2)) * (ok or t < 10.6)
+    if t < 0.5 or _in_dust(b, t, X0, XS, 1.6, (2.4, 5.0), (3.9,)):
+        pass
+    elif 2.7 <= t < 3.9:  # he checks his plan
+        b["x"] = XS
+        _study(b, t, 2.7, -1, "car", props)
+    elif 5.3 <= t < 6.4:  # ta-da: he shows it off to her, and on go his shades
+        b.update(x=XS, look=(1, 0.0) if t < 5.75 else (-1, 0.3) if t < 6.0 else (0.0, 0.1), eyes="happy", mouth="grin")
+        y_, sx_, sy_ = _hop(t - 5.3, 0.4, 1, 0.25, 0.08)
+        b.update(y=y_, sx=sx_, sy=sy_)
+        props += _spark(XS + 0.3, 0.12, _seg(t, 6.25, 6.6), 3, 0.3, 0.09)  # ting
+    elif 6.4 <= t < 6.95:  # he hops in
+        q = _eio(_seg(t, 6.4, 6.95))
+        sx_, sy_, _ = _seat(X0, 1.0, 0.0)
+        b["x"], b["y"] = _fly(q, (XS, 0.0), (sx_, sy_), 1.0)
+        b.update(look=(-1, 0.4) if q < 0.5 else (1, 0.0), mouth="grin", sy=1 + 0.08 * _arc(q))
+    elif 6.95 <= t < 10.1:  # and off: he revs it, pulls a wheelie, spins a donut, and rolls up beside her
+        if t < 7.45:  # vroom
+            bob = 0.025 * math.sin(t * 70) * (1 - _seg(t, 7.3, 7.45))
+        elif t < 8.6:  # a wheelie
+            X = X0 + 0.15 * _eio(_seg(t, 7.45, 8.45))
+            tilt = 0.32 * (_eo(_seg(t, 7.45, 7.75)) - _eio(_seg(t, 8.2, 8.45))) + 0.02 * math.sin(t * 22) * (7.75 < t < 8.2)
+            bob = 0.06 * math.sin(math.pi * _seg(t, 8.45, 8.6))
+        elif t < 9.5:  # a donut, dust flying
+            X, d = X0 + 0.15, math.cos(2 * math.pi * _eio(_seg(t, 8.6, 9.5)))
+        else:  # it rolls up beside her and dips as it brakes
+            X = X0 + 0.15 + (X1 - X0 - 0.15) * _eio(_seg(t, 9.5, 9.95))
+            tilt = -0.05 * math.sin(math.pi * _seg(t, 9.8, 10.05))
+        sx_, sy_, sp_ = _seat(X, d, tilt)
+        b.update(x=sx_, y=sy_ + bob, spin=sp_, look=(d, 0.0), eyes="happy" if 7.55 < t < 8.45 else "open",
+                 mouth="grin", fluff=0.6 * _arc(_seg(t, 8.6, 9.5)))
+    elif t >= 10.1:
+        q = _seg(t, 10.1, 10.6)
+        sx_, sy_, _ = _seat(X1, 1.0, 0.0)
+        if q < 1:  # he hops out by her (too keen: over he goes)
+            b["x"], b["y"] = _fly(_eio(q), (sx_, sy_), (XO, 0.0), 1.0)
+            b.update(look=(1, 0.2), mouth="grin" if ok else "o", eyes="open" if ok else "wide",
+                     sy=1 + 0.08 * _arc(q), spin=0.0 if ok else 1.4 * _eio(q))
+        elif ok:  # cool: he leans back, pushes his shades up and grins at her
+            b.update(x=XO, look=(1, 0.0), spin=-0.14 * _eo(_seg(t, 10.6, 10.9)), mouth="smile")
+            b["shades_up"] = _eo(_seg(t, 10.95, 11.2))
+            if t >= 10.95:
+                b.update(eyes="happy", mouth="grin")
+            props += _spark(XO + 0.3, 0.0, _seg(t, 11.15, 11.55), 3, 0.3, 0.1)  # ting!
+        else:  # flat on his face, seeing stars; up he gets, sheepish, and grins
+            up_ = _eio(_seg(t, 11.05, 11.35))
+            b.update(x=XO, spin=1.4 * (1 - up_), y=0.1 * (1 - up_), sy=1 - 0.15 * (1 - up_), sx=1 + 0.12 * (1 - up_),
+                     eyes="closed" if t < 11.1 else "sad" if t < 11.45 else "happy",
+                     mouth="o" if t < 11.1 else "grin", look=(1, 0.3))
+            dz = _seg(t, 10.6, 11.35)
+            if 0 < dz < 1:
+                props += [("star", XO + 0.75 + 0.4 * math.cos(t * 6 + 2.1 * k_), 0.25 + 0.1 * math.sin(t * 6 + 2.1 * k_),
+                           0.12, BUDDY_COL[("gold", "pink", "sky")[k_]], math.sin(math.pi * dz)) for k_ in range(3)]
+            u = _seg(t, 10.6, 11.15)  # his shades fly off, spinning, and land past her
+            sx2, sy2 = _fly(u, (XO + 0.75, 0.2), (SHE + 1.2, GROUND - 0.06), 1.4)
+            props.append(("shades", sx2, sy2, 720 * _eo(u), 1 - _seg(t, 11.6, 11.9)))
+    for j in range(4):  # exhaust as he revs
+        u = ((t - 6.95) / 0.45 + j / 4) % 1
+        if 6.95 <= t - u * 0.45 < 7.45:
+            props.append(("puff", X0 - 1.58 * CAR_K - 0.15 * u, GROUND - 0.25 - 0.3 * u, 0.1 + 0.22 * u, 0.8 * (1 - u),
+                          (210, 214, 222)))
+    for j in range(5):  # dust from the donut
+        u = ((t - 8.6) / 0.5 + j / 5) % 1
+        te = t - u * 0.5
+        if 8.6 <= te < 9.5:
+            de = math.cos(2 * math.pi * _eio(_seg(te, 8.6, 9.5)))
+            props.append(("puff", X0 + 0.15 + _CAR_RX * CAR_K * de + 0.3 * u * (1 if j % 2 else -1),
+                          GROUND - 0.1 - 0.35 * u, 0.15 + 0.3 * u, 0.7 * (1 - u), (226, 214, 196)))
+    if 8.45 <= t < 8.95:  # the wheelie comes down: a puff of dust
+        k_ = _seg(t, 8.45, 8.95)
+        props.append(("puff", X0 + 0.15 + 0.98 * CAR_K, GROUND - 0.1, 0.15 + 0.3 * k_, 0.8 * (1 - k_), (226, 214, 196)))
+    wheel = (X - X0) / (0.26 * CAR_K) + 30 * _seg(t, 6.95, 7.45) + 12 * _seg(t, 8.6, 9.5)
+    al = _seg(t, 5.3, 5.7) * (1 - _seg(t, 11.9, 12.15))
+    if al > 0.01:
+        props.insert(0, ("car", X, GROUND + bob, d, al, 1.0, wheel, tilt, _seg(t, 5.7, 6.2), 1.0 if in_car else 0.0))
+    props += _twinkle([(X0 + fx * CAR_K, GROUND - fy * CAR_K) for fx, fy in ((-1.1, 0.5), (0.2, 0.56), (1.2, 0.38),
+                                                                               (-0.6, 0.3))], t * 1.5,
+                      _seg(t, 5.8, 6.0) * (1 - _seg(t, 6.4, 6.6)))
+    if 11.9 <= t < 12.4:  # and poof, it's gone
+        k_ = _seg(t, 11.9, 12.4)
+        props += [("puff", X1 + s_ * 0.9, GROUND - 0.4, 0.4 + 0.7 * k_, 1 - k_) for s_ in (-1, 0, 1)]
+        props += _spark(X1, GROUND - 0.6, k_, 7, 1.3, 0.15)
+    if 5.3 <= t < 6.4:  # the dust clears: a car! she gasps
+        a.update(look=(X0 - a["x"], 0.2), eyes="wide", mouth="o", y=-0.12 * _arc(_seg(t, 5.35, 5.7)))
+    elif 6.4 <= t < 10.1:
+        a.update(look=(X - a["x"], 0.0), eyes="wide", mouth="o" if 7.45 < t < 9.5 else "smile")
+    elif t >= 10.1:
+        t_won = 11.1 if ok else 11.4
+        a["look"] = (b["x"] - a["x"], 0.0) if ok else (XO + 0.75 - a["x"], 0.6)
+        if not ok and 10.6 <= t < 11.4:
+            _laugh(a, t)
+        _won(a, t, t_won)
+        props += _starry(a["x"], 0.2, t, t_won + 0.2, t_won + 0.8)
+        props += _spark(a["x"], -0.2, _seg(t, t_won, t_won + 0.5), 6, 1.0, 0.13)
+
+
+def _show_laptop(t, a, b, props, how, ok):
+    """The laptop (mv_showoff): he makes something on it (she tries to peek: not yet!), then turns it round to her.
+    What's on it is for the two of them: you only ever see its back, and its light on her face."""
+    tc, LAP = t - 0.5, DUO_B + 1.45
+    lx, ly, sc, al, op = _lap_at(tc, 1)
+    t_pic = 6.9 if ok else 8.85  # when it comes up: it's her
+    turn = (_eio(_seg(t, 5.6, 6.1)) * (1 if ok else 1 - _eio(_seg(t, 7.5, 7.75))) +
+            (0 if ok else _eio(_seg(t, 8.35, 8.6)))) * (1 - _eio(_seg(t, 11.0, 11.3)))
+    slide = 0.4 * _eio(_seg(t, 5.6, 6.1)) * (1 - _eio(_seg(t, 11.0, 11.3)))  # over to her
+    typing = 1.95 <= t < 2.7 or 3.95 <= t < 4.9 or (not ok and 7.75 <= t < 8.35)
+    glow = _eo(_seg(t, 4.95, 5.2)) * (1 - _seg(t, 5.45, 5.6))
+    think = _eo(_seg(t, 3.45, 3.6)) * (1 - _seg(t, 3.8, 3.95))
+    bad = 0.0 if ok else _eo(_seg(t, 6.6, 6.7)) * (1 - _seg(t, 7.65, 7.75))
+    pink = _eo(_seg(t, t_pic, t_pic + 0.3)) * (1 - _seg(t, 10.9, 11.1))
+    op *= 1 - 0.65 * _eio(_seg(t, 2.75, 2.9)) * (1 - _eio(_seg(t, 3.25, 3.45)))  # not yet! the lid comes down
+    x_ = LAP + (lx - 1.45) + slide
+    if t >= 11.3:  # the lid snaps shut and back into him it goes, with a gulp
+        e = t - 11.3
+        f = _eio((e - 0.15) / 0.3)
+        op *= 1 - _eo(e / 0.14)
+        x_, ly, sc = x_ + (DUO_B - x_) * f, ly + (0.72 - ly) * f, sc + (0.2 - sc) * f
+        al *= 1 - _c((e - 0.45) / 0.08)
+        kk = math.sin(math.pi * _c((e - 0.4) / 0.15))
+        b.update(x=DUO_B + 0.08 * (1 - f), look=(1 - f, 0.3 + 0.4 * f), sy=1 - 0.06 * kk, sx=1 + 0.05 * kk, mouth="closed",
+                 eyes="happy" if kk > 0.3 else "open")
+    if al > 0.01:
+        props.append(("laptop", x_, ly, op, al, 4.0 * _seg(t, 1.95, 4.9), glow, 1 - 2 * turn,
+                      abs(math.sin(t * 16)) ** 6 if typing else 0.0, bad, sc, think, pink))
+    if 0.5 <= t < 1.95:  # it comes out of him: a crouch, a pop, an o, his eyes following it out
+        if tc < 0.22:
+            k_ = math.sin(math.pi / 2 * tc / 0.22)
+            b.update(sy=1 - 0.09 * k_, sx=1 + 0.06 * k_, look=(0.0, 0.8))
+        elif tc < 0.5:
+            k_ = math.sin(math.pi * (tc - 0.22) / 0.28)
+            b.update(sy=1 + 0.1 * k_, sx=1 - 0.06 * k_, mouth="o", eyes="wide", look=(0.6, -0.3))
+        else:
+            b["look"] = (1, 0.3 * _c((tc - 0.5) / 0.4))
+    elif 1.95 <= t < 5.6:  # he makes it: types; she peeks, not yet!; he thinks (eyes up... got it), types on, enter
+        b.update(look=(1, 0.3), mouth="closed", x=DUO_B + 0.08 * _eio(_seg(t, 1.95, 2.3)))
+        if 2.7 <= t < 3.3:  # caught her peeking: the lid comes down, a sly grin at her
+            b.update(look=(1, -0.1), eyes="squint", mouth="grin")
+        if 3.45 <= t < 3.95:
+            b.update(look=(0.4, -1.0), eyes="wide" if t > 3.8 else "open", mouth="o" if t > 3.8 else "closed")
+        if 4.9 <= t < 5.25:
+            k_ = math.sin(math.pi * _seg(t, 4.9, 5.25))
+            b.update(sy=1 - 0.05 * k_, sx=1 + 0.04 * k_, eyes="closed" if t < 5.05 else "open")
+        if t >= 5.25:  # done: a proud look at you
+            b.update(look=(0.0, 0.0), eyes="happy", mouth="grin")
+    elif t < 11.3:  # he turns it round to her and watches her face
+        b["x"] = DUO_B + 0.08
+        if t < 6.1:
+            b.update(look=(1, 0.4), mouth="grin")
+        elif t < t_pic + 0.3 and (ok or t < 6.6):  # hopeful
+            b.update(look=(1, -0.1), mouth="smile")
+        elif not ok and t < 7.5:  # a bug: he jolts back, then looks sorry for himself
+            kk = math.exp(-(t - 6.6) * 9) * math.cos((t - 6.6) * 30)
+            b.update(sy=1 - 0.05 * kk, sx=1 + 0.04 * kk, eyes="wide" if t < 6.9 else "sad",
+                     mouth="o" if t < 6.9 else "frown", look=(1, 0.4))
+        elif not ok and t < t_pic:  # he turns it back and fixes it, quick
+            b.update(x=DUO_B + 0.15, look=(1, 0.4), eyes="squint", mouth="closed", sy=1 + 0.02 * math.sin(t * 30))
+        else:  # there: she loves it
+            b.update(look=(1, 0.0), eyes="happy", mouth="grin")
+            if t_pic + 0.7 < t < 10.8:
+                _cheer(b, (t - t_pic - 0.7) % 1.3, 1, 0.3, 1.0)
+    for j in range(3):  # bits of code fly up off it as he types
+        u = ((t - 1.95) / 0.75 + j / 3) % 1
+        te = t - u * 0.75
+        if 1.95 <= te < 2.7 or 3.95 <= te < 4.9:
+            props.append(("star", LAP + 0.2 + 0.3 * math.sin(j * 2.4 + te), ly - 0.8 - 0.9 * u,
+                          0.03 + 0.09 * (1 - u), BUDDY_COL[("mint", "violet", "sky")[j]], 1 - u))
+    props += _spark(DUO_B, -0.8, _seg(t, 3.8, 4.15), 3, 0.3, 0.09)  # the idea
+    props += _spark(LAP + 0.3, ly - 0.9, _seg(t, 4.95, 5.4), 5, 0.5, 0.12)  # it works
+    props += _spark(x_ + 0.2, ly - 1.0, _seg(t, t_pic, t_pic + 0.5), 6, 0.6, 0.11)  # up it comes (for her eyes only)
+    if not ok and 6.65 <= t < 7.5:  # smoke out of the bug
+        u = _seg(t, 6.65, 7.5)
+        props.append(("puff", x_ + 0.15 * math.sin(t * 5), ly - 1.1 - 0.6 * u, 0.12 + 0.25 * u, 0.6 * (1 - u),
+                      (120, 120, 132)))
+    if t < 2.0:  # she wonders what he's up to
+        a["look"] = (b["x"] - a["x"], 0.3)
+    elif t < 2.5:  # comes over
+        _run(a, DUO_A, 0.25, (t - 2.0) / 0.5, 0.6)
+    else:
+        a["x"] = 0.25 + (0.05 - 0.25) * _eio(_seg(t, 5.8, 6.3))  # (and into its light, when it's turned to her)
+    if 2.5 <= t < 3.4:  # she leans in for a peek... caught! back she leans, and giggles
+        lean = _eio(_seg(t, 2.5, 2.75)) * (1 - _eio(_seg(t, 2.8, 3.0)))
+        a.update(x=a["x"] - 0.18 * lean, spin=-0.14 * lean, look=(x_ - a["x"], 0.5), eyes="wide" if t < 2.8 else "open",
+                 mouth="o" if 2.8 <= t < 3.0 else "smile")
+        if t >= 3.0:
+            _laugh(a, t)
+    elif 3.4 <= t < 5.6:  # she waits, curious
+        a.update(look=(x_ - a["x"], 0.3), eyes="squint" if typing else "open", spin=0.06 * math.sin(t * 1.5))
+    elif t >= 5.6:
+        a["look"] = (x_ - a["x"], 0.3) if t < t_pic + 0.5 else (b["x"] - a["x"], 0.0)
+        if t < t_pic:
+            a.update(eyes="wide" if t > 6.1 else "open", mouth="o" if t < 6.1 else "smile")
+        if not ok and 6.7 <= t < 7.7:
+            _laugh(a, t)
+        _won(a, t, t_pic + 0.25)
+        props += _starry(a["x"], 0.2, t, t_pic + 0.45, t_pic + 1.2)
+
+
+def _show_build(t, a, b, props, how, ok):
+    """The Taj Mahal or a fairy-tale castle (mv_showoff): made in a cloud of dust, then there it stands behind the two
+    of them, glowing gold, little stars twinkling on it."""
+    TX, XS, SHE, PV = -2.55, 0.45, DUO_A + 2.2, (1.44 if how == "taj" else 2.0)  # where; he, she stand; its top's foot
+    P0 = 6.9 if ok else 8.9  # given: the flower, the crowns
+    t_won = P0 + (1.5 if how == "castle" else 2.0)
+    prog = 0.5 * _seg(t, 1.0, 2.5) + 0.5 * _seg(t, 4.3, 5.6)  # the dust grows with it
+    _dust(t, 0.85, 5.9, TX, 2.0 + 0.2 * prog, 2.1 + 2.5 * prog, props, ((0.95, 2.5), (4.3, 5.6)), (1.4, 4.8))
+    _dust(t, 11.4, 11.75, TX, 2.2, 4.6, props)  # and poof, it's gone
+    glow, pop_y, pop_a = _eo(_seg(t, 6.3, 6.8)) * (1 - _seg(t, 11.2, 11.5)), 0.0, 0.0
+    _watch(a, t, TX, SHE, 1.7, (2.5, 5.6), (4.0,), 5.9)
+    if t < 0.5 or _in_dust(b, t, TX, XS, 1.7, (2.5, 5.6), (4.0,)):
+        pass
+    elif 2.8 <= t < 4.0:  # he checks his plan
+        b["x"] = XS
+        _study(b, t, 2.8, -1, how, props)
+    elif 5.9 <= t < 6.9:  # ta-da: a little hop, proud, at her
+        b.update(x=XS, look=(1, 0.0) if t < 6.35 else (-1, -0.6) if t < 6.6 else (1, 0.0), eyes="happy", mouth="grin")
+        y_, sx_, sy_ = _hop(t - 5.9, 0.45, 1, 0.3, 0.08)
+        b.update(y=y_, sx=sx_, sy=sy_)
+    elif t >= 5.9:
+        b["x"] = XS
+    if not ok and 6.9 <= t < 8.9:  # the top wobbles... pops off! he stares, jumps, stamps, and it drops back on
+        if t < 7.3:
+            pop_a = 0.1 * math.sin((t - 6.9) * 32) * _seg(t, 6.9, 7.1)
+        elif t < 8.4:
+            e, hov = _back(_seg(t, 7.3, 7.55)), _seg(t, 7.55, 7.7)
+            pop_y, pop_a = 0.4 * e + 0.04 * math.sin(t * 9) * hov, 0.35 * e + 0.08 * math.sin(t * 7) * hov
+        else:
+            e = _eo(_seg(t, 8.4, 8.5))
+            pop_y, pop_a = 0.4 * (1 - e) - 0.04 * math.sin(math.pi * _seg(t, 8.5, 8.62)), 0.35 * (1 - e)
+        if 7.3 <= t < 7.8:
+            k_ = _seg(t, 7.3, 7.8)
+            props.append(("puff", TX, GROUND - (PV + 0.1) * TK, 0.2 + 0.3 * k_, 0.7 * (1 - k_)))
+        if 8.4 <= t < 8.9:
+            k_ = _seg(t, 8.4, 8.9)
+            props += [("puff", TX + s_ * 0.3 * TK, GROUND - PV * TK, 0.2 + 0.25 * k_, 0.7 * (1 - k_)) for s_ in (-1, 1)]
+            props += _spark(TX, GROUND - (PV + 0.4) * TK, k_, 6, 0.9, 0.13)
+        if 7.3 <= t < 7.85:  # he stares at it
+            b.update(eyes="wide", mouth="o", look=(-1, -1))
+        elif 7.85 <= t < 8.4:  # up he jumps...
+            y_, sx_, sy_ = _hop(t - 7.85, 0.55, 1, 0.9, 0.12)
+            b.update(y=y_, sx=sx_, sy=sy_, look=(-1, -1), eyes="squint", mouth="grin")
+        elif t >= 8.4:  # ...and stamps: it drops back on. Phew
+            k_ = math.sin(math.pi * _seg(t, 8.4, 8.6))
+            b.update(sy=1 - 0.15 * k_, sx=1 + 0.1 * k_, eyes="closed" if t < 8.55 else "happy", mouth="grin",
+                     look=(1, 0))
+        else:
+            b.update(look=(-1, -0.8), mouth="smile")
+    if t >= P0:
+        if how == "castle":  # like a prince of old: a crown drops onto his head, he bows to her; a tiara for her
+            b["crown"] = _back(_seg(t, P0, P0 + 0.4)) * (1 - _seg(t, 11.5, 11.9))
+            bow = math.sin(math.pi * _seg(t, P0 + 0.5, P0 + 1.4))
+            b.update(look=(1, 0.5 * bow), spin=0.5 * bow, eyes="closed" if bow > 0.3 else "happy",
+                     mouth="smile" if bow > 0.3 else "grin")
+            a["crown"] = _back(_seg(t, P0 + 1.3, P0 + 1.7)) * (1 - _seg(t, 11.5, 11.9))
+            props += _spark(b["x"], -0.75, _seg(t, P0 + 0.35, P0 + 0.8), 5, 0.5, 0.1)
+            props += _spark(a["x"], -0.75, _seg(t, P0 + 1.65, P0 + 2.1), 5, 0.5, 0.1)
+        else:  # the Taj: shy, he brings out a flower and offers it to her
+            if t < P0 + 0.45:
+                b.update(look=(0.2, 0.8), eyes="happy", x=b["x"] - 0.08 * math.sin((t - P0) * 9))
+            else:
+                b.update(eyes="happy", mouth="grin", look=(1, -0.2))
+            u = _eo(_seg(t, P0 + 0.45, P0 + 0.75))
+            fl = [b["x"] + 0.2 + 0.65 * u, 0.5 - 0.6 * u, 0.22 + 0.12 * u, -15 * (1 - u)]
+            if t >= P0 + 1.9:  # she takes it
+                w = _eio(_seg(t, P0 + 1.9, P0 + 2.3))
+                fl = [fl[0] + (a["x"] - 0.75 - fl[0]) * w, fl[1] + 0.15 * w, fl[2], 10 * w]
+            if t >= P0 + 0.45:
+                props.append(("flower", fl[0], fl[1], fl[2], BUDDY_COL["pink"], 1 - _seg(t, 11.4, 11.7), fl[3]))
+                props += _spark(fl[0], fl[1] - 0.2, _seg(t, P0 + 0.45, P0 + 1.05), 5, 0.6, 0.14)
+            a["x"] -= 0.25 * _eo(_seg(t, P0 + 1.4, P0 + 1.7)) * (1 - _eio(_seg(t, P0 + 2.0, P0 + 2.4)))
+    reveal = _seg(t, 5.9, 6.3) * (1 - _seg(t, 11.48, 11.55))  # (gone in the poof)
+    if reveal > 0:
+        props.insert(0, (how, TX, GROUND, reveal, 1.0, glow, pop_y, pop_a))
+    spots = ((0.0, 2.7), (-1.42, 1.58), (1.42, 1.58), (-0.56, 1.36), (0.56, 1.36), (-0.3, 1.26), (0.3, 1.26),
+             (-0.24, 1.95)) if how == "taj" else ((0.0, 3.3), (-1.18, 2.8), (1.18, 2.8), (-0.68, 2.2), (0.68, 2.2),
+                                                 (0.0, 1.55), (-0.5, 0.9), (0.5, 0.9))
+    props += _twinkle([(TX + u_ * TK, GROUND - v_ * TK) for u_, v_ in spots], t, glow)
+    if 5.9 <= t < P0:  # the dust clears: she gasps up at it
+        a.update(look=(TX - a["x"], -1.0), eyes="wide", mouth="o", y=-0.1 * _arc(_seg(t, 5.95, 6.3)))
+        if not ok and 7.4 <= t < 8.65:
+            _laugh(a, t)
+    elif t >= P0:
+        a["look"] = (b["x"] - a["x"], 0.0)
+        if t < t_won:
+            if how == "taj" and t >= P0 + 1.4:  # she leans in and smells it
+                a.update(eyes="closed", mouth="smile", sy=1 + 0.03 * math.sin(t * 20))
+            else:
+                a.update(eyes="wide" if t > P0 + 0.3 else "open", mouth="o" if t > P0 + 0.5 else "smile")
+        _won(a, t, t_won)
+        props += _starry(a["x"], 0.2, t, t_won + 0.2, t_won + 0.9)
+        props += _spark(a["x"], -0.2, _seg(t, t_won, t_won + 0.5), 6, 1.0, 0.13)
 
 
 def mv_football(t, D, v):
@@ -16372,7 +16889,8 @@ def buddy_catalog():
         end=("six", "four", "bowled", "caught", "block", "block"), col=("coral", "gold"), far=(12, 22, 36))
     add("football", "duo", lambda v: 1.65 + (_fetch_d(1.5, v["far"], DUO_B) + 0.3 if v["end"] == "over" else 2.9),
         mv_football, end=("goal", "save", "bar", "over"), far=(12, 22, 36))
-    add("impress", "duo", 7.0, mv_impress, how=("flower", "song", "trick", "talk"), end=("charmed", "giggle"))
+    add("impress", "duo", lambda v: SHOW_D if v["how"] in _SHOW else 7.0, mv_impress,
+        how=("flower", "song", "trick", "talk") + _SHOW, end=("charmed", "giggle"))
     add("balloon pop", "duo", lambda v: 1.7 + 1.15 * v["hits"] + 1.1 + 1.9, mv_balloonpop, col=cols, hits=(3, 4))
     add("keepy-uppy", "duo", lambda v: 0.4 + 0.78 * v["n"] + 1.5, mv_keepy, n=(4, 6), end=("miss", "catch"),
         col=("gold", "mint", "sky"))
@@ -16408,7 +16926,8 @@ def system_idle_s():
 
 
 _FLIP_X = {"balloon": (1, 5), "table": (1, 2), "rope": (1, 3)}  # which numbers of a toy are x (the rest: 1 only)
-_FLIP_A = {"bat": 3, "paddle": 3, "disc": 3, "hoop": 3, "brush": 3, "flower": 6, "goal": 2}  # and which
+_FLIP_A = {"bat": 3, "paddle": 3, "disc": 3, "hoop": 3, "brush": 3, "flower": 6, "goal": 2, "car": 3, "hammer": 3,
+           "shades": 3, "taj": 7, "castle": 7, "laptop": 7, "plan": 6}  # and which
 # is an angle or a facing
 
 
@@ -16591,6 +17110,10 @@ class BuddyArt:
             o += rgb * al[..., None]
             oa *= 1 - al
             oa += al
+        props = a["props"]
+        if any(_behind(q) for q in props if q[0] in _SHOWPIECES):  # what he built for her stands behind them
+            self._things([q for q in props if q[0] in _SHOWPIECES and _behind(q)], over, R, now)
+            props = [q for q in props if not (q[0] in _SHOWPIECES and _behind(q))]
         where = {i: self._body(i, bodies[i], a, R, now, dt, over)  # the ones behind first; one out on the screen
                  for i in sorted(range(len(bodies)), key=lambda i: (not bodies[i]["back"], i))  # (in a window of its
                  if not bodies[i].get("away")}  # own) only keeps its place here, for when it comes back
@@ -16600,7 +17123,7 @@ class BuddyArt:
                 self.sm.pop(f"{i}:_bx", None), self.sm.pop(f"{i}:_by", None)
         if 0 in where:
             self._props(a, over, *where[0], now)
-        self._things(a["props"], over, R, now)
+        self._things(props, over, R, now)
         bgra = np.empty((N, N, 4), np.uint8)
         bgra[..., :3] = np.clip(out_rgb[..., ::-1], 0, 255)  # already premultiplied, as UpdateLayeredWindow wants
         bgra[..., 3] = np.clip(out_a * 255, 0, 255)
@@ -16809,6 +17332,25 @@ class BuddyArt:
                                [ex - o_ * 0.14 * R, yb + (0.02 - 0.11 * sad) * R]])
                 over(self.INK, local(lambda m: cv2.polylines(m, [np.round(br * 16).astype(np.int32)], False, 255, max(
                     1, int(round((0.05 + 0.025 * boy) * R))), cv2.LINE_AA, 4)), max(boy, sad), at)
+        sh = b.get("shades", 0.0)
+        if sh > 0.01:  # his shades: they drop onto his eyes from above (and he pushes them up, to grin at her)
+            ey0 = cy + 0.02 * Ry - (1 - min(1.0, sh)) * 0.9 * R - b.get("shades_up", 0.0) * 0.4 * R
+            lens = [(cx + sd * Rx + turn, ey0) for sd in ((-0.30, 0.34) if b["mirror"] else (-0.34, 0.30))]
+            k_ = min(1.0, 2 * sh)
+
+            def specs(m):
+                for lx_, ly_ in lens:
+                    cv2.ellipse(m, p(lx_, ly_), p(0.2 * R, 0.15 * R), 0, 0, 360, 255, -1, cv2.LINE_AA, 4)
+                cv2.line(m, p(lens[0][0] - 0.2 * R, ey0 - 0.1 * R), p(lens[1][0] + 0.2 * R, ey0 - 0.1 * R), 255,
+                         max(1, int(round(0.07 * R))), cv2.LINE_AA, 4)
+            gl = local(specs)
+            over(np.array((17, 20, 32), np.float32), gl, k_, at)
+            over(np.array((167, 139, 250), np.float32), np.minimum(gl, local(lambda m: [cv2.ellipse(
+                m, p(lx_ + 0.05 * R, ly_ + 0.1 * R), p(0.17 * R, 0.07 * R), 0, 0, 360, 255, -1, cv2.LINE_AA, 4)
+                for lx_, ly_ in lens])), 0.45 * k_, at)
+            over(255.0, local(lambda m: [cv2.line(m, p(lx_ - 0.1 * R, ly_ + 0.01 * R), p(lx_ - 0.03 * R, ly_ - 0.08 * R),
+                                                  255, max(1, int(round(0.04 * R))), cv2.LINE_AA, 4)
+                                         for lx_, ly_ in lens]), 0.8 * k_, at)
         self._mouth(i, b, a, over, at, cx + turn - 0.02 * R, cy + 0.33 * R, R, now)
         if boy > 0.05:  # and his bow tie
             tx_, ty_ = cx + turn * 0.6, cy + 0.68 * Ry
@@ -16818,6 +17360,33 @@ class BuddyArt:
                 m, [np.round(q * 16).astype(np.int32) for q in bow], 255, cv2.LINE_AA, 4)), boy, at)
             over(np.array((176, 28, 64), np.float32), local(lambda m: cv2.circle(
                 m, p(tx_, ty_), int(0.065 * R * 16), 255, -1, cv2.LINE_AA, 4)), boy, at)
+        cr = b.get("crown", 0.0)
+        if cr > 0.01:  # a crown (his) or a tiara (hers): it drops onto the head and settles
+            main = i == 0 and not b.get("twin")
+            hx_ = cx + turn * 0.4 + (-0.14 if b["mirror"] and not main else 0.14) * R  # (clear of its point)
+            hy_ = cy - Ry * 0.9 - (1 - cr) * 1.3 * R
+            k_ = min(1.0, 2.5 * cr)
+
+            def crown(pts, rgb, kk=1.0):
+                pts = np.round(np.array([[hx_ + u_ * R, hy_ + v_ * R] for u_, v_ in pts]) * 16).astype(np.int32)
+                over(np.array(rgb, np.float32), local(lambda m: cv2.fillPoly(m, [pts], 255, cv2.LINE_AA, 4)), kk * k_, at)
+
+            def gem(u_, v_, r_, rgb, kk=1.0):
+                over(np.array(rgb, np.float32), local(lambda m: cv2.circle(m, p(hx_ + u_ * R, hy_ + v_ * R),
+                                                                           max(1, int(r_ * R * 16)), 255, -1,
+                                                                           cv2.LINE_AA, 4)), kk * k_, at)
+            if boy > 0.5:
+                crown([(-0.30, 0.0), (-0.37, -0.33), (-0.15, -0.14), (0.0, -0.40), (0.15, -0.14), (0.37, -0.33),
+                       (0.30, 0.0)], (250, 204, 21))
+                crown([(-0.30, 0.0), (0.30, 0.0), (0.31, -0.07), (-0.31, -0.07)], (202, 138, 4))
+                for u_, v_, rgb in ((0.0, -0.40, (244, 63, 94)), (-0.37, -0.33, (96, 165, 250)),
+                                    (0.37, -0.33, (96, 165, 250)), (0.0, -0.04, (244, 63, 94))):
+                    gem(u_, v_, 0.05, rgb)
+            else:
+                crown([(-0.30, 0.0), (-0.21, -0.12), (0.0, -0.25), (0.21, -0.12), (0.30, 0.0), (0.19, -0.05),
+                       (0.0, -0.12), (-0.19, -0.05)], (226, 232, 240))
+                gem(0.0, -0.17, 0.065, (244, 114, 182))
+                gem(-0.02, -0.19, 0.02, (255, 255, 255), 0.9)
 
     def _mouth(self, i, b, a, over, at, mx, my, R, now):
         """One mouth shape that opens, rounds, widens and shows teeth and tongue, so each sound blends into the next.
@@ -17152,9 +17721,10 @@ class BuddyArt:
                     over(255.0, full(lambda m: cv2.ellipse(m, p(x - 0.15 * z, y - 0.04 * z), p(0.1 * z, 0.04 * z), -10,
                                                            0, 360, 255, -1, cv2.LINE_AA, 4)), 0.45 * splat)
             elif kind == "laptop":  # side on beside it, its lid turned to it: you see the lid's back, never the screen,
-                # and the screen's light on its face (cyan as it works, warm as it waits, red for a bug, green when done)
+                # and the screen's light on its face (cyan as it works, warm as it waits, red for a bug, green when done,
+                # pink when it's something for her)
                 op, al, prog, ok, d, tap = q[3], q[4], q[5], q[6], q[7], q[8]
-                bad, sc, spin = (list(q[9:]) + [0.0, 1.0, 0.0][len(q[9:]):])[:3]
+                bad, sc, spin, pink = (list(q[9:]) + [0.0, 1.0, 0.0, 0.0][len(q[9:]):])[:4]
                 if al <= 0.01:
                     continue
                 Rl = R * sc
@@ -17170,7 +17740,8 @@ class BuddyArt:
                 ln = 0.9 * w
                 if op > 0.15:  # the screen's light, falling from the lid onto its face
                     rgb = np.array((94, 234, 212), np.float32)
-                    for c_, f in ((_CLAUDE, spin), ((239, 68, 68), bad), ((74, 222, 128), ok)):
+                    for c_, f in ((_CLAUDE, spin), ((239, 68, 68), bad), ((74, 222, 128), ok),
+                                  ((244, 114, 182), pink)):
                         rgb = rgb + (np.array(c_, np.float32) - rgb) * f
                     lx_, ly_ = hx + ux * ln * 0.55, hy + uy * ln * 0.55
                     fan = [[lx_ - nx * 0.02 * Rl, ly_ - ny * 0.02 * Rl], [lx_ - d * 1.5 * Rl, ly_ - 0.55 * Rl],
@@ -17179,7 +17750,7 @@ class BuddyArt:
                                                       cv2.LINE_AA, 4))
                     flick = 0.85 + 0.15 * math.sin(now * 23) * math.sin(now * 7.3)
                     over(rgb, cv2.GaussianBlur(lit.astype(np.float32) * (1 / 255), (0, 0), 0.3 * R),
-                         (0.3 + 0.25 * max(bad, ok)) * op * al * flick)
+                         (0.3 + 0.25 * max(bad, ok) + 0.4 * pink) * op * al * flick)
                 base = [[x - 0.5 * w, y], [x + 0.5 * w, y], [x + 0.5 * w, y - hb], [x - 0.5 * w, y - hb]]
                 poly(base, (71, 85, 105))
                 poly([[x - 0.5 * w, y - hb], [x + 0.5 * w, y - hb], [x + 0.5 * w, y - hb + 0.03 * Rl],
@@ -17288,6 +17859,8 @@ class BuddyArt:
                                           for a_ in (an + k_ * 1.2566 for k_ in range(5))]), al)
                 over(np.array((250, 204, 21), np.float32), full(lambda m: cv2.circle(
                     m, p(x, y), int(0.3 * z * 16), 255, -1, cv2.LINE_AA, 4)), al)
+            elif kind in _SHOWPIECES:
+                self._showpiece(q, x, y, R, over, full, now)
             elif kind == "goal":  # a football goal side on: the post, the bar running back, the net (it bulges)
                 sd, bulge, al = q[2], q[3], q[4]
                 if al <= 0.01:
@@ -17367,6 +17940,355 @@ class BuddyArt:
                 zp = np.array([[x - zs, y - zs], [x + zs, y - zs], [x - zs, y + zs], [x + zs, y + zs]])
                 over(np.array((165, 243, 252), np.float32), full(lambda m: cv2.polylines(
                     m, [np.round(zp * 16).astype(np.int32)], False, 255, max(1, int(0.08 * R)), cv2.LINE_AA, 4)), al)
+
+    def _showpiece(self, q, x, y, R, over, full, now):
+        """His big ones, to win her over (mv_showoff), at (x, y) in pixels: the fight cloud of dust he works in, a
+        gold supercar (wheels that spin, a gleam running along it), the Taj Mahal and a fairy-tale castle (glowing
+        gold when done, their tops able to pop off), his plan held open to him (its back to you), his hammer, his
+        shades flying off."""
+        kind, p, N = q[0], self._p, self.N
+
+        def P(pts):
+            return np.round(np.asarray(pts, np.float64) * 16).astype(np.int32)
+
+        def shape(polys=(), lines=(), lw=1.0, discs=(), ovals=()):
+            m = np.zeros((N, N), np.uint8)
+            if len(polys):
+                cv2.fillPoly(m, [P(q_) for q_ in polys], 255, cv2.LINE_AA, 4)
+            if len(lines):
+                cv2.polylines(m, [P(l_) for l_ in lines], False, 255, max(1, int(round(lw))), cv2.LINE_AA, 4)
+            for cx_, cy_, r_ in discs:
+                cv2.circle(m, p(cx_, cy_), max(1, int(r_ * 16)), 255, -1, cv2.LINE_AA, 4)
+            for cx_, cy_, rx_, ry_ in ovals:
+                cv2.ellipse(m, p(cx_, cy_), p(max(rx_, 0.1), max(ry_, 0.1)), 0, 0, 360, 255, -1, cv2.LINE_AA, 4)
+            return m
+
+        def paint(m, rgb, al):
+            if al > 0.01:
+                over(np.asarray(rgb, np.float32), m, min(1.0, al))
+
+        def soft(m, sigma):
+            return cv2.GaussianBlur(m.astype(np.float32) * (1 / 255), (0, 0), max(0.5, sigma))
+
+        def rect(x0, y0, x1, y1):
+            return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        if kind == "cloud":  # a cartoon fight cloud of dust: billowing, boiling while he's busy in it; as it
+            w, h, al, boil, cl = q[3] * R, q[4] * R, q[5], q[6], q[7]  # clears it bursts open, its puffs flying apart
+            al *= (1 - cl) ** 2
+            if al <= 0.01 or w < 1 or h < 1:
+                return
+            hh = h / 2
+            cy_, rb = y - hh, 0.3 * (w + hh) / 2
+            far, small, core = 1 + 0.4 * _eo(cl), 1 + 0.3 * cl, 1 - _c(2.2 * cl)  # (it opens out, thinning)
+            rim = []
+            for j in range(12):
+                an = j * math.pi / 6 + 0.12 * math.sin(now * 1.3 + j)
+                wob = 1 + 0.07 * math.sin(now * 3.1 + j * 1.7) + 0.12 * boil * math.sin(now * 13 + j * 2.9)
+                rim.append((x + 0.72 * w * far * math.cos(an), cy_ + 0.72 * hh * far * math.sin(an), rb * wob * small))
+            inner = [(x + 0.32 * w * math.cos(j * 2.1 + 0.5 + 0.3 * math.sin(now * 2 + j)),
+                      cy_ + 0.32 * hh * math.sin(j * 2.1 + 0.5), 0.95 * rb * core) for j in range(3)]
+            m = shape(discs=rim + inner, ovals=[(x, cy_, 0.8 * w * core, 0.8 * hh * core)] if core > 0 else ())
+            m[min(N, max(0, int(y + 0.1 * R))):] = 0  # on the ground: none of it under
+            if cl > 0:  # clearing: soft, thinning dust, its edges gone
+                over(np.array((222, 213, 199), np.float32), soft(m, 0.05 * R + 0.4 * R * cl), al)
+                al *= 1 - _c(3 * cl)
+                if al <= 0.01:
+                    return
+            else:
+                paint(m, (222, 213, 199), al)
+            k_ = max(1, int(round(0.2 * R)))
+            paint(cv2.subtract(m, np.roll(m, -k_, axis=0)), (180, 166, 150), al)  # its underside in shade
+            k_ = max(1, int(round(0.12 * R)))
+            paint(cv2.subtract(m, np.roll(np.roll(m, k_, axis=0), k_, axis=1)), (247, 243, 235), 0.9 * al)  # lit
+            ln = np.zeros((N, N), np.uint8)
+            for j in range(0, 12, 2):  # the billows in it, puffs in front of puffs
+                bx_, by_, r_ = rim[j]
+                cv2.ellipse(ln, p(x + (bx_ - x) * 0.7, cy_ + (by_ - cy_) * 0.7), p(0.8 * r_, 0.8 * r_), 0, 200, 340,
+                            255, max(1, int(round(0.04 * R))), cv2.LINE_AA, 4)
+            paint(np.minimum(ln, cv2.erode(m, np.ones((3, 3), np.uint8))), (176, 162, 146), 0.8 * al)
+            paint(cv2.subtract(m, cv2.erode(m, np.ones((3, 3), np.uint8), iterations=max(1, int(0.03 * R)))),
+                  (140, 126, 112), 0.7 * al)  # its outline
+        elif kind == "hammer":  # held at (x, y), turned q[3] degrees from straight up toward +x
+            an, al = math.radians(q[3]), q[4]
+            ux, uy = math.sin(an), -math.cos(an)
+            nx, ny = -uy, ux  # across it: the way it swings
+            hx, hy = x + ux * 0.55 * R, y + uy * 0.55 * R
+
+            def c4(a_, b_):
+                return hx + nx * a_ * R + ux * b_ * R, hy + ny * a_ * R + uy * b_ * R
+            paint(shape(lines=[[(x - ux * 0.1 * R, y - uy * 0.1 * R), (hx, hy)]], lw=0.1 * R), (146, 98, 60), al)
+            paint(shape([[c4(-0.17, -0.07), c4(0.17, -0.07), c4(0.17, 0.08), c4(-0.17, 0.08)]]), (148, 163, 184), al)
+            paint(shape([[c4(0.11, -0.07), c4(0.17, -0.07), c4(0.17, 0.08), c4(0.11, 0.08)]]), (100, 116, 139), al)
+            paint(shape([[c4(-0.17, 0.05), c4(0.17, 0.05), c4(0.17, 0.08), c4(-0.17, 0.08)]]), (226, 232, 240), 0.8 * al)
+        elif kind == "shades":  # his shades, flying off
+            an, al = math.radians(q[3]), q[4]
+            c_, s_ = math.cos(an), math.sin(an)
+
+            def at_(u, v):
+                return x + (u * c_ - v * s_) * R, y + (u * s_ + v * c_) * R
+            th = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+            lens = [[at_(o_ + 0.15 * math.cos(a_), 0.11 * math.sin(a_)) for a_ in th] for o_ in (-0.19, 0.19)]
+            paint(shape(lens, lines=[[at_(-0.36, -0.09), at_(0.36, -0.09)]], lw=0.05 * R), (17, 20, 32), al)
+            paint(shape(lines=[[at_(o_ - 0.07, -0.02), at_(o_ - 0.02, -0.07)] for o_ in (-0.19, 0.19)], lw=0.03 * R),
+                  (255, 255, 255), 0.8 * al)
+        elif kind == "plan":  # his plan, held open to him (d the way he looks at it): you see its back, the lines
+            op, al, what, d = q[3], q[4], q[5], q[6]  # showing through the paper, back to front
+            if op <= 0.02 or al <= 0.01:
+                return
+            W, h = 0.55 * R * op, 0.45 * R
+
+            def at_(s, v):  # s -1 at his edge, 1 at the far one (shorter: it's turned to him); v -1 top, 1 foot
+                return x + d * s * W, y + v * h * (1 - 0.05 * (s + 1))
+            sheet = shape([[at_(-1, -1), at_(1, -1), at_(1, 1), at_(-1, 1)]])
+            paint(sheet, (226, 236, 250), al)  # the paper's back
+            paint(np.minimum(sheet, shape([[at_(0.15, -1), at_(1, -1), at_(1, 1), at_(0.15, 1)]])), (198, 214, 238),
+                  0.6 * al)  # its far half, turned from the light
+            k_ = al * _c((op - 0.5) / 0.4)
+            grid = [[at_(-1, g_), at_(1, g_)] for g_ in (-0.5, 0.0, 0.5)] + [[at_(g_, -1), at_(g_, 1)]
+                                                                            for g_ in (-0.5, 0.0, 0.5)]
+            paint(np.minimum(sheet, shape(lines=grid)), (160, 188, 232), 0.2 * k_)
+            sk = {"car": [[(-0.9, 0.3), (-0.9, -0.1), (-0.5, -0.2), (0.1, -0.25), (0.9, 0.0), (0.9, 0.3), (-0.9, 0.3)]],
+                  "taj": [[(-0.9, 0.7), (0.9, 0.7)], [(-0.5, 0.7), (-0.5, 0.0), (0.5, 0.0), (0.5, 0.7)],
+                          [(-0.25, 0.0), (-0.34, -0.3), (-0.15, -0.6), (0.0, -0.85), (0.15, -0.6), (0.34, -0.3),
+                           (0.25, 0.0)], [(-0.8, 0.7), (-0.8, -0.45)], [(0.8, 0.7), (0.8, -0.45)]],
+                  "castle": [[(-0.9, 0.7), (-0.9, -0.1), (-0.5, -0.1), (-0.5, 0.7)], [(0.9, 0.7), (0.9, -0.1),
+                                                                                      (0.5, -0.1), (0.5, 0.7)],
+                             [(-0.5, 0.7), (-0.5, 0.15), (0.5, 0.15), (0.5, 0.7)],
+                             [(-0.25, 0.15), (-0.25, -0.3), (0.25, -0.3), (0.25, 0.15)],
+                             [(-0.95, -0.1), (-0.7, -0.75), (-0.45, -0.1)], [(0.45, -0.1), (0.7, -0.75), (0.95, -0.1)],
+                             [(-0.3, -0.3), (0.0, -0.95), (0.3, -0.3)]]}.get(what, [])
+            lines = [[at_(0.8 * u_, 0.8 * v_) for u_, v_ in ln] for ln in sk]  # back to front, as through paper
+            paint(np.minimum(sheet, shape(lines=lines, lw=max(1.0, 0.035 * R))), (100, 142, 222), 0.38 * k_)
+            if what == "car":
+                ring = shape(discs=[at_(0.8 * u_, 0.28) + (0.12 * h,) for u_ in (-0.5, 0.55)])
+                paint(cv2.subtract(ring, cv2.erode(ring, np.ones((3, 3), np.uint8))), (100, 142, 222), 0.38 * k_)
+            for s in (-1, 1):  # its rolled ends
+                (ex, _), hs = at_(s, 0), h * (1 - 0.05 * (s + 1))
+                paint(shape(ovals=[(ex, y, 0.06 * R, 1.06 * hs)]), (203, 224, 252), al)
+                paint(shape(ovals=[(ex - d * s * 0.02 * R, y, 0.03 * R, hs)]), (160, 190, 235), al)
+        elif kind == "car":  # a gold supercar side on, d its facing (thin as it turns about in a donut)
+            d, al, build, wheel, tilt, shine = q[3:9]
+            K, ad = CAR_K * R, abs(d)
+            bw, bb, bd = _back(_c(build / 0.3)), _eo(_seg(build, 0.25, 0.7)), _eo(_seg(build, 0.65, 1.0))
+            lift = 0.6 * (1 - bb)  # the body drops on from above
+
+            def T(pts, up=0.0):
+                out = []
+                for fx, fy in pts:
+                    X_, Y_ = _car_pt(fx, fy + up, tilt)
+                    out.append((x + d * X_ * K, y - Y_ * K))
+                return out
+            a_w, a_b, a_d = al * _c(build / 0.15), al * _seg(build, 0.25, 0.45), al * bd
+            sh = np.zeros((N, N), np.float32)  # its shadow on the ground
+            cv2.ellipse(sh, p(T([(0.0, 0.0)])[0][0], y + 0.03 * R), p(1.5 * K * max(0.3, ad), 0.1 * K), 0, 0, 360, 1.0,
+                        -1, cv2.LINE_AA, 4)
+            over(0.0, cv2.GaussianBlur(sh, (0, 0), 0.12 * K), 0.35 * max(a_w, a_b))
+            body = shape([T(((-1.50, 0.16), (-1.56, 0.50), (-1.18, 0.64), (-0.62, 0.70), (-0.52, 0.57), (0.30, 0.57),
+                             (0.44, 0.62), (0.98, 0.49), (1.50, 0.30), (1.53, 0.17), (1.32, 0.10), (-1.30, 0.10)), lift)])
+            paint(body, (250, 186, 28), a_b)
+            paint(np.minimum(body, shape([T(((-1.6, 0.0), (1.6, 0.0), (1.6, 0.25), (-1.6, 0.31)), lift)])), (204, 128, 10),
+                  a_b)  # its lower flank in shade
+            paint(np.minimum(body, shape(lines=[T(((-1.50, 0.50), (-1.16, 0.605), (-0.64, 0.655)), lift),
+                                               T(((0.46, 0.585), (0.98, 0.455), (1.47, 0.28)), lift)], lw=0.05 * K)),
+                  (255, 241, 176), 0.9 * a_b)  # light along its shoulders
+            paint(shape([T(((-0.76, 0.45), (-0.30, 0.47), (-0.48, 0.25)), lift)]), (52, 36, 16), a_b)  # the intake
+            paint(shape(lines=[T(((-0.50, 0.55), (-0.40, 0.13)), lift), T(((-1.28, 0.115), (1.30, 0.115)), lift)],
+                        lw=0.025 * K), (150, 92, 8), a_b)  # the door's line, the sill
+            paint(shape([T(((1.06, 0.41), (1.46, 0.31), (1.50, 0.26), (1.10, 0.35)), lift)]), (255, 251, 230), a_d)
+            paint(shape([T(((-1.575, 0.40), (-1.44, 0.44), (-1.43, 0.49), (-1.56, 0.47)), lift)]), (239, 68, 68), a_d)
+            for fx in (_CAR_RX, 0.98):  # the wheel arches, cut in the body
+                (wx, wy), = T(((fx, 0.26),), lift)
+                paint(np.minimum(body, shape(ovals=[(wx, wy, 0.33 * K * ad, 0.33 * K)])), (28, 22, 18), a_b)
+            for fx in (_CAR_RX, 0.98):  # the wheels: tyre, silver rim, five spokes that spin, a gold hub
+                (wx, wy), = T(((fx, 0.26),))
+                r = 0.26 * K * bw
+                if r < 0.5:
+                    continue
+                paint(shape(ovals=[(wx, wy, r * ad, r)]), (24, 24, 32), a_w)
+                paint(shape(ovals=[(wx, wy, 0.64 * r * ad, 0.64 * r)]), (214, 222, 232), a_w)
+                sp = wheel if d >= 0 else -wheel
+                paint(shape(lines=[[(wx, wy), (wx + 0.6 * r * ad * math.cos(sp + k_ * 1.2566),
+                                               wy + 0.6 * r * math.sin(sp + k_ * 1.2566))] for k_ in range(5)],
+                            lw=0.07 * K), (100, 116, 139), a_w)
+                paint(shape(discs=[(wx, wy, 0.17 * r)]), (250, 204, 21), a_w)
+            glass = ((0.30, 0.57), (0.44, 0.62), (0.12, 0.92), (-0.02, 0.90))
+            paint(shape([T(glass, lift)]), (190, 232, 255), 0.38 * a_d)  # the windscreen: you see him through it
+            paint(shape(lines=[T(glass[1:], lift)], lw=0.03 * K), (44, 44, 56), a_d)
+            paint(shape(lines=[T(((0.31, 0.67), (0.15, 0.84)), lift)], lw=0.025 * K), (255, 255, 255), 0.6 * a_d)
+            paint(shape(lines=[T(((-1.30, 0.66), (-1.34, 0.86)), lift), T(((-1.10, 0.68), (-1.13, 0.86)), lift)],
+                        lw=0.04 * K), (52, 36, 16), a_d)
+            paint(shape([T(((-1.66, 0.85), (-1.00, 0.87), (-1.00, 0.92), (-1.64, 0.93)), lift)]), (204, 128, 10), a_d)
+            if 0 < shine < 1:  # a gleam running along it
+                s_ = -1.9 + 3.8 * shine
+                paint(np.minimum(body, shape([T(((s_ - 0.12, 0.0), (s_ + 0.06, 0.0), (s_ + 0.34, 1.0), (s_ + 0.16, 1.0)),
+                                                lift)])), (255, 255, 255), 0.75 * al * math.sin(math.pi * shine))
+        elif kind in ("taj", "castle"):  # raised piece by piece behind the two of them; its top can pop off
+            al, build, glow, pop_y, pop_a = q[3:8]
+            if build <= 0.001:
+                return
+            U, taj = TK * R, kind == "taj"
+            PV = 1.44 if taj else 2.0  # the foot of its top (the dome, the keep's roof)
+            ca, sa = math.cos(pop_a), math.sin(pop_a)
+
+            def T(pts, top=False):  # design units (u across, v up from the ground) -> pixels
+                out = []
+                for u, v in pts:
+                    if top:  # on its top: tipped over pop_a and lifted pop_y
+                        u, v = u * ca + (v - PV) * sa, PV + pop_y - u * sa + (v - PV) * ca
+                    out.append((x + u * U, y - v * U))
+                return out
+
+            def up(pts, e):  # built up from its foot, e 0..1
+                lo, hi = min(v for _, v in pts), max(v for _, v in pts)
+                return [(u, min(v, lo + (hi - lo) * e)) for u, v in pts]
+
+            def down(pts, e):  # dropped into place from above (e eased: it settles)
+                return [(u, v + 0.7 * (1 - e)) for u, v in pts]
+
+            def box(u0, v0, u1, v1):
+                return [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+
+            def arch(u0, hw, v0, vs, n=6):  # a pointed arch: up its sides, then two arcs meeting in a point
+                r_ = [(u0 - hw + 2 * hw * math.cos(a_), vs + 2 * hw * math.sin(a_)) for a_ in np.linspace(0, math.pi / 3, n)]
+                return [(u0 - hw, v0), (u0 + hw, v0)] + r_ + [(2 * u0 - u_, v_) for u_, v_ in reversed(r_[:-1])]
+
+            def warm(c, k=0.35):  # the evening's light on it as it glows
+                return tuple(c_ + (w_ - c_) * k * glow for c_, w_ in zip(c, (255, 214, 160)))
+
+            def part(polys, rgb, e, a_=1.0, top=False):
+                if e > 0.002:
+                    paint(shape([T(pp, top) for pp in polys]), rgb, al * a_ * min(1.0, 3 * e))
+
+            def gold_line(pts, e, lw_, top=False):
+                if e > 0.002:
+                    paint(shape(lines=[T(pts, top)], lw=lw_ * U), (234, 179, 8), al * min(1.0, 3 * e))
+            if glow > 0.01:  # a warm halo round it
+                over(np.array((253, 214, 140), np.float32), soft(shape(ovals=[(x, y - 1.35 * U, 2.0 * U, 1.55 * U)]),
+                                                                0.5 * U), 0.42 * glow * al)
+            if taj:
+                M, MS, ML = warm((242, 239, 234)), warm((204, 198, 200)), warm((168, 160, 166), 0.2)
+                RC, DK = warm((154, 156, 176), 0.2), (98, 104, 128)
+                e = _seg(build, 0.0, 0.12)  # the plinth
+                part([up(box(-1.55, 0.0, 1.55, 0.22), e)], M, e)
+                part([up(box(-1.55, 0.0, 1.55, 0.05), e)], MS, e)
+                e = _seg(build, 0.08, 0.32)  # the hall, its corners cut
+                part([up(box(-0.88, 0.22, 0.88, 1.02), e)], M, e)
+                part([up(box(0.74, 0.22, 0.88, 1.02), e)], MS, e)
+                if e > 0.98:
+                    paint(shape(lines=[T(((-0.74, 0.22), (-0.74, 1.02))), T(((0.74, 0.22), (0.74, 1.02))),
+                                       T(((-0.88, 1.02), (0.88, 1.02)))]), ML, al)
+                e = _seg(build, 0.26, 0.38)  # its arches, two high
+                part([arch(s * 0.52, 0.11, v0, vs) for s in (-1, 1) for v0, vs in ((0.27, 0.48), (0.62, 0.78))]
+                     + [arch(s * 0.81, 0.045, v0, vs) for s in (-1, 1) for v0, vs in ((0.30, 0.52), (0.64, 0.82))], RC, e)
+                e = _seg(build, 0.22, 0.40)  # the great gate
+                part([up(box(-0.30, 0.22, 0.30, 1.26), e)], warm((250, 248, 244)), e)
+                if e > 0.98:
+                    paint(shape(lines=[T(((-0.26, 0.22), (-0.26, 1.22), (0.26, 1.22), (0.26, 0.22)))]), ML, al)
+                part([arch(0.0, 0.20, 0.22, 0.80)], RC, _seg(build, 0.32, 0.42))
+                part([arch(0.0, 0.085, 0.22, 0.42), arch(0.0, 0.07, 0.60, 0.70)], DK, _seg(build, 0.36, 0.44))
+                e = _seg(build, 0.40, 0.50)  # the drum
+                part([up(box(-0.27, 1.26, 0.27, 1.46), e)], M, e)
+                part([up(box(0.12, 1.26, 0.27, 1.46), e)], MS, e)
+                for s in (-1, 1):  # the little domed kiosks on its roof
+                    e = _seg(build, 0.42 + 0.04 * (s > 0), 0.54 + 0.04 * (s > 0))
+                    eb, u0 = _back(e), s * 0.56
+                    part([down(box(u0 - 0.12, 1.02, u0 + 0.12, 1.13), eb), down(_onion(u0, 1.13, 0.10, 0.17), eb)], M, e)
+                    part([down(box(u0 - 0.06, 1.03, u0 + 0.06, 1.11), eb)], DK, e, 0.7)
+                    gold_line(down([(u0, 1.29), (u0, 1.36)], eb), e, 0.02)
+                e = _seg(build, 0.50, 0.74)  # the dome swells up, and settles
+                if e > 0:
+                    sc = 0.15 + 0.85 * _back(e)
+                    dm = shape([T(_onion(0.0, 1.44, 0.26 * sc, 0.86 * sc), True)])
+                    a_ = al * min(1.0, 3 * e)
+                    paint(dm, M, a_)
+                    paint(cv2.subtract(dm, np.roll(dm, -max(1, int(round(0.14 * U * sc))), axis=1)), MS, a_)
+                    hl = T([(-0.12 * sc, 1.44 + 0.46 * sc)], True)[0]
+                    over(255.0, np.minimum(soft(shape(ovals=[hl + (0.07 * U * sc, 0.14 * U * sc)]), 0.04 * U), dm / 255.0),
+                         0.5 * a_)
+                e = _seg(build, 0.72, 0.84)  # its gold finial
+                if e > 0:
+                    f_ = down([(0.0, 2.27), (0.0, 2.68)], _back(e))
+                    paint(shape(lines=[T(f_, True)], lw=0.03 * U,
+                                discs=[T([(0.0, f_[0][1] + d_)], True)[0] + (r_ * U,)
+                                       for d_, r_ in ((0.09, 0.028), (0.2, 0.034), (0.39, 0.026))]),
+                          (234, 179, 8), al * min(1.0, 3 * e))
+                for s in (-1, 1):  # its minarets
+                    u0, e = s * 1.42, _seg(build, 0.12, 0.42)
+                    hgt = 0.22 + 1.08 * e
+                    part([up([(u0 - 0.065, 0.22), (u0 + 0.065, 0.22), (u0 + 0.05, 1.30), (u0 - 0.05, 1.30)], e)], M, e)
+                    part([up([(u0 + 0.015, 0.22), (u0 + 0.065, 0.22), (u0 + 0.05, 1.30), (u0 + 0.012, 1.30)], e)], MS, e)
+                    part([box(u0 - 0.095, vb, u0 + 0.095, vb + 0.035) for vb in (0.55, 0.92, 1.25) if vb + 0.035 <= hgt],
+                         MS, e)
+                    e = _seg(build, 0.40, 0.50)
+                    eb = _back(e)
+                    part([down(box(u0 - 0.08, 1.30, u0 + 0.08, 1.40), eb), down(_onion(u0, 1.40, 0.075, 0.13), eb)], M, e)
+                    part([down(box(u0 - 0.035, 1.31, u0 + 0.035, 1.38), eb)], DK, e, 0.6)
+                    gold_line(down([(u0, 1.52), (u0, 1.58)], eb), e, 0.018)
+                e = _seg(build, 0.86, 1.0)
+                if e > 0:  # the long pool in front, the gate shimmering in it
+                    pool = shape([T(((-0.17, -0.02), (0.17, -0.02), (0.30, -0.48), (-0.30, -0.48)))])
+                    paint(pool, (110, 178, 220), 0.55 * al * e)
+                    paint(np.minimum(pool, shape([T(box(-0.11, -0.02, 0.11, -0.36)), T(_onion(0.0, -0.36, 0.08, -0.12))])),
+                          (235, 242, 248), 0.35 * al * e)
+                    paint(np.minimum(pool, shape(lines=[T(((-0.3, v_), (0.3, v_))) for v_ in (-0.16, -0.32)])),
+                          (255, 255, 255), al * e * (0.2 + 0.2 * math.sin(now * 3)))
+            else:
+                S, SS, SL = warm((233, 229, 247), 0.25), warm((201, 195, 226), 0.25), (174, 166, 208)
+                PK, PKD, VI, VID = (244, 114, 182), (198, 64, 134), (167, 139, 250), (114, 86, 206)
+                WIN = tuple(a_ + (b_ - a_) * glow for a_, b_ in zip((80, 66, 126), (253, 224, 71)))
+
+                def tower(u0, hw, h, e, wins):
+                    if e > 0:
+                        part([up(box(u0 - hw, 0.0, u0 + hw, h), e)], S, e)
+                        part([up(box(u0 + 0.3 * hw, 0.0, u0 + hw, h), e)], SS, e)
+                        part([arch(u0 + du, ww, v0, v0 + 1.6 * ww) for du, v0, ww in wins], WIN, _seg(e, 0.85, 1.0))
+
+                def cone(u0, v0, bw, apex, e, c1, c2, top=False):
+                    if e > 0:
+                        eb = _back(e)
+                        part([down([(u0 - bw, v0), (u0 + bw, v0), (u0, apex)], eb)], c1, e, top=top)
+                        part([down([(u0, v0), (u0 + bw, v0), (u0, apex)], eb)], c2, e, top=top)
+                        part([down(box(u0 - bw - 0.035, v0 - 0.03, u0 + bw + 0.035, v0 + 0.03), eb)], c2, e, top=top)
+
+                def flag(u0, v0, e, top=False):
+                    if e > 0:
+                        wv = 0.04 * math.sin(now * 6 + u0 * 4)
+                        paint(shape(lines=[T([(u0, v0), (u0, v0 + 0.26)], top)], lw=0.03 * U), (120, 110, 104), al)
+                        paint(shape([T([(u0, v0 + 0.26), (u0 + 0.26 * e, v0 + 0.21 + wv * e), (u0, v0 + 0.15)], top)]),
+                              (250, 204, 21), al)
+                e = _seg(build, 0.30, 0.50)  # the keep, behind the wall, its rose window
+                tower(0.0, 0.36, 2.0, e, [(-0.16, 1.0, 0.05), (0.16, 1.0, 0.05)])
+                if e > 0.85:
+                    a_, c_ = al * _seg(e, 0.85, 1.0), T([(0.0, 1.55)])[0]
+                    paint(shape(discs=[c_ + (0.13 * U,)]), SS, a_)
+                    paint(shape(discs=[c_ + (0.1 * U,)]), WIN, a_)
+                    paint(shape(lines=[T([(0.0, 1.55), (0.1 * math.cos(k_ * 1.047), 1.55 + 0.1 * math.sin(k_ * 1.047))])
+                                       for k_ in range(6)]), SS, a_)
+                for s in (-1, 1):
+                    tower(s * 0.68, 0.17, 1.40, _seg(build, 0.22, 0.42), [(0.0, 1.0, 0.05)])
+                e = _seg(build, 0.0, 0.18)  # the wall, battlements along its top, the gate
+                part([up(box(-1.15, 0.0, 1.15, 0.85), e)], S, e)
+                part([up(box(-1.15, 0.0, 1.15, 0.12), e)], SS, e)
+                if e >= 1:
+                    paint(shape(lines=[T(((-1.1, v_), (1.1, v_))) for v_ in (0.3, 0.58)]), SL, 0.6 * al)
+                e = _seg(build, 0.17, 0.27)
+                part([down(box(u_ - 0.06, 0.85, u_ + 0.06, 0.97), _back(e)) for u_ in np.arange(-0.96, 0.97, 0.24)], S, e)
+                e = _seg(build, 0.18, 0.28)
+                part([arch(0.0, 0.27, 0.0, 0.40)], SS, e)
+                part([arch(0.0, 0.21, 0.0, 0.40)], (133, 84, 48), e)
+                if e > 0.5:
+                    paint(shape(lines=[T(((u_, 0.02), (u_, 0.62))) for u_ in (-0.1, 0.0, 0.1)]), (98, 60, 32), al * e)
+                for s in (-1, 1):
+                    tower(s * 1.18, 0.26, 1.70, _seg(build, 0.10, 0.34), [(0.0, 1.0, 0.055), (0.0, 1.34, 0.055)])
+                for s in (-1, 1):  # the roofs drop on, each in turn
+                    cone(s * 1.18, 1.70, 0.33, 2.55, _seg(build, 0.52, 0.66), PK, PKD)
+                    cone(s * 0.68, 1.40, 0.22, 1.98, _seg(build, 0.60, 0.74), PK, PKD)
+                cone(0.0, 2.0, 0.45, 3.05, _seg(build, 0.68, 0.84), VI, VID, True)
+                e = _seg(build, 0.84, 1.0)  # and the flags go up
+                for s in (-1, 1):
+                    flag(s * 1.18, 2.55, e)
+                    flag(s * 0.68, 1.98, e)
+                flag(0.0, 3.05, e, True)
 
     def _props(self, a, over, bx, by, R, now):
         """Signs of what she's doing: a doze's z's, the motes of listening, the sparkles of joy."""
@@ -21149,6 +22071,51 @@ GOLDEN_STOPS = json.loads(r"""[
 def _selftest_golden_stops():
     bad = [(t, p, g, w) for t, p, w in GOLDEN_STOPS if (g := list(stop_words(t, p))) != w]
     assert not bad, "stop words changed:\n" + "\n".join(f"  {t!r} pending={p}: {g}\n    was {w}" for t, p, g, w in bad)
+
+
+def _selftest_showoff():
+    """His big ones (mv_showoff): each plays start to end (the act test keeps them in the window) and shows what it
+    should (the dust cloud he works in, his plan, then what he made), hides him in the dust, shows you only the back
+    of his laptop (her light pink), ends with her won over (little stars round her), mirrors, and paints, what he
+    made standing behind the two of them."""
+    shows = [m for m in BUDDY_MOVES if m[0] == "impress" and m[4]["how"] in _SHOW]
+    assert len(shows) == 8 and {m[2] for m in shows} == {SHOW_D}
+    want = {"car": {"car", "cloud", "plan", "hammer"}, "laptop": {"laptop"}, "taj": {"taj", "cloud", "plan", "flower"},
+            "castle": {"castle", "cloud", "plan"}}
+    base = {"kind": "life", "t": 0.0, "ball": (0, 0), "mode": "idle", "level": 0.0, "voice": None, "tip": None,
+            "calm": False, "home": True}
+    art = BuddyArt(1.25)
+    for name, kind, D, fn, v in shows:
+        seen, crowned, starry = set(), False, 0
+        for t in np.arange(0.0, D, 0.1):
+            bods, props = fn(t, D, v)
+            seen |= {q[0] for q in props}
+            crowned |= bods[0].get("crown", 0) > 0.9 and bods[1].get("crown", 0) > 0.9
+            assert len(bods) == 2 and all(q[0] in _SHOWPIECES + ("star", "puff", "flower", "laptop") for q in props), v
+            assert all(abs(q[1]) < 4.7 for q in props), (v, t)  # none off in a window of its own
+            if t > 6.5:
+                starry = max(starry, sum(q[0] == "star" and abs(q[1] - bods[0]["x"]) < 1.2 and q[3] < 0.2
+                                         for q in props))
+        assert want[v["how"]] | ({"shades"} if v["how"] == "car" and v["end"] == "giggle" else set()) <= seen, \
+            (v, seen)
+        assert crowned == (v["how"] == "castle") and starry >= 3, (v, starry)
+        for t in (1.5, 3.0, 4.5, 6.5, 8.0, 9.5, 11.6):  # and it paints, mirrored too
+            bods, props = fn(t, D, v)
+            for bb, pp in ((bods, props), _flip(bods, props)):
+                img = art.frame(t, dict(base, bodies=bb, props=pp), 18.75)
+                assert img.shape == (art.N, art.N, 4) and img[..., 3].max() == 255
+    _, props = mv_showoff(7.5, SHOW_D, {"how": "laptop", "end": "charmed"})  # turned to her, pink: hers to see
+    lap = next(q for q in props if q[0] == "laptop")
+    assert lap[7] < -0.9 and lap[12] > 0.9, lap
+
+    def px(how, end, t, wx, wy):
+        bods, props = mv_showoff(t, SHOW_D, {"how": how, "end": end})
+        img = art.frame(t, dict(base, bodies=bods, props=props), 18.75)
+        return img[int(art.cy + wy * 18.75), int(art.cx + wx * 18.75)].astype(int)  # premultiplied BGRA
+    c = px("taj", "charmed", 1.3, -2.55, 0.2)  # in the dust, where he is: dust, not him
+    assert c[3] == 255 and c[2] > 150 and abs(c[2] - c[0]) < 60, c
+    c = px("car", "charmed", 11.0, 0.15, 0.75)  # out of the car, in front of its nose: him, not its gold
+    assert c[3] == 255 and not (c[2] > 200 and c[0] < 100), c
 
 
 def _selftest_skydive():

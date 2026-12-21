@@ -81,6 +81,15 @@ Key facts:
 - "summarise this page · explain this error": Reads the screen and answers.
 - "draw a cat · paint an outer-space scene": Draws it stroke by stroke in Paint or Excalidraw.
 
+### Research, shopping and your rules
+
+- "research the best budget earbuds · fact check that the moon is shrinking": Reads the best pages, answers out loud, names the sources and remembers what it found.
+- "show my research": Opens everything it found, sources linked.
+- "add milk, bread and eggs to my cart on Amazon": Finds each one and adds it to your cart. Also Flipkart, eBay, Walmart, Target and Best Buy.
+- "find the cheapest USB C cable on Flipkart · add it to my cart": Picks the cheapest (or best rated) match, ads skipped. It never pays: checkout is yours.
+- "from now on, never open TikTok · what are my rules · forget rule 2": Standing rules every brain follows, until you drop them.
+- "where's the bold button · teach me how to make a chart in Excel": Points at it with a ring, or walks you through it step by step.
+
 ### Control ZEHEN
 
 - "stop": Stops whatever she is doing or saying.

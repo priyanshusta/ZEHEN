@@ -4,7 +4,6 @@ livekit==1.3.0
 mediapipe==1.1.1
 opencv-contrib-python==5.0.0.93
 pillow==12.3.0
-pyautogui==0.9.54
 sherpa-onnx==2.0.4
 sounddevice==0.5.6
 uiautomation==2.0.29

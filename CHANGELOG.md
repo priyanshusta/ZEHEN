@@ -2,6 +2,52 @@
 
 All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.com), versions: [SemVer](https://semver.org).
 
+## [0.5.13] - 2026-12-21
+
+### Added
+- AI apps reach ZEHEN through `zehen-mcp.exe`, a 0.4 MB native bridge: its first reply comes in about 16 ms instead
+  of 1.5 s, and it uses about 4.5 MB of memory instead of 38 MB. An installed copy downloads it from the release,
+  checks it against her own tool list, and relinks your AI apps to it; `python -m zehen --mcp` stays as the fallback
+  and takes over by itself if the bridge is missing, out of date or can't reach her.
+- Her own English ear is Moonshine: the text is ready about 0.1 s after you stop instead of 0.7 s, with about as few
+  mistakes. Whisper still hears Hindi and Hinglish, and anything the quick ear isn't sure of when Hindi may come.
+- The pill shows the wake name you chose, big (`SAY "HEY JARVIS"` / then ask me anything).
+- Take over any time: a key, click, scroll or mouse move from you stops her at once, as Esc does.
+- `ZEHEN_STATS=1` logs memory, CPU per thread and any lost microphone audio every 30 s.
+
+### Changed
+- The offline brain (Qwen3 1.7B) runs in a process of its own: its 2 GB no longer sit inside ZEHEN, it is freed
+  after three idle minutes, and if it stops, ZEHEN carries on and starts a fresh one next time.
+- Replies start sooner: the connection to your AI service stays open between turns (about 0.23 s instead of 0.87 s).
+- Short replies she has said before play at once; apps are read through one cached UI Automation query (a big
+  window in 0.12 s instead of 1.27 s).
+- Typing is exact everywhere, Notepad included (Hindi, accents and symbols, undone in one step, clipboard untouched),
+  and her keys and clicks go out as one batch each, without pyautogui.
+- Whisper needs 1 GB less memory; ZEHEN starts as a module, so Python reuses its compiled copy.
+
+### Fixed
+- A wake name you set yourself ("Hey Jarvis", "Hello") often took two or three tries: it now works the first time,
+  even when you go straight on to the request, with far fewer false wakes (1 in 180 test sentences for "Hello",
+  24 before).
+- A mumble or a short request heard as foreign-sounding words gets "Sorry, say that again?" instead of a guess.
+- Screenshots show the real screen under her pill and cards instead of black boxes.
+- The Esc watcher repairs itself if Windows drops it; she never types into a password box.
+- Only your own Windows user can reach her MCP pipe; a line that isn't a JSON object no longer stops the bridge.
+
+## [0.5.12] - 2026-12-20
+
+### Added
+- 46 app guides with 1,577 official shortcuts (Word, Excel, Outlook, Chrome, Gmail, VS Code, Photoshop, Figma,
+  CapCut and more): "make it bold" or "go to inbox" presses that app's own keys at once, never for anything that
+  deletes, sends or leaves. Every brain gets them, and MCP has a new `app_guide` tool.
+- Your own wake name, like "Hey Jarvis", through a small on-device keyword spotter (5.5 MB).
+- Memory by voice ("remember that...", "what do you remember about me?", "forget..."), and WhatsApp messages by
+  name through the WhatsApp app.
+
+### Changed
+- Paint: real headings with sizes and bold, colours picked by their swatch names, titles kept on the page.
+- ChatGPT and Gemini replies are read to the end (very long ones up to about 1,400 characters).
+
 ## [0.5.11] - 2026-12-19
 
 ### Fixed

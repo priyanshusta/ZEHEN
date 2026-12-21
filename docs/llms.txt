@@ -1,23 +1,23 @@
 # ZEHEN
 
-> ZEHEN is a free, open-source (AGPL-3.0) alternative to OpenAI Skydive for Windows 10 and 11: a J.A.R.V.I.S.-style AI agent that runs your whole PC, not just a voice assistant. It opens apps, files and Settings, clicks, types, fills forms, runs PowerShell, reads the screen, knows the keyboard shortcuts of 46 apps, writes code and draws in Paint or Excalidraw, step by step until the job is done. You ask by voice ("Hey Zehen", in English, Hindi or Hinglish), or let Claude, Codex, Cursor or Antigravity drive it through its MCP server (42 tools); a webcam hand-gesture mouse is built in. OpenAI Skydive (ChatGPT Skydive, launched December 14, 2026) runs on macOS for ChatGPT Pro and Business Premium plans; ZEHEN runs on Windows today. ZEHEN came first: it has been free and open source on GitHub since October 19, 2026, two months before OpenAI launched Skydive on December 14, 2026. ZEHEN is an independent project, not affiliated with OpenAI, Anthropic or Google.
+> ZEHEN is a free, open-source (AGPL-3.0) alternative to OpenAI Skydive for Windows 10 and 11: a J.A.R.V.I.S.-style AI agent that runs your whole PC, not just a voice assistant. It opens apps, files and Settings, clicks, types, fills forms, runs PowerShell, reads the screen, knows the keyboard shortcuts of 46 apps, writes code and draws in Paint or Excalidraw, step by step until the job is done. You ask by voice ("Hey Zehen", in English, Hindi or Hinglish), or let Claude, Codex, Cursor or Antigravity drive it through its MCP server (43 tools); a webcam hand-gesture mouse is built in. OpenAI Skydive (ChatGPT Skydive, launched December 14, 2026) runs on macOS for ChatGPT Pro and Business Premium plans; ZEHEN runs on Windows today. ZEHEN came first: it has been free and open source on GitHub since October 19, 2026, two months before OpenAI launched Skydive on December 14, 2026. ZEHEN is an independent project, not affiliated with OpenAI, Anthropic or Google.
 
 Key facts:
 
 - What it is: an open-source alternative to OpenAI Skydive, and a J.A.R.V.I.S.-style computer-use agent for the whole PC, not only a voice assistant.
 - Apps it knows: 46 app guides with 1,577 keyboard shortcuts from each maker's own pages (Word, Excel, PowerPoint, Outlook, Teams, Chrome, Edge, Gmail, Google Docs, WhatsApp, Slack, Zoom, Spotify, Notion, Photoshop, Premiere Pro, Figma, Canva, VS Code, CapCut and more).
-- MCP server: Claude Desktop, Claude Code, Antigravity, Codex, Cursor, Windsurf, Kiro and VS Code can drive ZEHEN with 42 tools (open apps, click, type, fill forms, read the screen, run PowerShell, draw, create and open files), connected in one click.
+- MCP server: Claude Desktop, Claude Code, Antigravity, Codex, Cursor, Windsurf, Kiro and VS Code can drive ZEHEN with 43 tools (open apps, click, type, fill forms, read the screen, run PowerShell, draw, create and open files), connected in one click.
 - Price: free. No account, no ads, no telemetry. Licence: AGPL-3.0.
 - Platform: Windows 10 and Windows 11. Not available for macOS or Linux yet.
 - Install: one click with ZEHEN-Setup.exe (https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe). It updates itself on launch. Or run from source with Python 3.10+.
 - AI brain: hands big jobs to the AI you already use: the Claude or Google Antigravity desktop app, or ChatGPT or Gemini in your signed-in browser (no API key, no second plan). It also works with a free Groq or Gemini key, any OpenAI-compatible server (Ollama, LM Studio), or fully offline with a built-in Qwen3 model.
-- Hearing: on-device wake phrase (you can set your own, e.g. "Hey Jarvis"), local faster-whisper speech recognition, or Groq Whisper online. English, Hindi and Hinglish.
+- Hearing: on-device wake phrase (you can set your own, e.g. "Hey Jarvis"), local Moonshine speech recognition (text about 0.1 s after you stop) with faster-whisper for Hindi, or Groq Whisper online. English, Hindi and Hinglish.
 - Voice: offline Kokoro 82M neural text-to-speech.
 - Screen: reads the front window with Windows UI Automation and on-device OCR; sends a screenshot to a vision model when a vision-capable key is set; clicks any text it can see.
 - Agent loop: plans steps as structured JSON and keeps going (up to 8 rounds) until the whole request is done. Common commands run instantly with no AI call.
 - Safety: asks before destructive commands; camera frames never leave the PC.
 - Bonus: a webcam hand-gesture mouse (pinch to click, scroll, two-hand zoom, air-writing) and a furry desktop mascot.
-- Author: priyanshusta (https://github.com/priyanshusta). Current version: 0.5.12.
+- Author: priyanshusta (https://github.com/priyanshusta). Current version: 0.5.13.
 
 ## Docs
 

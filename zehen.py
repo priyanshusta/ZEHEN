@@ -6415,6 +6415,8 @@ def _clicks_clear():
             with clear_of_me(x, y):
                 return ua_click(x, y, *a, **k)
         ua.Click = uclick
+        ua.mouse_event = lambda f, x, y, d, e=0: u32.mouse_event(f, x, y, d, ctypes.c_size_t(INPUT_TAG))  # tagged:
+        ua.keybd_event = lambda vk, sc, f, e=0: u32.keybd_event(vk, sc, f, ctypes.c_size_t(INPUT_TAG))  # hers (Hands)
         ua_move = ua.Control.MoveCursorToInnerPos
 
         def umove(self, *a, **k):  # the pointer travels to the control first: hers, from that moment
@@ -7527,6 +7529,127 @@ def watch_escape(on_escape, on_tap=None):
                 hook()
     threading.Thread(target=run, daemon=True, name="escape").start()
     return hk
+
+
+class Hands:
+    """Your own keys or mouse while she clicks, types or draws stop her, as Esc does (on_take). Windows' raw input
+    carries each event's tag: all she sends is tagged INPUT_TAG (UI Automation's clicks too, see _clicks_clear), so
+    anything else is you, a laptop's touchpad included (it often comes from no device at all). It listens only while
+    she works, and it is no hook: nothing you type or move ever waits on it."""
+    GRACE, TRAVEL, SPAN = 0.3, 100, 0.5  # ignored just after she starts; mouse travel (counts) within SPAN s = you
+
+    def __init__(self, on_take):
+        self.on_take, self.n, self.lock, self.tid, self.ready = on_take, 0, threading.Lock(), 0, threading.Event()
+        self.t0, self.fired, self.moves, self.last_abs = 0.0, False, collections.deque(), None
+        if sys.platform == "win32":
+            threading.Thread(target=self._run, daemon=True, name="hands").start()
+            self.ready.wait(2)
+
+    @contextlib.contextmanager
+    def busy(self):
+        """She is using the keyboard or mouse inside this; nested uses count as one."""
+        with self.lock:
+            self.n += 1
+            if self.n == 1:
+                self.t0, self.fired, self.last_abs = time.monotonic(), False, None
+                self.moves.clear()
+                if self.tid:
+                    u32.PostThreadMessageW(self.tid, 0x8001, 0, 0)  # listen
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.n -= 1
+                if not self.n and self.tid:
+                    u32.PostThreadMessageW(self.tid, 0x8002, 0, 0)  # stop listening
+
+    def yours(self, raw, now):
+        """Is this raw input event (RAWINPUT's bytes, 64-bit layout) you taking over? A key (not Ctrl, whose tap
+        opens the live view, nor Esc, which stops her anyway), a button or the wheel, or the mouse moved far enough."""
+        if not self.n or self.fired or now - self.t0 < self.GRACE:
+            return False
+        num = lambda i, n=4, signed=False: int.from_bytes(raw[i:i + n], "little", signed=signed)  # noqa: E731
+        if num(0) == 1:  # RIM_TYPEKEYBOARD: Flags 26, VKey 30, ExtraInformation 36
+            return num(36) != INPUT_TAG and not num(26, 2) & 1 and num(30, 2) not in (0x11, 0xA2, 0xA3, 0x1B, 0xFF)
+        if num(0) or num(44) == INPUT_TAG:  # RIM_TYPEMOUSE is 0; ulExtraInformation 44
+            return False
+        if num(28, 2) & 0x0D55:  # usButtonFlags: a button pressed, or the wheel turned
+            return True
+        x, y = num(36, signed=True), num(40, signed=True)
+        if num(24, 2) & 1:  # MOUSE_MOVE_ABSOLUTE (a pen, a touch screen, remote desktop): 0..65535 across the screen
+            last, self.last_abs = self.last_abs, (x, y)
+            x, y = ((x - last[0]) * 2000 // 65536, (y - last[1]) * 2000 // 65536) if last else (0, 0)
+        self.moves.append((now, abs(x) + abs(y)))
+        while self.moves[0][0] < now - self.SPAN:
+            self.moves.popleft()
+        return sum(d for _, d in self.moves) >= self.TRAVEL
+
+    def _run(self):
+        user = ctypes.WinDLL("user32")  # its own handle: the signatures set here stay here
+
+        class RID(ctypes.Structure):  # RAWINPUTDEVICE
+            _fields_ = [("page", wintypes.USHORT), ("usage", wintypes.USHORT), ("flags", wintypes.DWORD),
+                        ("target", wintypes.HWND)]
+        user.CreateWindowExW.restype = wintypes.HWND
+        user.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD] + \
+            [ctypes.c_int] * 4 + [wintypes.HWND] + [ctypes.c_void_p] * 3
+        user.RegisterRawInputDevices.argtypes = [ctypes.POINTER(RID), wintypes.UINT, wintypes.UINT]
+        user.GetRawInputData.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, ctypes.POINTER(wintypes.UINT),
+                                         wintypes.UINT]
+        h = user.CreateWindowExW(0, "STATIC", None, 0, 0, 0, 0, 0, wintypes.HWND(-3), None, None, None)  # message-only
+        on = (RID * 2)(RID(1, 2, 0x100, h), RID(1, 6, 0x100, h))  # mouse, keyboard; RIDEV_INPUTSINK: whatever's in front
+        off = (RID * 2)(RID(1, 2, 0x1, None), RID(1, 6, 0x1, None))  # RIDEV_REMOVE
+        msg, buf, size = wintypes.MSG(), (ctypes.c_ubyte * 64)(), wintypes.UINT()
+        user.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)  # the thread's message queue exists before anyone posts
+        self.tid = threading.get_native_id()
+        self.ready.set()
+        while user.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message in (0x8001, 0x8002):
+                user.RegisterRawInputDevices(on if msg.message == 0x8001 else off, 2, ctypes.sizeof(RID))
+                continue
+            if msg.message == 0xFF:  # WM_INPUT
+                size.value = 64
+                if user.GetRawInputData(ctypes.c_void_p(msg.lParam), 0x10000003, buf, ctypes.byref(size), 24) > 0:
+                    with self.lock:
+                        took = self.yours(bytes(buf), time.monotonic())
+                        self.fired |= took
+                    if took:
+                        threading.Thread(target=self.on_take, daemon=True).start()
+            user.DispatchMessageW(ctypes.byref(msg))  # WM_INPUT's clean-up happens in its window's DefWindowProc
+
+
+HANDS = None  # main() starts it: Hands(tracker.escape)
+HANDS_KINDS = {"click", "click_id", "click_text", "draw", "fill_form", "fill_id", "focus_input", "move", "press",
+               "scroll", "send", "type", "zoom", "workflow", "play"}  # actions that use the keyboard or mouse
+
+
+def _selftest_hands():
+    """Only your input takes over, and only while she works: her tagged events, Ctrl, Esc, small nudges, key-ups and
+    the first moment never do; a key, a click, the wheel or a real move of the mouse do."""
+    hd = Hands.__new__(Hands)  # no listening thread: only the decision is tested
+    hd.n, hd.lock, hd.tid, hd.t0, hd.fired, hd.moves, hd.last_abs = 0, threading.Lock(), 0, 0.0, False, collections.deque(), None
+    def key(vk, up=False, extra=0):
+        b = bytearray(64)
+        b[0:4], b[26:28], b[30:32], b[36:40] = (1).to_bytes(4, "little"), (int(up)).to_bytes(2, "little"), vk.to_bytes(2, "little"), extra.to_bytes(4, "little")
+        return bytes(b)
+    def mouse(dx=0, dy=0, buttons=0, absolute=False, extra=0):
+        b = bytearray(64)
+        b[24:26], b[28:30] = (int(absolute)).to_bytes(2, "little"), buttons.to_bytes(2, "little")
+        b[36:40], b[40:44], b[44:48] = dx.to_bytes(4, "little", signed=True), dy.to_bytes(4, "little", signed=True), extra.to_bytes(4, "little")
+        return bytes(b)
+    assert not hd.yours(key(0x41), 10.0)  # not working: nothing counts
+    hd.n, hd.t0 = 1, 10.0
+    assert not hd.yours(key(0x41), 10.1)  # the moment she starts: a key you were already pressing
+    assert not any(hd.yours(e, 11.0) for e in (key(0x41, extra=INPUT_TAG), key(0xA2), key(0x11), key(0x1B), key(0x41, up=True),
+                                                 mouse(500, 0, extra=INPUT_TAG), mouse(buttons=1, extra=INPUT_TAG)))
+    assert hd.yours(key(0x41), 11.0) and hd.yours(mouse(buttons=1), 11.0) and hd.yours(mouse(buttons=0x400), 11.0)
+    assert not hd.yours(mouse(30, 20), 11.0) and not hd.yours(mouse(-20, 0), 11.2)  # a nudge: 70 counts
+    assert not hd.yours(mouse(20, 0), 11.8)  # the nudge was over half a second ago
+    assert hd.yours(mouse(60, -50), 11.9)  # a real move
+    hd.moves.clear()
+    assert not hd.yours(mouse(30000, 30000, absolute=True), 12.0) and hd.yours(mouse(36000, 30000, absolute=True), 12.1)
+    hd.fired = True
+    assert not hd.yours(key(0x41), 12.2)  # once per piece of work: it already stopped
 
 
 def board_spot(img, new_wh, old_h, ui=(70, 165, 70, 80), gap=60):
@@ -10908,6 +11031,8 @@ class Tracker:
         self.steps = [{"text": self._describe(*next(iter(a.items()))), "state": "todo"} for a in shown]
         self.steps_at, out, i = time.monotonic(), [], -1
         for a in acts:
+            if self.stop_now.is_set():  # Esc, "stop", or you took the keyboard or mouse: the rest isn't done
+                break
             kind, v = next(iter(a.items()))
             if kind != "wait":
                 i += 1
@@ -10930,6 +11055,8 @@ class Tracker:
         self.stop_now.set()
         if self.ai_job:
             threading.Thread(target=self._stop_ai_job, daemon=True).start()
+        if self.voice and self.voice.muted:  # mid-sentence: she stops talking too
+            self.voice.shush()
         if busy:
             self._say("Stopped.")
 
@@ -10962,7 +11089,7 @@ class Tracker:
         now, tool = time.monotonic(), str(job.get("tool", ""))
         args = job.get("args") if isinstance(job.get("args"), dict) else {}
         if now - self.mcp_stop_at < MCP_STOP_S:
-            return {"content": [{"type": "text", "text": "The user pressed Esc to stop ZEHEN. Stop here and ask them "
+            return {"content": [{"type": "text", "text": "The user stopped ZEHEN (Esc, or took the keyboard or mouse). Stop here and ask them "
                                                          "before doing anything more."}], "isError": True}
         self.stop_now.clear()  # that stop is over: an old Esc (or a voice "stop") doesn't stop this new job
         t = next((x for x in MCP_TOOLS if x[0] == tool), None)
@@ -12066,7 +12193,12 @@ class Tracker:
         return True
 
     def _do(self, kind, v, confirmed=False, timeout=30):
-        """Run one model-chosen action; powershell returns its output so the model can see it."""
+        """Run one model-chosen action; powershell returns its output so the model can see it. While it uses the
+        keyboard or mouse, yours stop her (Hands)."""
+        with HANDS.busy() if HANDS is not None and kind in HANDS_KINDS else contextlib.nullcontext():
+            return self._do_now(kind, v, confirmed, timeout)
+
+    def _do_now(self, kind, v, confirmed=False, timeout=30):
         safety, reason = audit_action_safety(kind, v)
         if safety == "blocked":
             return f"Action blocked: {reason}."
@@ -18991,6 +19123,7 @@ def main(forced_camera=None):
     t = Tracker(None, cfg)  # the camera, if you turned it on, opens on the hand loop's thread, never here
     _hud = HUD(root, t, cfg)  # kept alive on main's frame for the life of mainloop
     watch_escape(t.escape, _hud.flow_key)  # Esc stops whatever she's doing; a tap of Ctrl opens an AI app's live view
+    globals()["HANDS"] = Hands(t.escape)  # and so does taking the keyboard or mouse while she clicks, types or draws
 
     def update_later():
         time.sleep(45)  # after she's up and talking, so the check never slows the start

@@ -19,4 +19,5 @@ if errorlevel 1 (
   echo First run: installing ZEHEN's libraries, this takes a minute...
   "%PY%" -m pip install -r requirements.txt || (pause & exit /b 1)
 )
-start "" "%PY:python.exe=pythonw.exe%" zehen.py %*
+rem -m: Python reuses its compiled copy (__pycache__) instead of compiling all of zehen.py on every start
+start "" "%PY:python.exe=pythonw.exe%" -m zehen %*

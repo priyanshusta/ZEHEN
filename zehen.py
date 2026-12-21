@@ -2046,7 +2046,8 @@ circle cx cy r | ellipse cx cy rx ry | line x1 y1 x2 y2 | arrow x1 y1 x2 y2 | re
 15 to 40 shapes with real details (a house: walls, roof, door and knob, windows with panes, chimney, path), using the
 whole canvas, but a simple shape that was asked for ("a perfect circle") is just that shape. "Paint" or "painting":
 just draw (it opens Paint itself, no open_app or click needed). Only for Excalidraw, a whiteboard, a diagram or "draw
-what we talk about": open_url https://excalidraw.com, wait 3, then draw.
+what we talk about": open_url https://excalidraw.com, wait 3, then draw. "In this picture", "on the same one",
+"here": send only the new parts; they're drawn on top of what's already there.
 {"blender": "<what to build, in detail>"} makes a 3D model, scene or animation: a script builds it and it opens in a
 Blender window of its own (no open_app first). Anything 3D or in Blender ("make a car in Blender", "animate a
 bouncing ball", "make the car red"): always this, never Blender's keys or clicks.
@@ -7608,6 +7609,18 @@ def brain_apps(apps, text, n=12):
     words = {w for w in re.findall(r"[a-z0-9]{3,}", fold(text)) if w not in BRAIN_STOP}
     return [name for name, _ in apps if words & set(re.findall(r"[a-z0-9]{3,}", fold(name)))][:n]
 BRAIN_APPS = ("claude", "antigravity", "chatgpt", "gemini")
+HEAVY_ASK = ("\n\nReply right here in this chat with the whole script in one ```python block: no artifact, canvas, "
+             "file or tool, and nothing else.")
+
+
+def heavy_brain(route, have):
+    """Who writes a long piece of code (a 3D script): the AI you picked in AI apps if it's here; in Hybrid the coding
+    app (Antigravity, else Claude, else a connected browser AI); None for ZEHEN only, or when none is here."""
+    if route == "zehen":
+        return None
+    if route in BRAIN_APPS:
+        return route if route in have else None
+    return next((k for k in ("antigravity", "claude", "chatgpt", "gemini") if k in have), None)
 WAIT_LINES = ("Working it out…", "Still on it…", "Checking the details…", "Putting it together…")
 MODEL_MODES = (("auto", "Auto"), ("fast", "Low"), ("best", "High"))  # which of the app's models: by job / quickest / strongest
 BRAIN_MODES = (("off", "Off"), ("asked", "Asked"), ("always", "Always"))  # who plans PC tasks: never / "ask Claude to..." / all
@@ -7642,42 +7655,391 @@ DRAW_SYSTEM = ("You are an illustrator for a drawing robot. Reply with ONLY a dr
                "line 240 54 240 27\nline 384 135 432 135\nline 344 76 384 54\npoly 1376 792 1384 630\npoly 1416 792 1408 630\n"
                "blob 1392 468 1504 504 1536 576 1440 630 1328 621 1264 558 1304 495\n"
                "curve 0 792 192 774 400 788\ncurve 1200 788 1408 774 1600 792")
-BLENDER_SYSTEM = """You are a 3D artist who writes Blender 4 Python (bpy). Reply with ONLY one complete Python script
-that builds what is asked in an empty scene: it runs with blender --background, then opens in Blender for the user.
-Make it look good: real proportions in metres (Z up, the ground at z=0), every object named, 10 to 80 parts, bevelled
-shapes and a colour palette that fits. A car is a bevelled body, a cabin, glass windows, four wheels (black tyres with
-silver hubs: cylinders turned 90 degrees on X), headlights and tail lights; a road is a long asphalt strip with dashed
-white centre lines and grass either side.
-How:
-- parts: bpy.ops.mesh.primitive_cube_add / _cylinder_add / _uv_sphere_add / _plane_add / _cone_add / _torus_add(size or
-  radius and depth, location=(x, y, z), rotation=(rx, ry, rz)), then obj = bpy.context.active_object; set obj.name and
-  obj.scale; bevel: obj.modifiers.new("Bevel", "BEVEL").width = 0.05; smooth: bpy.ops.object.shade_smooth().
-- materials: m = bpy.data.materials.new("Paint"); m.use_nodes = True; p = m.node_tree.nodes["Principled BSDF"];
-  p.inputs["Base Color"].default_value = (r, g, b, 1); also "Metallic", "Roughness", "Alpha"; lights glow with
-  "Emission Color" and "Emission Strength"; obj.data.materials.append(m). Blender 4 names only: never "Specular",
-  "Emission" or "Subsurface" on their own.
-- what moves: make an Empty first (car = bpy.data.objects.new("Car", None);
-  bpy.context.scene.collection.objects.link(car)), parent its parts to it while it is at the origin (part.parent = car),
-  then animate it: car.location = (x, y, z); car.keyframe_insert("location", frame=1), again at the last frame; wheels
-  spin with rotation_euler keyframes. Set scene.frame_start = 1 and scene.frame_end (24 frames a second, 120 to 240).
-  Keys are linear already.
-- always a sun light (energy 3 to 5), the sky colour (w = bpy.context.scene.world; w.use_nodes = True;
-  w.node_tree.nodes["Background"].inputs["Color"].default_value = (r, g, b, 1)) and a camera set as scene.camera
-  that sees it all, aimed with a "TRACK_TO" constraint (track_axis "TRACK_NEGATIVE_Z", up_axis "UP_Y"); something
-  that travels is followed (the camera parented to it) or the camera frames its whole path.
-- Never edit mode, bpy.ops.transform, mode_set, view3d or screen operators, saving or quitting."""
-# Inside Blender (--background): an empty scene, the model's script, a light and camera if it forgot them, saved
+# The 3D kit: the shapes a 3D artist reaches for, loaded into Blender before her script, so a car is a car
+BLENDER_KIT = r'''# ZEHEN's 3D kit: shapes a 3D artist reaches for, so a script reads like a plan and the model looks made, not boxy.
+# Sizes in metres, angles in degrees, Z up, the ground at z=0. Colours: "#rrggbb" or (r, g, b).
+import bpy, bmesh, math
+from mathutils import Vector
+
+D = bpy.data
+
+
+def _link(ob):
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+def _rgba(c):
+    if isinstance(c, str):
+        c = c.lstrip("#")
+        return tuple((int(c[i:i + 2], 16) / 255.0) ** 2.2 for i in (0, 2, 4)) + (1.0,)
+    return tuple(c[:3]) + ((c[3],) if len(c) > 3 else (1.0,))
+
+
+def mat(name, col="#cccccc", metal=0.0, rough=0.5, glow=0.0, alpha=1.0, coat=0.0, glass=False):
+    """A material, made once per name: paint (coat=1, rough=0.2), chrome (metal=1, rough=0.1), lamps (glow=5),
+    glass (glass=True)."""
+    m = D.materials.get(name) or D.materials.new(name)
+    m.use_nodes = True
+    p = m.node_tree.nodes.get("Principled BSDF")
+    c = _rgba(col)
+    p.inputs["Base Color"].default_value = c
+    p.inputs["Metallic"].default_value = metal
+    p.inputs["Roughness"].default_value = 0.05 if glass else rough
+    if coat:
+        p.inputs["Coat Weight"].default_value = coat
+    if glow:
+        p.inputs["Emission Color"].default_value = c
+        p.inputs["Emission Strength"].default_value = glow
+    if glass:
+        p.inputs["Transmission Weight"].default_value = 1.0
+        p.inputs["IOR"].default_value = 1.45
+    if alpha < 1:
+        p.inputs["Alpha"].default_value = alpha
+    if alpha < 1 or glass:
+        for k, v in (("surface_render_method", "BLENDED"), ("blend_method", "BLEND")):
+            try:
+                setattr(m, k, v)
+            except Exception:
+                pass
+    m.diffuse_color = c if not glass else (c[0], c[1], c[2], 0.35)
+    m.metallic, m.roughness = metal, rough
+    return m
+
+
+def _obj(name, bm, at, rot, m):
+    me = D.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    ob = _link(D.objects.new(name, me))
+    ob.location = at
+    ob.rotation_euler = [math.radians(a) for a in rot]
+    if m:
+        me.materials.append(m)
+    return ob
+
+
+def smooth(ob, levels=0, bevel=0.0, seg=3):
+    """Rounded edges (bevel, metres) and/or a subdivision surface, shaded smooth."""
+    if bevel:
+        md = ob.modifiers.new("Bevel", "BEVEL")
+        md.width, md.segments, md.limit_method = bevel, seg, "ANGLE"
+        md.harden_normals = True
+    if levels:
+        md = ob.modifiers.new("Smooth", "SUBSURF")
+        md.levels = md.render_levels = levels
+    for p in ob.data.polygons:
+        p.use_smooth = True
+    return ob
+
+
+def box(name, size=(1, 1, 1), at=(0, 0, 0), rot=(0, 0, 0), m=None, bevel=0.02):
+    """A box of size (x, y, z) centred at `at`, its edges rounded by `bevel`."""
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    bmesh.ops.scale(bm, vec=Vector(size), verts=bm.verts)
+    ob = _obj(name, bm, at, rot, m)
+    return smooth(ob, bevel=bevel) if bevel else ob
+
+
+def ball(name, r=0.5, at=(0, 0, 0), rot=(0, 0, 0), m=None, scale=(1, 1, 1)):
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=24, radius=r)
+    bmesh.ops.scale(bm, vec=Vector(scale), verts=bm.verts)
+    return smooth(_obj(name, bm, at, rot, m))
+
+
+def cyl(name, r=0.5, depth=1.0, at=(0, 0, 0), rot=(0, 0, 0), m=None, r2=None, verts=48, bevel=0.0):
+    """A cylinder along Z (r2: a different top radius makes a cone or a cup)."""
+    bm = bmesh.new()
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=verts, radius1=r,
+                          radius2=r if r2 is None else r2, depth=depth)
+    return smooth(_obj(name, bm, at, rot, m), bevel=bevel)
+
+
+def extrude(name, pts, width=1.0, plane="XZ", at=(0, 0, 0), rot=(0, 0, 0), m=None, bevel=0.03, levels=0):
+    """A 2D outline pushed into a solid: pts [(u, v), ...] in order round the shape, drawn on `plane` ("XZ": a side
+    view, u forward along X, v up; "XY": a top view; "YZ": a front view) and `width` thick, centred."""
+    bm = bmesh.new()
+    put = {"XZ": lambda u, v, w: (u, w, v), "XY": lambda u, v, w: (u, v, w), "YZ": lambda u, v, w: (w, u, v)}[plane]
+    a = [bm.verts.new(put(u, v, -width / 2)) for u, v in pts]
+    b = [bm.verts.new(put(u, v, width / 2)) for u, v in pts]
+    bm.faces.new(a[::-1])
+    bm.faces.new(b)
+    for i in range(len(pts)):
+        j = (i + 1) % len(pts)
+        bm.faces.new((a[i], a[j], b[j], b[i]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return smooth(_obj(name, bm, at, rot, m), levels=levels, bevel=bevel)
+
+
+def loft(name, sections, at=(0, 0, 0), rot=(0, 0, 0), m=None, ring=32, levels=1, caps=True):
+    """A smooth body through cross-sections along X: sections [(x, cy, cz, ry, rz, p), ...]: at each x, a rounded
+    section centred at (cy, cz), half-width ry, half-height rz; p=2 is an ellipse, p=4 to 8 a rounded box (car
+    bodies, cabins), and a section with ry=rz=0 closes it to a point (nose, tail)."""
+    bm = bmesh.new()
+    rings = []
+    for s in sections:
+        x, cy, cz, ry, rz = s[:5]
+        p = s[5] if len(s) > 5 else 2.0
+        pts = []
+        for k in range(ring):
+            t = 2 * math.pi * k / ring
+            c, sn = math.cos(t), math.sin(t)
+            pts.append(bm.verts.new((x, cy + ry * math.copysign(abs(c) ** (2 / p), c),
+                                     cz + rz * math.copysign(abs(sn) ** (2 / p), sn))))
+        rings.append(pts)
+    for r0, r1 in zip(rings, rings[1:]):
+        for k in range(ring):
+            q = (r0[k], r0[(k + 1) % ring], r1[(k + 1) % ring], r1[k])
+            if len({v.co.to_tuple(5) for v in q}) >= 3:
+                bm.faces.new(q)
+    if caps:
+        for r in (rings[0], rings[-1]):
+            if len({v.co.to_tuple(5) for v in r}) > 2:
+                bm.faces.new(r)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return smooth(_obj(name, bm, at, rot, m), levels=levels)
+
+
+def lathe(name, profile, at=(0, 0, 0), rot=(0, 0, 0), m=None, seg=48, levels=0):
+    """A round thing turned on a lathe: profile [(radius, z), ...] from bottom to top, spun round Z (vases, bottles,
+    lamps, columns, cups, domes, tyres)."""
+    bm = bmesh.new()
+    rings = [[bm.verts.new((r * math.cos(2 * math.pi * k / seg), r * math.sin(2 * math.pi * k / seg), z))
+              for k in range(seg)] for r, z in profile]
+    for r0, r1 in zip(rings, rings[1:]):
+        for k in range(seg):
+            q = (r0[k], r0[(k + 1) % seg], r1[(k + 1) % seg], r1[k])
+            if len({v.co.to_tuple(5) for v in q}) >= 3:
+                bm.faces.new(q)
+    for r in (rings[0], rings[-1]):
+        if len({v.co.to_tuple(5) for v in r}) > 2:
+            bm.faces.new(r)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return smooth(_obj(name, bm, at, rot, m), levels=levels)
+
+
+def tube(name, pts, r=0.05, m=None, closed=False):
+    """A smooth tube through 3D points: pipes, rails, cables, handles, branches."""
+    cu = D.curves.new(name, "CURVE")
+    cu.dimensions, cu.bevel_depth, cu.bevel_resolution, cu.use_fill_caps = "3D", r, 4, True
+    sp = cu.splines.new("BEZIER")
+    sp.bezier_points.add(len(pts) - 1)
+    for bp, p in zip(sp.bezier_points, pts):
+        bp.co = p
+        bp.handle_left_type = bp.handle_right_type = "AUTO"
+    sp.use_cyclic_u = closed
+    ob = _link(D.objects.new(name, cu))
+    if m:
+        cu.materials.append(m)
+    return ob
+
+
+def text(name, words, size=1.0, at=(0, 0, 0), rot=(90, 0, 0), m=None, depth=0.05):
+    cu = D.curves.new(name, "FONT")
+    cu.body, cu.size, cu.extrude, cu.align_x = words, size, depth, "CENTER"
+    ob = _link(D.objects.new(name, cu))
+    ob.location, ob.rotation_euler = at, [math.radians(a) for a in rot]
+    if m:
+        cu.materials.append(m)
+    return ob
+
+
+def group(name, parts, at=None):
+    """An empty that holds parts, to move, turn or animate them as one. Make it before moving it."""
+    g = _link(D.objects.new(name, None))
+    g.empty_display_size = 0.3
+    for o in parts:
+        o.parent = g
+    if at is not None:
+        g.location = at
+    return g
+
+
+def wheel(name, r=0.34, width=0.24, at=(0, 0, 0), tyre=None, rim=None, spokes=5):
+    """A road wheel turning about Y: a rounded tyre, a rim with spokes and a hub. Spin it with spin(w, "Y")."""
+    tyre = tyre or mat("Tyre", "#141414", rough=0.85)
+    rim = rim or mat("Rim", "#c8ccd2", metal=1.0, rough=0.25)
+    w, ri = width / 2, r * 0.68
+    prof = [(ri, -w), (r * 0.93, -w), (r, -w * 0.6), (r, w * 0.6), (r * 0.93, w), (ri, w), (ri, -w)]
+    t = lathe(name + " tyre", prof, rot=(90, 0, 0), m=tyre, levels=1)
+    disc = cyl(name + " rim", ri, width * 0.5, rot=(90, 0, 0), m=rim, r2=ri * 0.96, bevel=0.01)
+    hub = cyl(name + " hub", ri * 0.22, width * 0.62, rot=(90, 0, 0), m=rim, bevel=0.01)
+    arms = [box(f"{name} spoke {k}", (ri * 0.9, width * 0.14, ri * 0.16),
+                at=(math.cos(2 * math.pi * k / spokes) * ri * 0.45, -width * 0.28,
+                    math.sin(2 * math.pi * k / spokes) * ri * 0.45),
+                rot=(0, -360 * k / spokes, 0), m=rim, bevel=0.01) for k in range(spokes)]
+    return group(name, [t, disc, hub, *arms], at=at)
+
+
+def key(ob, frame, **values):
+    """Keyframe values at a frame: key(car, 1, location=(0, 0, 0)); key(car, 240, location=(60, 0, 0)).
+    rotation is in degrees."""
+    for k, v in values.items():
+        if k == "rotation":
+            ob.rotation_euler = [math.radians(a) for a in v]
+            ob.keyframe_insert("rotation_euler", frame=frame)
+        else:
+            setattr(ob, k, v)
+            ob.keyframe_insert(k, frame=frame)
+
+
+def spin(ob, axis="Y", turns=10, f0=1, f1=None, direction=1):
+    """Keep it turning about an axis from frame f0 to f1 (wheels, propellers, fans, planets). A wheel on Y rolls
+    forward along +X with direction=1; turns = distance / (2 * pi * radius)."""
+    f1 = f1 or bpy.context.scene.frame_end
+    i = "XYZ".index(axis)
+    ob.rotation_euler[i] = 0
+    ob.keyframe_insert("rotation_euler", index=i, frame=f0)
+    ob.rotation_euler[i] = direction * turns * 2 * math.pi
+    ob.keyframe_insert("rotation_euler", index=i, frame=f1)
+
+
+def frames(end, fps=24):
+    sc = bpy.context.scene
+    sc.frame_start, sc.frame_end, sc.render.fps = 1, end, fps
+
+
+def camera(at=(8, -8, 4), look=(0, 0, 0.6), lens=40, follow=None):
+    """The scene's camera at `at`, aimed at `look`; with follow=an object, it rides along with it and keeps it in
+    view (a chase camera: `at` is then its offset from the object)."""
+    aim = _link(D.objects.new("Camera aim", None))
+    aim.location = look
+    cam = _link(D.objects.new("Camera", D.cameras.new("Camera")))
+    cam.data.lens, cam.location = lens, at
+    if follow is not None:
+        aim.parent = cam.parent = follow
+    c = cam.constraints.new("TRACK_TO")
+    c.target, c.track_axis, c.up_axis = aim, "TRACK_NEGATIVE_Z", "UP_Y"
+    bpy.context.scene.camera = cam
+    return cam
+
+
+def sun(energy=4.0, rot=(50, 10, 35), col="#fff4e5"):
+    s = _link(D.objects.new("Sun", D.lights.new("Sun", "SUN")))
+    s.data.energy, s.data.color = energy, _rgba(col)[:3]
+    s.data.angle = math.radians(3)
+    s.rotation_euler = [math.radians(a) for a in rot]
+    return s
+
+
+def sky(col="#9cc7ee", strength=1.0):
+    sc = bpy.context.scene
+    w = sc.world or D.worlds.new("World")
+    sc.world, w.use_nodes = w, True
+    bg = w.node_tree.nodes.get("Background")
+    bg.inputs["Color"].default_value, bg.inputs["Strength"].default_value = _rgba(col), strength
+    w.color = _rgba(col)[:3]
+
+
+def ground(size=200.0, m=None, z=0.0):
+    bm = bmesh.new()
+    bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=size / 2)
+    return _obj("Ground", bm, (0, 0, z), (0, 0, 0), m or mat("Ground", "#6f9a55", rough=0.9))
+
+
+def array(ob, count, step=(1, 0, 0)):
+    """Copies in a row, `step` metres apart (fence posts, road dashes, windows, stairs)."""
+    md = ob.modifiers.new("Row", "ARRAY")
+    md.count, md.use_relative_offset, md.use_constant_offset = count, False, True
+    md.constant_offset_displace = step
+    return ob
+
+
+def mirror(ob, axis="Y"):
+    """The other side made for you: build the left, mirror makes the right (about the object's own origin)."""
+    md = ob.modifiers.new("Mirror", "MIRROR")
+    md.use_axis = [a == axis for a in "XYZ"]
+    return ob
+
+
+def cut(ob, *cutters):
+    """Cut shapes out of a body (wheel arches, doors, windows, holes): each cutter is an object; it is hidden after."""
+    for k in cutters:
+        md = ob.modifiers.new("Cut", "BOOLEAN")
+        md.operation, md.object, md.solver = "DIFFERENCE", k, "EXACT"
+        k.hide_render, k.display_type = True, "WIRE"
+        k.hide_set(True) if bpy.context.view_layer.objects.get(k.name) else None
+    return ob
+'''
+BLENDER_SYSTEM = """You are a 3D artist who writes Blender 4 Python. Reply with ONLY the script, no prose.
+Build what is asked so it looks real: its true shape and proportions in metres (Z up, the ground at z=0, X forward),
+smooth rounded surfaces, the details that make it read (lights, windows, trims, handles, doors), fitting colours and
+materials, a sky, a sun and a camera that frames it well. Anything at all: vehicles, buildings, rooms, furniture,
+robots, animals, plants, planets, logos, whole scenes.
+A kit is loaded (use it by name, no import); bpy, bmesh, math and Vector are there too. Angles in degrees.
+mat(name, col="#rrggbb", metal=0, rough=0.5, glow=0, alpha=1, coat=0, glass=False) -> a material, reused by name
+box(name, size=(x, y, z), at=(x, y, z), rot=(0, 0, 0), m=None, bevel=0.02)    ball(name, r, at, rot, m, scale=(1, 1, 1))
+cyl(name, r, depth, at, rot, m, r2=None, bevel=0): along Z, rot=(90, 0, 0) lays it along Y; r2 makes a cone or cup
+extrude(name, [(u, v), ...], width, plane="XZ", at, rot, m, bevel=0.03, levels=0): an outline pushed into a solid
+  ("XZ" side view: u along X, v up; "XY" top view; "YZ" front view)
+loft(name, [(x, cy, cz, ry, rz, p), ...], at, rot, m, levels=1): a smooth body through cross-sections along X,
+  half-width ry, half-height rz; p=2 round, p=4 to 8 a rounded box; ry=rz=0 closes it to a point
+lathe(name, [(radius, z), ...], at, rot, m, levels=0): a profile spun round Z     tube(name, [(x, y, z), ...], r, m)
+text(name, words, size, at, rot=(90, 0, 0), m)    wheel(name, r=0.34, width=0.24, at): turns about Y
+cut(body, *cutters): holes, arches, windows     group(name, [parts], at=None) -> an empty holding them
+array(ob, n, (dx, dy, dz)): copies in a row     mirror(ob, "Y")     smooth(ob, levels=1, bevel=0.02)
+ground(size, m)   sky("#a9cdea")   sun(energy=4, rot=(50, 10, 35))   camera(at, look, lens=40, follow=None)
+  (follow=an object: the camera rides along, at and look are then relative to it)
+frames(240)   key(ob, frame, location=(...), rotation=(...), scale=(...))   spin(ob, "Y", turns)   keys are linear
+How: shape each thing from several parts (loft and extrude for bodies, lathe for round things, cut for openings),
+name every part, group what moves together and animate the group, 10 to 80 parts. Never edit mode, bpy.ops,
+saving or quitting.
+Example, a red sports car driving down a road:
+# Example: a sports car driving down a road, chase camera
+frames(240)
+sky("#a9cdea"); sun(4.5)
+ground(400, mat("Grass", "#5f8f45", rough=0.95))
+box("Road", (400, 9, 0.04), at=(0, 0, 0.02), m=mat("Asphalt", "#2b2d31", rough=0.9), bevel=0)
+array(box("Dash", (3, 0.16, 0.01), at=(-198, 0, 0.045), m=mat("Line", "#f2f2f2", rough=0.6), bevel=0), 60, (6.6, 0, 0))
+paint = mat("Car paint", "#c4161c", rough=0.22, coat=1.0)
+body = loft("Body", [(-2.25, 0, 0.62, 0.78, 0.20, 6), (-2.05, 0, 0.60, 0.92, 0.29, 6), (-1.2, 0, 0.58, 0.96, 0.32, 6),
+                     (0.2, 0, 0.56, 0.96, 0.31, 6), (1.3, 0, 0.52, 0.94, 0.27, 6), (1.95, 0, 0.45, 0.88, 0.19, 6),
+                     (2.25, 0, 0.40, 0.72, 0.11, 6)], m=paint, levels=2)
+arches = [cyl(f"Arch {i}", 0.42, 2.4, at=(x, 0, 0.34), rot=(90, 0, 0)) for i, x in enumerate((1.35, -1.25))]
+cut(body, *arches)
+glass = mat("Glass", "#1b2633", glass=True)
+cabin = loft("Cabin", [(-1.15, 0, 0.84, 0.74, 0.03, 4), (-0.75, 0, 0.98, 0.74, 0.17, 4), (0.15, 0, 1.04, 0.72, 0.21, 4),
+                       (0.75, 0, 0.95, 0.68, 0.12, 4), (1.1, 0, 0.85, 0.64, 0.02, 4)], m=glass, levels=2)
+roof = loft("Roof", [(-0.7, 0, 1.13, 0.6, 0.035, 6), (0.1, 0, 1.2, 0.62, 0.045, 6), (0.55, 0, 1.12, 0.58, 0.03, 6)], m=paint, levels=1)
+lamp = mat("Headlight", "#fff6dd", glow=6); tail = mat("Tail light", "#ff1a1a", glow=4)
+lights = [ball(f"Headlight {s}", 0.11, at=(2.12, s * 0.62, 0.5), m=lamp, scale=(0.6, 1.6, 0.55)) for s in (-1, 1)]
+lights += [box(f"Tail light {s}", (0.05, 0.42, 0.09), at=(-2.22, s * 0.55, 0.66), m=tail, bevel=0.02) for s in (-1, 1)]
+grille = box("Grille", (0.05, 0.9, 0.12), at=(2.2, 0, 0.36), m=mat("Black", "#0d0d0d", rough=0.5), bevel=0.02)
+mirrors = [ball(f"Mirror {s}", 0.08, at=(0.85, s * 0.98, 0.92), m=paint, scale=(1, 1.4, 0.8)) for s in (-1, 1)]
+wheels = [wheel(f"Wheel {i}", 0.34, 0.25, at=(x, y, 0.34)) for i, (x, y) in enumerate(
+    [(1.35, 0.84), (1.35, -0.84), (-1.25, 0.84), (-1.25, -0.84)])]
+car = group("Car", [body, *arches, cabin, roof, *lights, grille, *mirrors, *wheels])
+key(car, 1, location=(-40, -2, 0)); key(car, 240, location=(40, -2, 0))
+for w in wheels:
+    spin(w, "Y", turns=80 / (2 * math.pi * 0.34))
+camera(at=(-6.5, -5.5, 2.2), look=(0.4, 0, 0.6), lens=38, follow=car)
+"""
+BLENDER_EDIT = """A Blender window you made is open. Its scene now (names, positions, sizes, materials):
+{scene}
+If the request changes, adds to or removes from that scene ("it", "this", "the car", make it..., add..., remove...,
+faster, another colour, edit...), reply with an EDIT script whose first line is exactly # EDIT: it runs inside that
+open scene with the kit. Never clear it; find things with bpy.data.objects["Name"]; recolour with
+mat("<its material's name>", "#rrggbb"); remove with bpy.data.objects.remove(ob); new parts are made with the kit and
+parented to their group. If the request is for something else entirely, the first line is # NEW and you build it all
+from an empty scene."""
+# Inside Blender (--background): an empty scene, the kit, the model's script, a light and camera if it forgot them
 BLENDER_RUN = r"""
 import bpy, sys, traceback
 from mathutils import Vector
-src, out = sys.argv[sys.argv.index("--") + 1:][:2]
+src, out, kit = sys.argv[sys.argv.index("--") + 1:][:3]
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
 sc = bpy.context.scene
 sc.world = sc.world or bpy.data.worlds.new("World")
 bpy.context.preferences.edit.keyframe_new_interpolation_type = "LINEAR"
+g = {"__name__": "__main__"}
 try:
-    exec(compile(open(src, encoding="utf-8").read(), src, "exec"), {"__name__": "__main__"})
+    exec(open(kit, encoding="utf-8").read(), g)
+    exec(compile(open(src, encoding="utf-8").read(), src, "exec"), g)
     sc = bpy.context.scene
     bpy.context.view_layer.update()
     if not any(o.type == "LIGHT" for o in sc.objects):
@@ -7701,11 +8063,40 @@ try:
 except Exception:
     traceback.print_exc()
 """
-# When it opens: lit and coloured, seen through its camera, playing if it moves
+# In the window she opens: lit and coloured, seen through its camera, playing if it moves; and listening for
+# changes: a script dropped in its inbox runs inside the open scene (with the kit), is saved, and answers
 BLENDER_VIEW = r"""
-import bpy
+import bpy, os, sys, json, traceback
+_zk, _zb = sys.argv[sys.argv.index("--") + 1:][:2]
+_zg = {"__name__": "__main__"}
+exec(open(_zk, encoding="utf-8").read(), _zg)
+def _zehen_scene():
+    sc = bpy.context.scene
+    obs = [{"name": o.name, "type": o.type, "at": [round(v, 2) for v in o.matrix_world.translation],
+            "size": [round(v, 2) for v in o.dimensions], "parent": o.parent.name if o.parent else "",
+            "materials": [m.name for m in getattr(o.data, "materials", []) if m] if o.data else [],
+            "moves": bool(o.animation_data and o.animation_data.action)} for o in sc.objects]
+    with open(_zb + ".scene.json", "w", encoding="utf-8") as f:
+        json.dump({"objects": obs[:150], "frames": [sc.frame_start, sc.frame_end],
+                   "camera": sc.camera.name if sc.camera else ""}, f)
+def _zehen_inbox():
+    if os.path.exists(_zb + ".do.py"):
+        try:
+            code = open(_zb + ".do.py", encoding="utf-8").read()
+            os.remove(_zb + ".do.py")
+            exec(compile(code, "edit", "exec"), _zg)
+            with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
+                bpy.ops.wm.save_mainfile()
+            _zehen_scene()
+            res = "ZEHEN_OK"
+        except Exception:
+            res = traceback.format_exc()[-1500:]
+        with open(_zb + ".done.txt", "w", encoding="utf-8") as f:
+            f.write(res)
+    return 0.4
 def _zehen_view():
     sc = bpy.context.scene
+    _zehen_scene()
     for w in bpy.context.window_manager.windows:
         for a in w.screen.areas:
             if a.type == "VIEW_3D":
@@ -7717,8 +8108,19 @@ def _zehen_view():
                     with bpy.context.temp_override(window=w, area=a):
                         bpy.ops.screen.animation_play()
                 return None
+    return 0.5  # the window isn't drawn yet: look again
 bpy.app.timers.register(_zehen_view, first_interval=1.5)
+bpy.app.timers.register(_zehen_inbox, first_interval=2.0, persistent=True)
 """
+
+
+def blender_kit_file():
+    """The kit where Blender can read it (~/.zehen/blender_kit.py), rewritten when ZEHEN's own copy changes."""
+    p = DATA / "blender_kit.py"
+    if not p.exists() or p.read_text(encoding="utf-8") != BLENDER_KIT:
+        DATA.mkdir(exist_ok=True)
+        p.write_text(BLENDER_KIT, encoding="utf-8")
+    return p
 
 
 def find_blender():
@@ -7745,6 +8147,8 @@ DRAW_SHORT = ("\n\n(ZEHEN draws your reply in Paint: no image generation, plain 
               "To change your last drawing, send the whole new version: I repaint it.)")
 NEW_PICTURE = re.compile(r"\b(?:new|another|fresh|blank|separate|second)\s+(?:painting|picture|drawing|canvas|page|"
                          r"paint|one|sketch|image)\b")
+DRAW_HERE = re.compile(r"\b(?:in|on|into|onto|to)\s+(?:(?:this|that|the same|the current|the open|my)\s+(?:one|paint|painting|picture|drawing|canvas|page|image|sketch|window|file)|the\s+(?:paint|painting|picture|drawing|canvas|image|sketch))\b"
+                       r"|\b(?:in|on|into|onto|to)\s+(?:it|this|that)\s*$|\b(?:same|this|that|current)\s+(?:paint|painting|picture|drawing|canvas|sketch|image)\b|\bhere\b")
 DRAW_EDIT = re.compile(r"\b(?:make|change|add|remove|erase|delete|move|put|replace|recolou?r|colou?r|fill|bigger|"
                        r"smaller|larger|darker|brighter|redraw|fix|improve|better|more|less|instead|without)\b")
 BASIC_SHAPE = re.compile(r"\b(?:circle|circles|square|squares|rectangle|triangle|line|lines|arrow|star|oval|ellipse|"
@@ -12543,7 +12947,6 @@ class Tracker:
         text = last if isinstance(last, str) else next(c["text"] for c in last if c.get("type") == "text")
         first = len(msgs) <= 2
         name = BRAIN_NAMES[key]
-        mine = self.ai_chats.get(key) if not first else None
         prompt = ((BRAIN_BRIEF + f"(You are the {name} the user means: what they say to send or ask you is already "
                                  "here, with a picture of the screen if they mean something on it.)\n" + text)
                   if first else (text + BRAIN_NEXT))
@@ -12555,6 +12958,17 @@ class Tracker:
                 image.thumbnail((BRAIN_SHOT, BRAIN_SHOT))
             except Exception:
                 image = None
+        answer, h, job = self._app_ask(key, prompt, first, image, text)
+        self._brain_h = h
+        if first:
+            self._brain_front = bool(job.get("was_front"))
+        return answer
+
+    def _app_ask(self, key, prompt, first=True, image=None, text=None):
+        """One message into an AI app's own chat (or its tab in her browser), then its whole answer: a new chat when
+        first, else the one it had. Raises RuntimeError with what to say when it can't. -> (answer, window, job)."""
+        name = BRAIN_NAMES[key]
+        mine = self.ai_chats.get(key) if not first else None
         h = None if key in WEB_AI else (mine or {}).get("hwnd") or app_any_window(AI_APPS[key]["exe"])
         job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": prompt, "hwnd": h,
                "chat_title": (mine or {}).get("title"), "model": "", "phase": f"Asking {name}…" if first else "Checking…",
@@ -12569,7 +12983,7 @@ class Tracker:
             if err:
                 raise RuntimeError(job.get("say") or f"I couldn't reach {name} just now.")
             self._push_job_step(job, "Thinking…")
-            done, answer, h = self._await_ai(key, text, job)
+            done, answer, h = self._await_ai(key, text or prompt, job)
         finally:
             if self.ai_job is job:
                 self.ai_job = None
@@ -12581,10 +12995,7 @@ class Tracker:
         if not done or answer in (NO_CREDITS, WEB_EMPTY):
             raise RuntimeError(f"{name} didn't answer" + (": no credits left." if answer == NO_CREDITS else "."))
         self.ai_chats[key] = {"at": time.monotonic(), "title": window_text(h) if key == "antigravity" else None, "hwnd": h}
-        self._brain_h = h
-        if first:
-            self._brain_front = bool(job.get("was_front"))
-        return answer
+        return answer, h, job
 
     @staticmethod
     def _web_send(job, prompt, new_chat, image):
@@ -12605,7 +13016,7 @@ class Tracker:
         pick = self.cfg.get("ai_route", "hybrid")
         return pick if pick in have else next((k for k in BRAIN_APPS if k in have), None)
 
-    def _draw(self, script, new=False):
+    def _draw(self, script, new=False, here=False):
         """Draw a drawing script: pasted into Excalidraw when its tab is in front, else stroked into Paint (opened if
         needed) with the pencil, the buddy showing "Drawing". A fist or the pause button stops it between strokes."""
         if isinstance(script, list):
@@ -12621,7 +13032,7 @@ class Tracker:
             self._drawing, self._drawing_gen = True, gen
             self.painting = True  # the buddy paints at its easel meanwhile (and the edge glow keeps off the page)
             try:
-                out = self._draw_now(shapes, new)
+                out = self._draw_now(shapes, new, here)
             finally:
                 self._drawing = self.painting = False
         if not out.startswith("stopped"):
@@ -12629,51 +13040,112 @@ class Tracker:
         return out
 
     def _blender(self, what):
-        """A 3D model, scene or animation made the way a 3D artist would: the model writes a Blender script, Blender
-        builds it in the background (an error goes back to the model to fix, twice at most), it's saved in
-        ZEHEN-Projects\\Blender and opens in a Blender window of its own, playing when it moves. Never by pressing
-        Blender's keys: those land in the wrong mode and leave a mess in the user's own scene."""
-        exe = find_blender()
-        if not exe:
+        """A 3D model, scene or animation made the way a 3D artist would: the model writes a script with the 3D kit,
+        Blender builds it in the background (an error goes back to the model to fix, twice at most), it's saved in
+        ZEHEN-Projects\\Blender and opens in a Blender window of its own, playing when it moves. Asked to change it
+        ("make it blue", "add trees"), the change is made inside that open window and saved there: no new file.
+        Never by pressing Blender's keys: those land in the wrong mode and leave a mess in the user's own scene."""
+        if not find_blender():
             return "no 'Blender' on this PC: get it free from blender.org"
-        folder = Path.home() / "ZEHEN-Projects" / "Blender"
-        folder.mkdir(parents=True, exist_ok=True)
-        stem = folder / ("-".join(re.findall(r"[a-z0-9]+", what.lower())[:5]) + time.strftime("-%H%M%S"))
-        src, out = stem.with_name(stem.name + ".py"), stem.with_name(stem.name + ".blend")
+        live = self._blender_live()
         msg = f"Build: {what}\n(What the user said: {getattr(self, '_request', '') or what})"
-        last = getattr(self, "_blender_last", None)
-        if last and time.monotonic() - last[0] < 1800:  # "make the car red": a change to the scene just made
-            msg += f"\nThe scene made just before was built by this script; if this changes it, start from it:\n{last[1]}"
+        if live:
+            scene = ""
+            with contextlib.suppress(OSError, ValueError):
+                scene = json.dumps(json.loads(Path(live["box"] + ".scene.json").read_text(encoding="utf-8")))[:6000]
+            msg += "\n" + BLENDER_EDIT.format(scene=scene or "(not read yet)")
         msgs, err = [{"role": "system", "content": BLENDER_SYSTEM}, {"role": "user", "content": msg}], ""
         for _ in range(3):
             room = 7400 - sum(len(x["content"]) for x in msgs) // 3  # a free Groq minute holds about 8000 tokens
-            reply = chat(self.cfg, msgs, self._say, max_tokens=max(2500, min(6000, room)))
+            reply = self._heavy(msgs, max(2500, min(5000, room)))
             code = (f[1] if (f := re.search(r"```(?:python|py)?[^\n]*\n(.*?)```", reply, re.S)) else reply).strip()
-            src.write_text(code + "\n", encoding="utf-8")
-            try:
-                r = subprocess.run([exe, "--background", "--factory-startup", "--python-expr", BLENDER_RUN, "--",
-                                    str(src), str(out)], capture_output=True, encoding="utf-8", errors="replace",
-                                   timeout=180, creationflags=0x08000000)
-                log = r.stdout + r.stderr
-            except subprocess.TimeoutExpired:
-                log = "Blender timed out after 180 s: build it with fewer parts and subdivisions."
-            if ok := re.search(r"ZEHEN_OK (\d+) (\d+) (\d+) (True|False)", log):
-                self._blender_last = (time.monotonic(), code)
-                subprocess.Popen([exe, str(out), "--python-expr", BLENDER_VIEW], cwd=str(folder))
-
-                def front():  # its window to the front once it's up (Windows may open it behind)
-                    for _ in range(40):
-                        time.sleep(0.5)
-                        if self._front(re.escape(stem.name)):
-                            return
-                threading.Thread(target=front, daemon=True).start()
-                return (f"opened it in Blender: {ok[1]} objects"
-                        + (f", playing frames {ok[2]} to {ok[3]}" if ok[4] == "True" else "") + f", saved as {out}")
-            err = (log[log.find("Traceback"):] if "Traceback" in log else log)[-1500:]
+            ok, out = self._blender_apply(code, what, edit=bool(live and re.match(r"#\s*EDIT\b", code)))
+            if ok:
+                return out
+            err = out
             trace("blender", err[-300:])
             msgs += [{"role": "assistant", "content": reply},
                      {"role": "user", "content": f"Blender stopped with this error:\n{err}\nSend the whole fixed script."}]
         return "Sorry, Blender couldn't build that one. | " + err[-300:]
+
+    def _blender_live(self):
+        """The Blender window she opened last, while it's still open (it listens for changes); else None."""
+        live = getattr(self, "_blender_win", None)
+        return live if live and live["proc"].poll() is None else None
+
+    def _blender_apply(self, code, what="scene", edit=False):
+        """Run a 3D-kit script: edit=True runs it inside the open window she made (saved there), else it's built
+        anew in the background and opened in a window of its own. -> (worked, what to say or the error)."""
+        exe, kit = find_blender(), str(blender_kit_file())
+        if edit and (live := self._blender_live()):
+            box = live["box"]
+            with contextlib.suppress(OSError):
+                os.remove(box + ".done.txt")
+            Path(box + ".tmp").write_text(code + "\n", encoding="utf-8")
+            os.replace(box + ".tmp", box + ".do.py")  # whole, or not there: it never runs half a script
+            for _ in range(360):  # 90 s: a big change takes Blender a while
+                time.sleep(0.25)
+                with contextlib.suppress(OSError):
+                    done = Path(box + ".done.txt").read_text(encoding="utf-8")
+                    os.remove(box + ".done.txt")
+                    if done.startswith("ZEHEN_OK"):
+                        self._front(re.escape(live["stem"]))
+                        return True, f"changed it in Blender, saved in {live['blend']}"
+                    return False, done
+                if live["proc"].poll() is not None:
+                    break
+            return False, "That Blender window closed or didn't answer: build it again as # NEW."
+        folder = Path.home() / "ZEHEN-Projects" / "Blender"
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = folder / ("-".join(re.findall(r"[a-z0-9]+", what.lower())[:5]) + time.strftime("-%H%M%S"))
+        src, out = stem.with_name(stem.name + ".py"), stem.with_name(stem.name + ".blend")
+        src.write_text(code + "\n", encoding="utf-8")
+        try:
+            r = subprocess.run([exe, "--background", "--factory-startup", "--python-expr", BLENDER_RUN, "--",
+                                str(src), str(out), kit], capture_output=True, encoding="utf-8", errors="replace",
+                               timeout=180, creationflags=0x08000000)
+            log = r.stdout + r.stderr
+        except subprocess.TimeoutExpired:
+            log = "Blender timed out after 180 s: build it with fewer parts and subdivisions."
+        if not (ok := re.search(r"ZEHEN_OK (\d+) (\d+) (\d+) (True|False)", log)):
+            return False, (log[log.find("Traceback"):] if "Traceback" in log else log)[-1500:]
+        (DATA / "blender").mkdir(parents=True, exist_ok=True)
+        box = str(DATA / "blender" / stem.name)  # its inbox, answers and scene list: ZEHEN's, not in your folder
+        proc = subprocess.Popen([exe, str(out), "--python-expr", BLENDER_VIEW, "--", kit, box], cwd=str(folder))
+        self._blender_win = {"proc": proc, "stem": stem.name, "box": box, "blend": str(out)}
+
+        def front():  # its window to the front once it's up (Windows may open it behind)
+            for _ in range(40):
+                time.sleep(0.5)
+                if self._front(re.escape(stem.name)):
+                    return
+        threading.Thread(target=front, daemon=True).start()
+        return True, (f"opened it in Blender: {ok[1]} objects"
+                      + (f", playing frames {ok[2]} to {ok[3]}" if ok[4] == "True" else "") + f", saved as {out}")
+
+    def _heavy(self, msgs, max_tokens=4000):
+        """A long piece of writing (a whole 3D script). The AI you picked for big jobs writes it in its own app or
+        browser tab (more room, no free-minute limit; see heavy_brain); a fix continues that same chat, so it knows
+        its script. ZEHEN only, none of them here, or no answer from it: your AI service's key writes it."""
+        first = len(msgs) <= 2
+        if first:
+            self._heavy_key = heavy_brain(self.cfg.get("ai_route", "hybrid"), self.ai_have())
+        key = getattr(self, "_heavy_key", None)
+        if key:
+            prompt = ("\n\n".join(m["content"] for m in msgs if isinstance(m.get("content"), str)) if first
+                      else msgs[-1]["content"]) + HEAVY_ASK
+            self._say(f"Asking {BRAIN_NAMES[key]} to write it")
+            h, job = None, {}
+            try:
+                answer, h, job = self._app_ask(key, prompt, first)
+                return answer
+            except RuntimeError as e:
+                self._heavy_key = None  # its fixes come from the key too, from the whole conversation
+                self._say(f"{e} I'll write it myself.")
+            finally:
+                if h and h in GHOST:  # the app comes back where it was
+                    ghost(h, False, bottom=not job.get("was_front", False))
+        return chat(self.cfg, msgs, self._say, max_tokens=max_tokens)
 
     def _ready(self, run, desc, no):
         """Something is filled in and waiting: it goes only when you say yes (send it / call / save), within 2 min."""
@@ -12934,7 +13406,8 @@ class Tracker:
         pyautogui.press("delete")
         return "Cleared. Say undo if you want it back."
 
-    def _draw_now(self, shapes, new=False):
+    def _draw_now(self, shapes, new=False, here=False):
+        """here: "in this picture": drawn onto the Paint canvas as it is (yours or hers), never wiped or replaced."""
         self._say("Getting the canvas ready", 0.0)  # the pill stays busy from the answer to the first stroke
         h = u32.GetForegroundWindow()
         if "excalidraw" in window_text(h).lower():
@@ -13001,7 +13474,7 @@ class Tracker:
         if not u32.IsZoomed(h):  # a new Paint window opens small, its page half out of sight and its colours folded
             u32.ShowWindow(h, 3)  # SW_MAXIMIZE: the whole page and all 20 colours where she reads them
             time.sleep(0.8)
-        if h == mine and not new:  # her own last drawing: wiped first, so the canvas is measured whole
+        if h == mine and not new and not here:  # her own last drawing: wiped first, so the canvas is measured whole
             pyautogui.hotkey("ctrl", "a")
             pyautogui.press("delete")
             time.sleep(0.3)
@@ -13014,7 +13487,7 @@ class Tracker:
                 ImageDraw.Draw(look).rectangle([x0 - canvas[0], y0 - canvas[1], x1 - canvas[0], y1 - canvas[1]],
                                                fill=255)
             blank = np.asarray(look).min() > 245
-        if not blank and not (h == mine and not new and canvas):  # something of yours is in there: never draw over it, use a fresh Paint window
+        if not blank and not here and not (h == mine and not new and canvas):  # something of yours is in there: never draw over it, use a fresh Paint window
             before = set(app_windows("mspaint.exe"))
             m = search_apps(self.apps, "Paint", 1)
             if not m:
@@ -13428,7 +13901,7 @@ class Tracker:
             if job.get("draw") and parse_draw(answer):
                 if self.ai_job is job:
                     self.ai_job = None
-                out = self._draw(answer, new=bool(NEW_PICTURE.search(fold(request))))
+                out = self._draw(answer, new=bool(NEW_PICTURE.search(fold(request))), here=bool(DRAW_HERE.search(fold(request))))
                 self._say("Stopped." if out.startswith("stopped") else "✓ " + out)
                 if self.voice and self.cfg.get("speak_back", "smart") == "always":
                     self.voice.say("Done. " + out.capitalize() + ".")
@@ -13443,7 +13916,7 @@ class Tracker:
                 if len(parse_draw(mine)) >= 3:
                     if self.ai_job is job:
                         self.ai_job = None
-                    out = self._draw(mine, new=bool(NEW_PICTURE.search(fold(request))))
+                    out = self._draw(mine, new=bool(NEW_PICTURE.search(fold(request))), here=bool(DRAW_HERE.search(fold(request))))
                     self._say("Stopped." if out.startswith("stopped") else "✓ " + out)
                     return
             summary = spoken_summary(answer, job.get("sent", "")) or (
@@ -13532,8 +14005,9 @@ class Tracker:
         if kind == "blender":
             return self._blender(v)
         if kind == "draw":
+            here = bool(DRAW_HERE.search(fold(getattr(self, "_request", ""))))  # "in this picture": added to it
             if (len(parse_draw(v)) < 12 and getattr(self, "_request", "") and not getattr(self, "_brain_active", None)
-                    and not BASIC_SHAPE.search(fold(self._request))):  # "a perfect circle" stays one circle
+                    and not here and not BASIC_SHAPE.search(fold(self._request))):  # "a perfect circle" stays one
                 try:
                     better = chat(self.cfg, [{"role": "system", "content": DRAW_SYSTEM},
                                              {"role": "user", "content": "Draw: " + self._request}], self._say)
@@ -13541,7 +14015,7 @@ class Tracker:
                         v = better
                 except Exception:
                     pass  # the plan's own sketch is still drawn
-            return self._draw(v, new=bool(NEW_PICTURE.search(fold(getattr(self, "_request", "")))))
+            return self._draw(v, new=bool(NEW_PICTURE.search(fold(getattr(self, "_request", "")))), here=here)
         if kind == "look":  # brain mode: the app wants to see the screen; it gets a picture with the next round
             self._brain_look = True
             return "screenshot attached next round"
@@ -22826,7 +23300,11 @@ def selftest():
     assert parse_plan('{"say": "x", "do": [{"powershell": "dir"}], "done": false}')[2] is False
     assert len(parse_plan('{"do": [' + ", ".join(['{"type": "a"}'] * 8) + "]}")[1]) == 5
     assert parse_plan('{"say": "x", "do": [{"blender": "a red car"}], "done": true}')[1] == [{"blender": "a red car"}]
-    assert compile(BLENDER_RUN, "run", "exec") and compile(BLENDER_VIEW, "view", "exec") and isinstance(find_blender(), str)
+    assert all(compile(c, "b", "exec") for c in (BLENDER_RUN, BLENDER_VIEW, BLENDER_KIT)) and isinstance(find_blender(), str)
+    assert "loft(" in BLENDER_SYSTEM and "{scene}" in BLENDER_EDIT and "def wheel(" in BLENDER_KIT
+    assert heavy_brain("zehen", {"claude"}) is None and heavy_brain("claude", {"claude"}) == "claude"
+    assert heavy_brain("chatgpt", {"claude"}) is None and heavy_brain("hybrid", {"claude", "antigravity"}) == "antigravity"
+    assert heavy_brain("hybrid", {"gemini"}) == "gemini" and heavy_brain("hybrid", set()) is None
     assert run_powershell("Write-Output hello") == "hello"
     fake = SimpleNamespace(tokenizer=SimpleNamespace(phonemize=lambda t, lang: f"<{lang}:{t.strip()}>"))
     assert tts_phonemes(fake, "I'm नूर. Say Zehen!") == "<en-us:I'm> <hi:नूर> <en-us:. Say> <hi:ज़ेहेन> <en-us:!>"
@@ -23109,6 +23587,8 @@ def selftest():
     assert not is_hallucination("Open Chrome and play some music", 1.8) and not is_hallucination("make it bigger, make it bigger", 1.4)
     assert real_escape(0x1B, 0) and not real_escape(0x1B, 0x10) and not real_escape(0x41, 0)  # only your own Esc
     assert NEW_PICTURE.search("paint a new picture of a cat") and not NEW_PICTURE.search("make the sun bigger")
+    assert DRAW_HERE.search("add a sun in this picture") and DRAW_HERE.search("draw a cat here")
+    assert not DRAW_HERE.search("draw a car on the road") and not DRAW_HERE.search("add a moon to the sky")
     assert ai_route("make the sun bigger", "antigravity", ("claude", "antigravity"), drew_recently=True)[0] == "antigravity"
     from PIL import Image as _Bi, ImageDraw as _Bd
     board = _Bi.new("RGB", (1200, 800), "white")

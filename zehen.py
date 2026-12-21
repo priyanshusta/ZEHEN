@@ -476,6 +476,8 @@ _MCP_LEFT = mcp_bridge() if __name__ == "__main__" and sys.argv[1:2] == ["--mcp"
 
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")  # else camera open takes ~20 s on Windows
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")  # numpy reserved ~30 MB per CPU thread (364 MB on 12) for maths she never does
+os.environ.setdefault("CT2_USE_MKL", "0")  # Whisper on Intel MKL committed 1 GB more per model (2.2 GB with Hindi's) and
+# held 32 MB more RAM, for 48 ms quicker: oneDNN hears the same words (56 of 56 commands)
 def dll_version(path):
     """A DLL's file version, (major, minor, build, revision), or None when it isn't there."""
     try:

@@ -22,6 +22,7 @@ import datetime
 import ctypes
 import difflib
 import hashlib
+import http.client
 import io
 import itertools
 import atexit
@@ -2812,6 +2813,138 @@ def tts_phonemes(tts, text):
                         for p in re.findall(r"[\u0900-\u097f]+|[^\u0900-\u097f]+", text) if p.strip())
 
 
+_NET_POOL, _NET_LOCK, _NET_BLOCKED = {}, threading.Lock(), {}  # host -> [(idle connection, since)]; host -> until
+NET_BLOCKED_MSG = "the AI service turns this network away (a VPN, or a region it doesn't serve)"
+
+
+def net_blocked(url):
+    """True for five minutes after the service turned this network away (403 "Access denied ... network settings": a
+    VPN, or a region it doesn't serve): her own ear and brain answer at once, instead of asking it again and waiting
+    to be refused."""
+    return _NET_BLOCKED.get(urllib.parse.urlsplit(url).netloc, 0) > time.monotonic()
+
+
+def _net_conn(u, timeout):
+    return (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.netloc, timeout=timeout)
+
+
+def http_post(url, body, headers, timeout):
+    """POST: the reply's bytes. The connection stays open for the next call to the same service: a new one costs a
+    TLS handshake every time (measured to Groq: 873 ms a request, against 232 ms on a kept one), twice a spoken
+    command. Fails as urlopen does (HTTPError, URLError, TimeoutError), so callers handle both alike. Behind a
+    proxy it is urlopen."""
+    u = urllib.parse.urlsplit(url)
+    if urllib.request.getproxies().get(u.scheme):
+        with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=timeout) as r:
+            return r.read()
+    path = (u.path or "/") + ("?" + u.query if u.query else "")
+    for again in (True, False):
+        conn = None
+        with _NET_LOCK:
+            idle = _NET_POOL.setdefault(u.netloc, [])
+            while idle and conn is None:
+                c, since = idle.pop()
+                if time.monotonic() - since < 50:
+                    conn = c
+                else:
+                    c.close()  # (an idle minute: the service has likely let it go)
+        kept = conn is not None
+        conn = conn or _net_conn(u, timeout)
+        try:
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
+            conn.request("POST", path, body, headers)
+            r = conn.getresponse()
+            data = r.read()
+        except TimeoutError:
+            conn.close()
+            raise
+        except (http.client.HTTPException, OSError) as e:
+            conn.close()
+            if again and kept:
+                continue  # the service closed it while it sat idle: once more, on a new one
+            raise urllib.error.URLError(e) from e
+        if r.will_close:
+            conn.close()
+        else:
+            with _NET_LOCK:
+                _NET_POOL.setdefault(u.netloc, []).append((conn, time.monotonic()))
+        if r.status >= 400:
+            if r.status == 403 and b"network" in data.lower():
+                _NET_BLOCKED[u.netloc] = time.monotonic() + 300
+            raise urllib.error.HTTPError(url, r.status, r.reason, r.headers, io.BytesIO(data))
+        return data
+
+
+def net_warm(url):
+    """Open the connection to the service before the call needs it, handshake and all: started when she hears her
+    name, it is ready by the time you finish talking."""
+    u = urllib.parse.urlsplit(url)
+    if net_blocked(url) or urllib.request.getproxies().get(u.scheme):
+        return
+    with _NET_LOCK:
+        if any(time.monotonic() - since < 40 for _, since in _NET_POOL.get(u.netloc, [])):
+            return
+    c = _net_conn(u, 5)
+    try:
+        c.connect()
+    except OSError:
+        return c.close()
+    with _NET_LOCK:
+        _NET_POOL.setdefault(u.netloc, []).append((c, time.monotonic()))
+
+
+def _selftest_net():
+    """Kept connections are reused, a closed one is replaced, errors come back as urlopen's, and a network the
+    service turns away is remembered."""
+    import http.server
+    conns = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            conns.append(1)
+            super().setup()
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            code, out = (403, b'{"error":"Access denied. Please check your network settings."}') \
+                if self.path == "/away" else (200, b"ok")
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(out)))
+            if self.path == "/bye":
+                self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        assert http_post(base + "/a", b"x", {}, 5) == b"ok" and http_post(base + "/b", b"y", {}, 5) == b"ok"
+        assert len(conns) == 1  # the second call went over the first one's connection
+        assert http_post(base + "/bye", b"z", {}, 5) == b"ok" and http_post(base + "/c", b"", {}, 5) == b"ok"
+        assert len(conns) == 2  # the service said it was closing: a new one
+        with _NET_LOCK:
+            _NET_POOL[urllib.parse.urlsplit(base).netloc][-1][0].sock.close()  # gone while idle
+        assert http_post(base + "/d", b"", {}, 5) == b"ok" and len(conns) == 3
+        try:
+            http_post(base + "/away", b"", {}, 5)
+            raise AssertionError("a 403 must raise")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403 and net_blocked(base)
+        _NET_BLOCKED.clear()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        with _NET_LOCK:
+            for c, _ in _NET_POOL.pop(urllib.parse.urlsplit(base).netloc, []):
+                c.close()
+
+
 def llm_endpoint(cfg):
     """(base_url, model, key) from the config or env, or None: then the offline model answers."""
     c = cfg.get("llm", {})
@@ -2870,15 +3003,16 @@ def verify_key(key, provider="Auto-detect", base_url="", model=""):
         out["message"] = ("Couldn't tell which service that key is for. Pick one from the list, or choose Custom and "
                           "enter its address and model.")
         return out
-    req = urllib.request.Request(url.rstrip("/") + "/chat/completions", json.dumps(
-        {"model": mdl, "max_tokens": 8, "messages": [{"role": "user", "content": "Reply with the single word OK"}]}
-    ).encode(), {"Content-Type": "application/json", "Authorization": "Bearer " + key, "User-Agent": "ZEHEN"})
     try:
-        with urllib.request.urlopen(req, timeout=25) as r:
-            json.load(r)["choices"][0]
+        json.loads(http_post(url.rstrip("/") + "/chat/completions", json.dumps(
+            {"model": mdl, "max_tokens": 8, "messages": [{"role": "user", "content": "Reply with the single word OK"}]}
+        ).encode(), {"Content-Type": "application/json", "Authorization": "Bearer " + key, "User-Agent": "ZEHEN"},
+            25))["choices"][0]
         out.update(ok=True, message=f"Verified: {label} answered with {mdl}.")
     except urllib.error.HTTPError as e:
-        out["message"] = {401: f"{label} rejected this key.", 403: f"{label} rejected this key.",
+        out["message"] = {401: f"{label} rejected this key.", 403: f"{label} turns this network away (a VPN, or a "
+                          "region it doesn't serve). The key may be fine." if net_blocked(url) else
+                          f"{label} rejected this key.",
                           404: f"The key may be fine, but {label} has no model called '{mdl}'. Set another.",
                           410: f"The key may be fine, but {label} retired the model '{mdl}'. Set another.",
                           429: ""}.get(e.code, f"{label} replied with error {e.code}.")
@@ -4277,15 +4411,13 @@ def chat(cfg, messages, note=lambda s, frac=None: None):
         return _chat_local(messages, note)
     url, model, key = ep
     seer = VISION_MODELS.get(provider_of(key, cfg.get("llm", {})))
-    if seer and seer != model and _has_image(messages):  # a screenshot: the model that can see it reads it
-        try:
-            req = urllib.request.Request(url.rstrip("/") + "/chat/completions", json.dumps(
+    if seer and seer != model and _has_image(messages) and not net_blocked(url):  # a screenshot: the model that
+        try:  # can see it reads it
+            text = re.sub(r"<think>.*?</think>", "", json.loads(http_post(url.rstrip("/") + "/chat/completions", json.dumps(
                 {"model": seer, "temperature": 0.1, "max_tokens": 1200, "reasoning_effort": "none",
                  "messages": messages}).encode(),
-                {"Content-Type": "application/json", "Authorization": "Bearer " + key, "User-Agent": "ZEHEN"})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                text = re.sub(r"<think>.*?</think>", "", json.load(r)["choices"][0]["message"].get("content") or "",
-                              flags=re.S).strip()
+                {"Content-Type": "application/json", "Authorization": "Bearer " + key, "User-Agent": "ZEHEN"},
+                30))["choices"][0]["message"].get("content") or "", flags=re.S).strip()
             if text:
                 return text
         except Exception:
@@ -4296,13 +4428,13 @@ def chat(cfg, messages, note=lambda s, frac=None: None):
         body["reasoning_effort"] = "low"
     try:
         try:
+            if net_blocked(url):
+                raise RuntimeError(NET_BLOCKED_MSG)  # refused a moment ago: not asked again for five minutes
             for _ in range(3):
-                req = urllib.request.Request(url.rstrip("/") + "/chat/completions", json.dumps(body).encode(), {
-                    "Content-Type": "application/json", "Authorization": "Bearer " + key,
-                    "User-Agent": "ZEHEN"})  # Cloudflare in front of some providers rejects Python's default agent
                 try:
-                    with urllib.request.urlopen(req, timeout=30) as r:
-                        text = json.load(r)["choices"][0]["message"].get("content") or ""
+                    text = json.loads(http_post(url.rstrip("/") + "/chat/completions", json.dumps(body).encode(), {
+                        "Content-Type": "application/json", "Authorization": "Bearer " + key,
+                        "User-Agent": "ZEHEN"}, 30))["choices"][0]["message"].get("content") or ""
                     if not text.strip():
                         raise RuntimeError("the AI sent back an empty answer")
                     return text
@@ -4312,6 +4444,8 @@ def chat(cfg, messages, note=lambda s, frac=None: None):
                         del body["reasoning_effort"]
                     elif e.code == 400 and body["messages"] != _text_only(body["messages"]):  # it can't take pictures
                         body["messages"] = _text_only(body["messages"])
+                    elif e.code == 403 and net_blocked(url):
+                        raise RuntimeError(NET_BLOCKED_MSG)
                     else:
                         raise RuntimeError({401: "key rejected: paste a new one", 403: "key rejected: paste a new one",
                                             404: "that model is gone: set another in .zehen.json",
@@ -8317,7 +8451,7 @@ def cloud_ears(cfg):
     """True when the key's service hears for her (Groq or OpenAI Whisper): the PC's own Whisper is only a spare."""
     ep = llm_endpoint(cfg)
     return bool(ep) and (ep[2].startswith("gsk_") or "groq.com" in ep[0] or "api.openai.com" in ep[0]
-                         or (ep[2].startswith("sk-") and not ep[2].startswith("sk-or-")))
+                         or (ep[2].startswith("sk-") and not ep[2].startswith("sk-or-"))) and not net_blocked(ep[0])
 
 
 def whisper(cfg, pcm):
@@ -8342,12 +8476,10 @@ def whisper(cfg, pcm):
             + field("prompt", "Zehen, Claude, Antigravity.")  # names only: a sentence here came back as a phantom
             + f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
               'Content-Type: audio/wav\r\n\r\n'.encode() + wav.getvalue() + f"\r\n--{b}--\r\n".encode())
-    req = urllib.request.Request(url.rstrip("/") + "/audio/transcriptions", body, {
-        "Content-Type": "multipart/form-data; boundary=" + b, "Authorization": "Bearer " + key,
-        "User-Agent": "ZEHEN"})
     try:
-        with urllib.request.urlopen(req, timeout=8) as r:
-            text = r.read().decode().strip()
+        text = http_post(url.rstrip("/") + "/audio/transcriptions", body, {
+            "Content-Type": "multipart/form-data; boundary=" + b, "Authorization": "Bearer " + key,
+            "User-Agent": "ZEHEN"}, 8).decode().strip()
     except Exception as e:
         trace("cloud ear failed, the PC's own hears it:", repr(e)[:120])
         return ""
@@ -8553,7 +8685,10 @@ class Voice:
         threading.Thread(target=self.speak, args=(text,), daemon=True).start()
 
     def _prewarm(self):
-        for load in ((tts_engine,) if cloud_ears(self.cfg) else (lambda: stt_engine(self.cfg), tts_engine)):
+        if ep := llm_endpoint(self.cfg):  # the cloud's connection opens while you talk (its handshake, off the wait)
+            threading.Thread(target=net_warm, args=(ep[0],), daemon=True).start()
+        cloud = cloud_ears(self.cfg) and not _NET_BLOCKED  # turned away once: the PC's ear stands by as well
+        for load in ((tts_engine,) if cloud else (lambda: stt_engine(self.cfg), tts_engine)):
             try:
                 load()
             except Exception:
@@ -19440,17 +19575,21 @@ def selftest():
     assert "NOTFOUND" in qc("open jupyter notebook")[1][0]["powershell"] and qc("jupiter notebook")[1] and qc("install jupyter")[1]
     class Fake429(urllib.error.HTTPError):
         def __init__(self): super().__init__("u", 429, "limit", {}, None)
-    real_open, real_local = urllib.request.urlopen, globals()["local_llm"]
+    real_post, real_local = http_post, globals()["local_llm"]
+
+    def via(fake):  # the calls go to fake(Request) as they would to urlopen: nothing leaves the PC
+        globals()["http_post"] = lambda url, body, headers, timeout: fake(urllib.request.Request(url, body, headers),
+                                                                          timeout=timeout).read()
     reply_obj = SimpleNamespace(create_chat_completion=lambda **kw: {"choices": [{"message": {"content": "offline answer"}}]})
     def dead(*a, **k): raise Fake429()
-    urllib.request.urlopen = dead
+    via(dead)
     globals()["local_llm"] = lambda note=None, load=True: reply_obj
     try:
         keyed = {"llm": {"api_key": "gsk_" + "x" * 30}}
         assert chat(keyed, [{"role": "user", "content": "hi"}]) == "offline answer"  # rate-limited key: offline takes over
         assert chat({}, [{"role": "user", "content": "hi"}]) == "offline answer"      # no key at all: offline
     finally:
-        urllib.request.urlopen, globals()["local_llm"] = real_open, real_local
+        globals()["http_post"], globals()["local_llm"] = real_post, real_local
     import io as _io
     class Resp(_io.BytesIO):
         __enter__ = lambda self: self
@@ -19461,7 +19600,7 @@ def selftest():
         if "bad" in req.headers.get("Authorization", ""):
             raise urllib.error.HTTPError(req.full_url, 401, "no", {}, None)
         return Resp(b'{"choices": [{"message": {"content": "OK"}}]}')
-    urllib.request.urlopen = fake_open
+    via(fake_open)
     try:
         good = verify_key("AIza" + "x" * 30)
         assert good["ok"] and good["provider"] == "Gemini" and "generativelanguage" in seen_urls[-1], good
@@ -19480,7 +19619,7 @@ def selftest():
             if "reasoning_effort" in b or any(isinstance(m["content"], list) for m in b["messages"]):
                 raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, None)
             return Resp(b'{"choices": [{"message": {"content": "{\\"say\\": \\"hi\\"}"}}]}')
-        urllib.request.urlopen = strict
+        via(strict)
         pic = [{"role": "user", "content": [{"type": "text", "text": "what's this"},
                                             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA"}}]}]
         key = {"llm": {"api_key": "sk-" + "x" * 30}}
@@ -19488,7 +19627,7 @@ def selftest():
         assert isinstance(sent[-1]["messages"][0]["content"], str)  # answered in words when it can't see
         sent.clear()
         assert chat(key, [{"role": "user", "content": "hi"}]) and len(sent) == 1  # remembered: no wasted request
-        urllib.request.urlopen = lambda req, timeout=0: Resp(b'{"choices": [{"message": {"content": null}}]}')
+        via(lambda req, timeout=0: Resp(b'{"choices": [{"message": {"content": null}}]}'))
         notes = []
         try:
             chat({"llm": {"api_key": "gsk_" + "x" * 30}}, [{"role": "user", "content": "hi"}], lambda m, f=None: notes.append(m))
@@ -19497,7 +19636,7 @@ def selftest():
         assert notes and "empty answer" in notes[0]  # an empty reply falls back instead of failing silently
         _NO_EFFORT.clear()
     finally:
-        urllib.request.urlopen = real_open
+        globals()["http_post"] = real_post
     dt = Tracker(None, {}, start=False)
     typed = []
     real_w, real_p = pyautogui.write, pyautogui.press

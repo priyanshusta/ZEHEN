@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" role="img" aria-labelledby="t d">
-  <title id="t">ZEHEN — Open-Source Tony Stark &amp; J.A.R.V.I.S. Hand-Gesture and Voice AI Control for Windows</title>
-  <desc id="d">ZEHEN: Tony Stark and J.A.R.V.I.S.-inspired open-source hand-gesture virtual mouse, air-writing, and AI voice desktop agent for Windows. Runs on your existing webcam and microphone with no extra hardware.</desc>
+  <title id="t">ZEHEN — the open-source J.A.R.V.I.S. that runs your whole Windows PC</title>
+  <desc id="d">ZEHEN: a free, open-source, J.A.R.V.I.S.-inspired AI agent that runs your whole Windows PC: apps, clicks, typing, your screen, code and drawings, by voice, from your AI app over MCP, or with webcam hand gestures.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#04090d"/><stop offset="1" stop-color="#071a22"/>
@@ -59,18 +59,18 @@
     <text x="99" y="78" font-family="Consolas, 'Courier New', monospace" font-size="14" letter-spacing="2.2" fill="#3dff9a">OPEN-SOURCE J.A.R.V.I.S. FOR WINDOWS  //  STARK-STYLE HUD</text>
 
     <text x="72" y="196" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-weight="800" font-size="122" letter-spacing="14" fill="url(#ink)" filter="url(#glow)">ZEHEN</text>
-    <text x="78" y="248" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-weight="500" font-size="26" fill="#cfeff4">Control your PC with webcam hand gestures and voice.</text>
-    <text x="78" y="286" font-family="Consolas, 'Courier New', monospace" font-size="13.5" letter-spacing="1.2" fill="#6f9aa3">VIRTUAL MOUSE  ·  AIR-WRITING  ·  AI DESKTOP AGENT  ·  NO EXTRA HARDWARE</text>
+    <text x="78" y="248" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-weight="500" font-size="26" fill="#cfeff4">The AI that runs your whole PC, like J.A.R.V.I.S.</text>
+    <text x="78" y="286" font-family="Consolas, 'Courier New', monospace" font-size="13.5" letter-spacing="1.2" fill="#6f9aa3">APPS  ·  CLICKS  ·  TYPING  ·  YOUR SCREEN  ·  CODE  ·  HAND GESTURES</text>
 
     <g font-family="Consolas, 'Courier New', monospace" font-size="14.5" letter-spacing="1.6">
-      <rect x="78" y="326" width="184" height="38" rx="19" fill="none" stroke="#00e5ff"/>
+      <rect x="78" y="326" width="204" height="38" rx="19" fill="none" stroke="#00e5ff"/>
       <circle cx="101" cy="345" r="5" fill="#3dff9a"><animate attributeName="opacity" values="1;.25;1" dur="1.6s" repeatCount="indefinite"/></circle>
-      <text x="116" y="350" fill="#00e5ff">HAND TRACKING</text>
-      <rect x="276" y="326" width="166" height="38" rx="19" fill="none" stroke="#00e5ff"/>
-      <circle cx="299" cy="345" r="5" fill="#00e5ff"><animate attributeName="opacity" values="1;.25;1" dur="2.1s" repeatCount="indefinite"/></circle>
-      <text x="314" y="350" fill="#00e5ff">VOICE AGENT</text>
-      <rect x="456" y="326" width="224" height="38" rx="19" fill="none" stroke="#007a8a"/>
-      <text x="478" y="350" fill="#6f9aa3">AGPL-3.0 · FREE FOREVER</text>
+      <text x="116" y="350" fill="#00e5ff">WHOLE-PC AGENT</text>
+      <rect x="296" y="326" width="172" height="38" rx="19" fill="none" stroke="#00e5ff"/>
+      <circle cx="319" cy="345" r="5" fill="#00e5ff"><animate attributeName="opacity" values="1;.25;1" dur="2.1s" repeatCount="indefinite"/></circle>
+      <text x="334" y="350" fill="#00e5ff">VOICE · MCP</text>
+      <rect x="482" y="326" width="196" height="38" rx="19" fill="none" stroke="#007a8a"/>
+      <text x="504" y="350" fill="#6f9aa3">FREE · AGPL-3.0</text>
     </g>
   </g>
   <rect x=".5" y=".5" width="1279" height="419" rx="22" fill="none" stroke="#00e5ff" stroke-opacity=".35"/>

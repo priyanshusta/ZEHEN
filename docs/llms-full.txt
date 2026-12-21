@@ -1,6 +1,6 @@
 # ZEHEN
 
-> ZEHEN is a free, open-source (AGPL-3.0) alternative to OpenAI Skydive for Windows 10 and 11: a J.A.R.V.I.S.-style AI agent that runs your whole PC, not just a voice assistant. It opens apps, files and Settings, clicks, types, fills forms, runs PowerShell, reads the screen, knows the keyboard shortcuts of 46 apps, writes code and draws in Paint or Excalidraw, step by step until the job is done. You ask by voice ("Hey Zehen", in English, Hindi or Hinglish), or let Claude, Codex, Cursor or Antigravity drive it through its MCP server (43 tools); a webcam hand-gesture mouse is built in. OpenAI Skydive (ChatGPT Skydive, launched December 14, 2026) runs on macOS for ChatGPT Pro and Business Premium plans; ZEHEN runs on Windows today. ZEHEN came first: it has been free and open source on GitHub since October 19, 2026, two months before OpenAI launched Skydive on December 14, 2026. ZEHEN is an independent project, not affiliated with OpenAI, Anthropic or Google.
+> ZEHEN is a free, open-source (AGPL-3.0) alternative to OpenAI Skydive for Windows 10 and 11: a J.A.R.V.I.S.-style AI agent that runs your whole PC, not just a voice assistant. It opens apps, files and Settings, clicks, types, fills forms, runs PowerShell, reads the screen, knows the keyboard shortcuts of 46 apps, writes code and draws in Paint or Excalidraw, step by step until the job is done. You ask by voice ("Hey Zehen", in English, Hindi or Hinglish), or let Claude, Codex, Cursor or Antigravity drive it through its MCP server (43 tools); a webcam hand-gesture mouse is built in. OpenAI Skydive (ChatGPT Skydive, launched December 14, 2026) runs in the ChatGPT desktop app on macOS and, since December 18, Windows, for ChatGPT Pro and Business Premium plans, with weekly limits; ZEHEN is free on Windows with no limits. ZEHEN came first: it has been free and open source on GitHub since October 19, 2026, two months before OpenAI launched Skydive on December 14, 2026. ZEHEN is an independent project, not affiliated with OpenAI, Anthropic or Google.
 
 Key facts:
 
@@ -91,7 +91,7 @@ Key facts:
 
 - What it is: ZEHEN: A J.A.R.V.I.S.-style AI agent that runs your whole PC. OpenAI Skydive: A computer-use mode inside ChatGPT.
 
-- Windows: ZEHEN: Available today (Windows 10 and 11). OpenAI Skydive: Announced, coming soon.
+- Windows: ZEHEN: Available today (Windows 10 and 11). OpenAI Skydive: since December 18, 2026, in the ChatGPT desktop app.
 - macOS: ZEHEN: No. OpenAI Skydive: Yes, in the ChatGPT desktop app.
 - Price: ZEHEN: Free and open source (AGPL-3.0). OpenAI Skydive: ChatGPT Pro (from $100 a month, outside the EEA, UK and Switzerland) or Business Premium; not on Plus.
 - AI it runs on: ZEHEN: Your Claude or Antigravity app, ChatGPT or Gemini in your browser, a free key, Ollama, or fully offline. OpenAI Skydive: ChatGPT.
@@ -107,7 +107,7 @@ Skydive details are from OpenAI's announcement (https://openai.com/index/meet-sk
 
 ### Is ZEHEN an open-source alternative to OpenAI Skydive?
 
-Yes. OpenAI launched Skydive on December 14, 2026 inside the ChatGPT desktop app for macOS, for ChatGPT Pro and Business Premium plans, with Windows announced as coming soon. ZEHEN is a free, open-source (AGPL-3.0) alternative that works on Windows 10 and 11 today: it sees your screen, clicks, types, opens apps and runs multi-step jobs on your PC. It runs on the Claude or Google Antigravity plan you already have, ChatGPT or Gemini in your browser, a free key, or fully offline. ZEHEN is an independent project, not affiliated with OpenAI.
+Yes. OpenAI launched Skydive on December 14, 2026 inside the ChatGPT desktop app for macOS, and on Windows from December 18, for ChatGPT Pro and Business Premium plans. ZEHEN is a free, open-source (AGPL-3.0) alternative that works on Windows 10 and 11 today: it sees your screen, clicks, types, opens apps and runs multi-step jobs on your PC. It runs on the Claude or Google Antigravity plan you already have, ChatGPT or Gemini in your browser, a free key, or fully offline. ZEHEN is an independent project, not affiliated with OpenAI.
 
 ### Is ZEHEN just a voice assistant?
 
@@ -167,7 +167,7 @@ Yes. Say "draw a clock" or "ask Claude to draw a cat". The drawing is planned as
 
 ### How does ZEHEN compare to OpenAI Skydive (ChatGPT Skydive)?
 
-ZEHEN runs on Windows 10 and 11 today; OpenAI's Skydive runs in the ChatGPT desktop app for macOS, with Windows announced as coming soon. ZEHEN is free and open source (AGPL-3.0) and works with your Claude or Google Antigravity plan, a free key, or fully offline; Skydive needs a ChatGPT Pro plan (outside the EEA, UK and Switzerland) or Business Premium; Plus is not included. ZEHEN also understands English, Hindi and Hinglish, lets you set your own wake phrase, and includes a webcam hand-gesture mouse. ZEHEN is independent and not affiliated with OpenAI.
+Both run on Windows: ZEHEN on Windows 10 and 11, OpenAI's Skydive in the ChatGPT desktop app (macOS since December 14, Windows since December 18). ZEHEN is free and open source (AGPL-3.0) and works with your Claude or Google Antigravity plan, a free key, or fully offline; Skydive needs a ChatGPT Pro plan (outside the EEA, UK and Switzerland) or Business Premium; Plus is not included. ZEHEN also understands English, Hindi and Hinglish, lets you set your own wake phrase, and includes a webcam hand-gesture mouse. ZEHEN is independent and not affiliated with OpenAI.
 
 ### Is ZEHEN really free and private?
 
@@ -187,11 +187,11 @@ Yes. ZEHEN is a free, open-source (AGPL-3.0) alternative to OpenAI Skydive for W
 
 ### Is OpenAI Skydive available on Windows?
 
-Not yet. OpenAI launched Skydive on December 14, 2026 in the ChatGPT desktop app for macOS, for Pro and Business Premium plans, and has announced Windows as coming soon. ZEHEN is a free, open-source agent that does the same kind of work on Windows 10 and 11 today.
+Yes, since December 18, 2026, four days after it launched on macOS, in the ChatGPT desktop app. It needs ChatGPT Pro or Business Premium (Plus and Business Standard get up to an hour a week free until January 2, 2027) and draws on your weekly ChatGPT usage. ZEHEN is a free, open-source agent that does the same kind of work on Windows 10 and 11 with no plan and no usage limits.
 
 ### Is OpenAI Skydive free?
 
-No. At launch OpenAI Skydive is part of the ChatGPT Pro plan (from $100 a month, outside the EEA, UK and Switzerland) and Business Premium, with weekly usage limits; it is not included in Plus or the free plan. ZEHEN is free and open source, with no usage limits of its own.
+No. OpenAI Skydive is part of the ChatGPT Pro plan (from $100 a month, outside the EEA, UK and Switzerland) and Business Premium, with weekly usage limits; Plus and Business Standard get up to an hour a week free until January 2, 2027, and the free plan none. ZEHEN is free and open source, with no usage limits of its own.
 
 ### Does ZEHEN need a ChatGPT subscription?
 

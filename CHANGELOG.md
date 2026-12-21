@@ -14,6 +14,8 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 - The pill shows the wake name you chose, big (`SAY "HEY JARVIS"` / then ask me anything).
 - Take over any time: a key, click, scroll or mouse move from you stops her at once, as Esc does.
 - `ZEHEN_STATS=1` logs memory, CPU per thread and any lost microphone audio every 30 s.
+- Antigravity's models with every thinking effort (Low, Medium, High, Extra High) and the Orchestrator's own
+  models, read from its menu; the one you pick, effort included, is set there for real.
 
 ### Changed
 - The offline brain (Qwen3 1.7B) runs in a process of its own: its 2 GB no longer sit inside ZEHEN, it is freed
@@ -33,6 +35,10 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 - Screenshots show the real screen under her pill and cards instead of black boxes.
 - The Esc watcher repairs itself if Windows drops it; she never types into a password box.
 - Only your own Windows user can reach her MCP pipe; a line that isn't a JSON object no longer stops the bridge.
+- A model picked for Antigravity never reached it in the background send; Antigravity's "Insufficient AI
+  Credits" now counts as a limit (she uses Claude, or says so).
+- A long Gemini or ChatGPT chat answered with whole guides, all read aloud: every message now asks for a short
+  spoken answer, and a guide is said up to its opening paragraph, then "The rest is in the app."
 
 ## [0.5.12] - 2026-12-20
 

@@ -68,6 +68,10 @@ VERSION = "0.5.13"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and ins
 MCP_TOOLS = [  # (tool, ZEHEN action or None, its argument, what the AI is told: short, it is sent with every chat)
     ("show_plan", None, "steps", "Show your plan as ZEHEN's live task list (2-12 short steps); call again with done "
                                  "= steps finished."),
+    ("do_steps", None, "steps", "Up to 12 actions in one call, the fastest way: [{\"tool\": \"open_app\", \"name\": \"Notepad\"}, "
+                                "{\"tool\": \"type_text\", \"text\": \"hi\"}]. Stops at the first that fails; says what is in front."),
+    ("job", None, "id", "A call that takes over 45 s goes on as a numbered job: this waits for it and gives its result; "
+                        "stop: true ends it."),
     ("open_app", "open_app", "name", "Open an installed app by name (Spotify, Excel, Paint...)."),
     ("open_url", "open_url", "url", "Open a web page in the default browser."),
     ("search_web", "search_web", "query", "Search the web in the browser."),
@@ -130,7 +134,8 @@ MCP_SKILL = """ZEHEN is the user's Windows assistant: its tools act on the real 
 brain and ZEHEN the hands: think the result through like a pro (structure, colours, layout, wording), then use the
 surest tools.
 
-1. Plan: for two or more steps, show_plan first (3-6 words a step); call it again with done as you go.
+1. Plan: for two or more steps, show_plan first (3-6 words a step); call it again with done as you go. Known
+   steps in a row go in one do_steps call: faster.
 2. Prefer files to clicking. Code and apps: write_file (relative paths go in ZEHEN-Projects), run them with
    run_powershell, check the output. Games and demos: one HTML file, then open_file. Art: an SVG or canvas page with
    a real palette (draw paints live in Paint). 3D: build_3d (script='help' first). Documents and
@@ -143,8 +148,8 @@ surest tools.
    theirs, and leave what you made open for them to keep or not. Replacing a file, clicking Don't save, Discard or
    Delete, and risky commands need confirm: true, set only after the user agreed.
 6. Never type passwords or payment details or pay; ask before posting, sending or uploading (ask_user asks the
-   user out loud and brings back their answer, when you need one). Long jobs: give
-   run_powershell a timeout up to 600. If a tool says the user pressed Esc, stop and ask them.
+   user out loud and brings back their answer, when you need one). Long commands: give
+   run_powershell a timeout up to 600; over 45 s you get a job number, then call job. If a tool says the user pressed Esc, stop and ask them.
 7. Finish: mark the plan done, open the result, then speak one short line (what you made and where) so ZEHEN
    tells the user out loud, and say it in your reply too."""
 MCP_PIPE = "\\\\.\\pipe\\zehen-mcp-" + (re.sub(r"\W", "", os.environ.get("USERNAME", "")) or "me")
@@ -171,6 +176,10 @@ def mcp_tool_list():
         if name == "show_plan":
             props["steps"] = {"type": "array", "items": {"type": "string"}}
             props["done"] = {"type": "integer"}
+        if name == "do_steps":
+            props["steps"] = {"type": "array", "items": {"type": "object"}}
+        if name == "job":
+            props["stop"] = {"type": "boolean"}
         out.append({"name": name, "description": desc,
                     "inputSchema": {"type": "object", "properties": props, "required": req}})
     return out
@@ -220,9 +229,10 @@ def mcp_send(tx, reply):
     tx.flush()
 
 
-def mcp_via_app(name, args, client, wait=0.0, tick=None):
+def mcp_via_app(name, args, client, wait=0.0, tick=None, stopped=None):
     """Hand one tool call to the running ZEHEN app and return its result, or None when she can't be reached
-    (then nothing was done, so it is safe to try another way)."""
+    (then nothing was done, so it is safe to try another way). stopped(): the AI app cancelled it: the pipe is closed,
+    which stops the job, and {} comes back (no reply is due)."""
     from multiprocessing.connection import Client
     end = time.monotonic() + wait
     while True:
@@ -236,8 +246,13 @@ def mcp_via_app(name, args, client, wait=0.0, tick=None):
     with conn:
         try:
             conn.send_bytes(json.dumps({"tool": name, "args": args, "client": client, "pid": os.getpid()}).encode("utf-8"))
-            while tick and not conn.poll(5):  # still working: tell the AI app every 5 s, so it doesn't give up
-                tick()
+            beat = time.monotonic() + 5
+            while not conn.poll(0.2 if stopped else 5):
+                if stopped and stopped():
+                    return {}
+                if tick and time.monotonic() >= beat:  # still working: tell the AI app every 5 s, so it doesn't give up
+                    beat = time.monotonic() + 5
+                    tick()
             return json.loads(conn.recv_bytes())
         except Exception as e:  # she went away mid-job: it may be half done, so say so rather than redo it
             return {"content": [{"type": "text", "text": f"ZEHEN closed before finishing ({type(e).__name__}): "
@@ -448,43 +463,115 @@ def zehen_start():
                 raise
 
 
+MCP_BUSY = {"content": [{"type": "text", "text": "ZEHEN is open but isn't answering: she is still starting, or busy. Nothing was "
+                                                "done. Try again in a moment."}], "isError": True}
+
+
+class McpInbox:
+    """What the AI app sends, read on a thread of its own: a ping is answered at once and a cancelled call is known at
+    once, even while another call runs. next(): the next message to deal with, None at the end."""
+
+    def __init__(self, rx, tx):
+        import queue
+        self.rx, self.tx, self.q, self.off, self.lock = rx, tx, queue.Queue(), set(), threading.Lock()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        while line := self.rx.readline():
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict):  # a batch or a stray value: not a message we take (it used to crash the bridge)
+                continue
+            if msg.get("method") == "notifications/cancelled":
+                self.off.add((msg.get("params") or {}).get("requestId"))
+            elif msg.get("method") == "ping" and msg.get("id") is not None:
+                self.send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+            else:
+                self.q.put(msg)
+        self.q.put(None)
+
+    def send(self, reply):
+        with self.lock:
+            mcp_send(self.tx, reply)
+
+    def next(self):
+        while (msg := self.q.get()) is not None:
+            if msg.get("id") is None or msg["id"] not in self.off:  # stopped before it began: never done
+                return msg
+        return None
+
+
 def mcp_bridge():
-    """Answer the AI app; each tool call goes to the ZEHEN app. Returns (message, client, stdout) only when she
+    """Answer the AI app; each tool call goes to the ZEHEN app. Returns (message, client, inbox) only when she
     can't be reached, so the rest of ZEHEN loads and does it (run_mcp)."""
     if sys.stdin is None or sys.stdout is None:
         sys.exit("ZEHEN's MCP server runs from the Python version of ZEHEN (ZEHEN-Setup.exe or source).")
     rx, tx = sys.stdin.buffer, sys.stdout.buffer
     sys.stdout = sys.stderr  # only JSON-RPC may reach the AI app on stdout
     handed = os.environ.pop("ZEHEN_MCP_HANDOVER", None)  # zehen-mcp.exe's session: it opened (or tried) the app
-    client, launched = handed or "AI app", handed is not None
-    while line := rx.readline():
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(msg, dict):  # a batch or a stray value: not a message we take (it used to crash the bridge)
-            continue
+    client, opened = handed or "AI app", time.monotonic() if handed is not None else -99.0
+    box = McpInbox(rx, tx)
+    while (msg := box.next()) is not None:
         if msg.get("method") == "initialize":
             client = mcp_client_name((msg.get("params") or {}).get("clientInfo"))
         if msg.get("method") == "tools/call" and msg.get("id") is not None:
-            p = msg.get("params") or {}
+            p, mid = msg.get("params") or {}, msg["id"]
             name, args = p.get("name", ""), p.get("arguments") or {}
             tok, beat = (p.get("_meta") or {}).get("progressToken"), itertools.count(1)
-            tick = tok is not None and (lambda: mcp_send(tx, {"jsonrpc": "2.0", "method": "notifications/progress",
-                                                         "params": {"progressToken": tok, "progress": next(beat)}}))
-            res = mcp_via_app(name, args, client, tick=tick or None)
-            if res is None and not launched:  # open her once; a ZEHEN that is still starting gets a moment
-                launched = True
-                res = mcp_via_app(name, args, client, wait=40 if zehen_start() else 8, tick=tick or None)
+            tick = (lambda: box.send({"jsonrpc": "2.0", "method": "notifications/progress",
+                                      "params": {"progressToken": tok, "progress": next(beat)}})) if tok is not None else None
+            off = lambda: mid in box.off
+            res = mcp_via_app(name, args, client, tick=tick, stopped=off)
+            if res is None and time.monotonic() - opened > 60:  # open her, again if you closed her since; one still starting gets a moment
+                opened = time.monotonic()
+                res = mcp_via_app(name, args, client, wait=40 if zehen_start() else 8, tick=tick, stopped=off)
+            if res is None and zehen_running():
+                res = MCP_BUSY  # she is there: a second, unseen ZEHEN would click where no Esc could stop it
             if res is None:
-                return msg, client, tx
-            reply = {"jsonrpc": "2.0", "id": msg["id"], "result": res}
+                return msg, client, box
+            reply = {"jsonrpc": "2.0", "id": mid, "result": res} if res else None
         else:
             reply = mcp_reply(msg, None)
         if reply is not None:
-            mcp_send(tx, reply)
+            box.send(reply)
     sys.exit(0)
 
+
+def start_guard(base):
+    """An update that can't start goes back to the version before it. Runs first at every start of an installed copy,
+    before anything a bad update could break: self_update keeps the last version's files in previous/ and leaves
+    unproven.json; a start that lasts takes that note away (update_proved). After two starts that didn't, the old files
+    come back, that release is skipped from then on, and the old version opens. True when it did."""
+    note, old, inst = base / "unproven.json", base / "previous", base / "installed.json"
+    if not (note.exists() and inst.exists()):
+        return False
+    try:
+        was = json.loads(note.read_text(encoding="utf-8"))
+        was["tries"] = int(was.get("tries", 0)) + 1
+        if was["tries"] <= 2:
+            note.write_text(json.dumps(was), encoding="utf-8")
+            return False
+        files = [f for f in old.rglob("*") if f.is_file()]
+        if not any(f.name == "zehen.py" for f in files):
+            return False
+        for f in base.glob("*.new"):
+            f.unlink()
+        for f in files:
+            shutil.copy2(f, base / f.relative_to(old))
+        inst.write_text(json.dumps({**json.loads(inst.read_text(encoding="utf-8") or "{}"), "version": was.get("from", ""),
+                                    "skip": was.get("version", "")}), encoding="utf-8")
+        note.unlink()
+        print(f"--- ZEHEN {was.get('version')} didn't start twice: back to {was.get('from')}", file=sys.stderr or open(os.devnull, "w"))
+        return True
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False  # never a reason not to start
+
+
+if __name__ == "__main__" and (len(sys.argv) < 2 or sys.argv[1].isdigit()) and start_guard(Path(__file__).resolve().parent):
+    subprocess.Popen([sys.executable, "-m", "zehen", *sys.argv[1:]], cwd=str(Path(__file__).resolve().parent), close_fds=True)
+    sys.exit(0)
 
 _MCP_LEFT = mcp_bridge() if __name__ == "__main__" and sys.argv[1:2] == ["--mcp"] else None
 
@@ -1904,19 +1991,38 @@ SMART_TURN_URL = "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main/s
 SMART_TURN_FILE = DATA / "smart-turn-v3.2-cpu.onnx"
 
 
+def mic_now(cfg):
+    """The microphone you chose, by its name, if it is plugged in; else None: the one Windows uses. (Older versions kept
+    its number in a list, which is another device after a headset is plugged in: read once as the name it has now.)"""
+    want = cfg.get("mic_device")
+    if want is None:
+        return None
+    try:
+        import sounddevice as sd
+        if isinstance(want, int):
+            d = sd.query_devices(want)
+            want = f"{d['name']}, {sd.query_hostapis(d['hostapi'])['name']}" if d.get("max_input_channels", 0) > 0 else None
+            cfg["mic_device"] = want
+            save_config(cfg)
+        if want is not None:
+            sd.query_devices(want, "input")
+        return want
+    except Exception:
+        return None
+
+
 def list_input_devices():
-    """Return [(None, 'System Default'), (idx, name), ...] for available Windows audio input devices."""
+    """[(None, 'System Default'), ('its full name, host', its name to show), ...]: each real microphone once. Windows
+    offers each through several sound systems; the first is the one every device is in."""
     devs, seen = [(None, "System Default")], set()
     try:
         import sounddevice as sd
+        api = max(0, sd.default.hostapi)
         for i, d in enumerate(sd.query_devices()):
-            if d.get("max_input_channels", 0) > 0:
-                name = str(d.get("name", f"Mic {i}")).strip()
-                if name not in seen and "Sound Mapper" not in name:
-                    seen.add(name)
-                    devs.append((i, name[:26]))
-                if len(devs) >= 7:
-                    break
+            name = str(d.get("name", f"Mic {i}"))
+            if d.get("max_input_channels", 0) > 0 and d["hostapi"] == api and "Sound Mapper" not in name and name not in seen:
+                seen.add(name)
+                devs.append((f"{name}, {sd.query_hostapis(api)['name']}", name.strip()[:26]))
     except Exception:
         pass
     return devs
@@ -2875,6 +2981,12 @@ class EchoCanceller:
         return bytes(n - len(got)) + got  # only the very first block is short: pad it with silence
 
 
+# everyday words that look like her name to the spelling check: "Hey Zehen, when is my meeting?" lost its "when"
+NOT_WAKE = {"when", "then", "seven", "seen", "even", "been", "teen", "seem", "seems", "seeing", "zone", "screen", "season",
+            "main", "lane", "sane", "rain", "gain", "pane", "keen", "played", "stayed", "scheme", "schema", "jean", "jeans",
+            "sweden"}
+
+
 def strip_wake_prefix(text):
     """Remove leading wake-word forms ('Hey Zehen,', 'Zehenclick', 'the hen', 'He's a hen', etc.). Returns (cleaned, matched_wake)."""
     s = (text or "").strip()
@@ -2884,7 +2996,7 @@ def strip_wake_prefix(text):
         return _strip_custom_wake(s)
     if m_dev := WAKE_DEVANAGARI.match(unicodedata.normalize("NFC", s)):  # the Hindi ear writes "हे ज़ेहन, ..."
         return unicodedata.normalize("NFC", s)[m_dev.end():].strip(), True
-    matched = False
+    matched = named = False  # named: her name itself is off; what comes after it is yours, whatever it sounds like
     # Fused forms like "Zehenclick" or "Hey Zehenopen"
     m_fused = re.match(r"^(?:(?:hey|ok|okay)[\s,]+)?(?:zehen|zehn|zahen|zahan|sehen|sehan|zehem|zahem|sehem|zeham|zaham)"
                        r"([a-z]{2,}.*)$", s, flags=re.I)
@@ -2901,8 +3013,9 @@ def strip_wake_prefix(text):
     fuzzy_wake = [w for w in WAKE_SPELLINGS if len(w) >= 4]
     def is_wake_tok(tok):
         if tok in exact_wake:
-            return True
-        return len(tok) >= 4 and bool(difflib.get_close_matches(tok, fuzzy_wake, 1, 0.72))
+            return not named or tok == "zehen"  # "Hey Zehen, Zen browser": only her own name is said twice
+        return (not named and tok not in NOT_WAKE and len(tok) >= 4
+                and bool(difflib.get_close_matches(tok, fuzzy_wake, 1, 0.72)))
     # Peel greeting + wake, or "the hen/him", or up to 2 wake tokens
     for _ in range(3):
         first, _, rest = s.partition(" ")
@@ -2925,7 +3038,7 @@ def strip_wake_prefix(text):
                 continue
         if is_wake_tok(t0):
             s = rest.lstrip(" ,.:!-") if rest else ""
-            matched = True
+            matched = named = True
             continue
         break
     # "Wake up" wakes her too: "Wake up, open Notepad", "Hey Zehen, wake up.", "Hey wake up"
@@ -3279,7 +3392,11 @@ def tts_engine():
             so.intra_op_num_threads = min(4, max(1, physical_cores() - 1))  # a core stays free for her ears, the HUD
             so.add_session_config_entry("session.intra_op.allow_spinning", "0")  # idle threads sleep: half the CPU
             sess = ort.InferenceSession(str(DATA / KOKORO_FILES[0]), so, providers=["CPUExecutionProvider"])
-            tts = Kokoro.from_session(sess, str(DATA / KOKORO_FILES[1]))
+            extra = {}
+            if (at := espeak_data()) is not None:
+                from kokoro_onnx.config import EspeakConfig
+                extra["espeak_config"] = EspeakConfig(data_path=at)
+            tts = Kokoro.from_session(sess, str(DATA / KOKORO_FILES[1]), **extra)
             tts_phonemes(tts, "Hello, ज़ेहेन.")  # both languages' espeak set up now, once, not halfway through a reply
             _tts = tts
         return _tts
@@ -5362,16 +5479,35 @@ def chat(cfg, messages, note=lambda s, frac=None: None, max_tokens=1200):
         raise RuntimeError(f"Sorry, {why}. {more}".strip()) from None
 
 
-def run_powershell(cmd, timeout=30):
-    ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + cmd
+def run_powershell(cmd, timeout=30, stop=None, limit=1500):
+    """Run a command hidden, as you, and return what it printed. Its output goes to a file, not a pipe: a program it
+    started (a web server) can then never hold her, and when the time is up, or stop is set (Esc), everything it
+    started ends with it. limit: characters of output kept, the start and the end, where errors are."""
+    import tempfile
+    ps, why = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + cmd, ""
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
-                           encoding="utf-8", errors="replace", timeout=timeout, creationflags=0x08000000)
-    except subprocess.TimeoutExpired:
-        return "(timed out after %ds)" % timeout
+        with tempfile.TemporaryFile() as f:
+            p = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], stdin=subprocess.DEVNULL,
+                                 stdout=f, stderr=subprocess.STDOUT, creationflags=0x08000000)
+            end = time.monotonic() + timeout
+            while p.poll() is None:
+                if time.monotonic() > end or stop is not None and stop.is_set():
+                    why = "(stopped)" if time.monotonic() <= end else f"(timed out after {timeout}s)"
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, creationflags=0x08000000, timeout=10)
+                    break
+                time.sleep(0.03)
+            code = p.wait(5)
+            f.seek(0)
+            out = f.read(8 << 20).decode("utf-8", "replace").replace("\r\n", "\n").strip()
     except Exception as e:
         return f"(command failed: {e})"
-    return ((r.stdout + r.stderr).strip() or "(no output)")[:1500]
+    if len(out) > limit:
+        out = f"{out[:limit // 3]}\n... {len(out) - limit} characters left out ...\n{out[-(limit - limit // 3):]}"
+    if why:
+        return f"{why}\n{out}".strip()
+    return out + (f"\n(exit code {code})" if code and limit > 1500 else "") if out else (
+        f"(no output, exit code {code})" if code and limit > 1500 else "(no output)")
 
 
 UI_KINDS = {"ButtonControl": "button", "EditControl": "text box", "ListItemControl": "item", "TabItemControl": "tab",
@@ -10983,6 +11119,60 @@ def dtw(template, audio):
     return float(D[T - 1, start + j] / T), start + j
 
 
+def vosk_model():
+    """The wake ear's model. Its library can't open a path with letters outside English (a Windows user called José or
+    प्रिया), but it can from inside the folder."""
+    import vosk
+    if str(VOSK_DIR).isascii():
+        return vosk.Model(str(VOSK_DIR))
+    here = os.getcwd()
+    os.chdir(VOSK_DIR.parent)
+    try:
+        return vosk.Model(VOSK_DIR.name)
+    finally:
+        os.chdir(here)
+
+
+def espeak_data():
+    """Where the voice's pronunciation files are, for the voice engine: None for their usual place. It ends the whole
+    program when it can't open them, which it can't under a user name like José: they are then copied, once, to a
+    folder without such letters."""
+    import espeakng_loader
+    src = Path(espeakng_loader.get_data_path())
+    if str(src).isascii():
+        return None
+    dest = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "ZEHEN" / "espeak-ng-data"
+    if not (dest / "phontab").exists():
+        part = dest.with_name(f"part{os.getpid()}")
+        shutil.copytree(src, part)
+        with contextlib.suppress(OSError):
+            part.replace(dest)
+    if not (dest / "phontab").exists():
+        raise RuntimeError("the voice's files couldn't be copied")  # Windows' own voice speaks instead
+    return str(dest)
+
+
+def mic_trouble():
+    """Why she can't hear, in words that fit the pill, and what she says about it."""
+    if sys.platform == "win32":
+        import winreg
+        for part in (r"\NonPackaged", ""):  # "Let desktop apps access your microphone", and the switch above it
+            with contextlib.suppress(OSError):
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager"
+                                    r"\ConsentStore\microphone" + part) as k:
+                    if winreg.QueryValueEx(k, "Value")[0] == "Deny":
+                        return "Windows blocks the mic", ("I can't hear you: Windows is blocking the microphone. Turn it on in "
+                                                          "Settings, Privacy, Microphone, and I'll carry on.")
+    try:
+        import sounddevice as sd
+        some = any(d.get("max_input_channels", 0) > 0 for d in sd.query_devices())
+    except Exception:
+        some = False
+    if not some:
+        return "no microphone found", "I can't find a microphone. Plug one in, and I'll carry on."
+    return "can't open the mic", "I can't open the microphone. Another app may be holding it. I'll keep trying."
+
+
 class Voice:
     """Hands-free: Silero VAD + Vosk/DTW wake word ("Zehen") -> streaming-gated Whisper STT -> on_text ->
     pipelined sentence-streaming Kokoro TTS with instant barge-in."""
@@ -11016,6 +11206,16 @@ class Voice:
         self.words, self.tts_ok = wake_vosk_words(cfg), True
         self.oww = None  # the trained "Hey Zehen" detector, when ~/.zehen/hey_zehen.onnx is there
         self.kws, self._kws_try = None, 0.0  # the keyword spotter for your own wake name (KeywordWake)
+        self.sound_at = time.monotonic()  # when the mic last gave anything but dead silence (muted: exact zeros)
+        self.mic_away, self.new_mic, self._told_mic = "", False, ""  # your chosen mic isn't here; you picked another; said
+        self.on_stop = lambda: None  # "stop" while she works (see _work)
+        self._drops = 0  # how often you said stop: a line that was waiting its turn is dropped with the one you stopped
+        self._warmed = False
+
+    def deaf_line(self, now):
+        """What is wrong with the mic, for the pill's small line, or ''. A muted one looks exactly like a quiet room,
+        except that a quiet room is never exactly zero."""
+        return "no sound from the mic: muted?" if self.state != "off" and now - self.sound_at > 10 and not self.paused() else ""
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
@@ -11086,6 +11286,8 @@ class Voice:
     def _take_sample_pcm(self, pcm, heard="", frames=0):
         """One sample of your wake phrase, if it really is one: what Vosk heard sounds like it, it is no longer than a
         short phrase, and it sounds like the samples already in. Anything else doesn't count, and she says so."""
+        if not self.enroll_left:
+            return  # learning ended while this one was being judged
         name, f = self.enroll_name(), mfcc(pcm)
         ok = f is not None and frames <= 75 and sample_says(name, heard)
         far = 0.0
@@ -11147,8 +11349,10 @@ class Voice:
             self.shush()
         self.go.set()
 
-    def shush(self):
-        """"Stop" / "be quiet": cut her off mid-sentence immediately."""
+    def shush(self, drop=False):
+        """"Stop" / "be quiet": cut her off mid-sentence immediately. drop: and what waits to be said goes too (you
+        said stop; when you only talk over her, a reminder that waits is still told)."""
+        self._drops += drop
         self._stop_speak.set()
         try:
             import sounddevice as sd
@@ -11215,8 +11419,8 @@ class Voice:
                 self.say("I couldn't finish setting up my brain. You can add a free key from the panel instead.")
 
     def _run(self):
-        """Her ears. One bad moment (a broken file, a driver hiccup) must not leave her deaf: the loop starts again on
-        its own, and only gives up after three failures inside a minute."""
+        """Her ears. One bad moment (a broken file, a driver hiccup, the Wi-Fi gone while her ear was downloading) must
+        not leave her deaf: the loop starts again on its own, slower after three failures inside a minute."""
         fails = []
         while True:
             try:
@@ -11230,8 +11434,11 @@ class Voice:
                     traceback.print_exc()
                 fails = [t for t in fails if time.monotonic() - t < 60] + [time.monotonic()]
                 if len(fails) >= 3:
-                    self.state, self.error = "off", str(e) if isinstance(e, RuntimeError) else f"Voice: {e}"[:90]
-                    return
+                    self.state = "off"
+                    self.error = ("no internet: trying again" if isinstance(e, (urllib.error.URLError, TimeoutError)) else
+                                  str(e) if isinstance(e, RuntimeError) else f"Voice: {e}")[:90]
+                    time.sleep(15)
+                    continue
                 self.state = "loading"
                 time.sleep(1.0)
 
@@ -11248,7 +11455,8 @@ class Voice:
         """Open a 16 kHz mono int16 RawInputStream (resampling live if hardware rejects 16 kHz) pushing 512-sample frames."""
         import queue
         import sounddevice as sd
-        dev = self.cfg.get("mic_device")
+        dev = mic_now(self.cfg)
+        self.mic_away = self.cfg.get("mic_device") or "" if dev is None else ""
         rate = 16000
         try:
             sd.check_input_settings(device=dev, samplerate=16000, channels=1, dtype="int16")
@@ -11267,6 +11475,8 @@ class Voice:
             if status.input_overflow:
                 MIC_LOST[0] += 1
             raw = bytes(indata)
+            if any(raw):
+                self.sound_at = time.monotonic()
             if down is not None:
                 raw = down(raw)
             carry.extend(raw)
@@ -11287,6 +11497,7 @@ class Voice:
         stream = sd.RawInputStream(device=dev, samplerate=rate, blocksize=block_samples,
                                    dtype="int16", channels=1, callback=cb)
         stream.start()
+        self.sound_at = time.monotonic()
         self._in_latency = float(stream.latency or 0.03)
         return stream, rate
 
@@ -11299,7 +11510,7 @@ class Voice:
             self.setup.core.wait()
         if not VOSK_DIR.exists():
             fetch(VOSK_URL, VOSK_DIR, unzip=True)
-        model = vosk.Model(str(VOSK_DIR))
+        model = vosk_model()
         self._vad = SileroStreamVAD()
         if WAKE_MODEL_FILE.exists():
             try:
@@ -11311,22 +11522,58 @@ class Voice:
             self.aec = EchoCanceller()
         except Exception:
             self.aec = None  # no livekit: interrupting her takes "Zehen" or "stop", as before
-        threading.Thread(target=self._warm_voice, daemon=True).start()
-        threading.Thread(target=self._warm_ears, daemon=True).start()
-        q = queue.Queue(maxsize=64)
+        if not self._warmed:  # once: starting again after a hiccup, she doesn't greet you again
+            self._warmed = True
+            threading.Thread(target=self._warm_voice, daemon=True).start()
+            threading.Thread(target=self._warm_ears, daemon=True).start()
+        q = queue.Queue(maxsize=192)  # 6 s: what you say while she works out the last sentence waits here
         wake = lambda: vosk.KaldiRecognizer(model, 16000, json.dumps(self.words + ["[unk]"]))
         barge_wake = lambda: vosk.KaldiRecognizer(model, 16000, json.dumps(["stop", "quiet", "cancel", *self.words, "[unk]"]))
         rec, brec = wake(), barge_wake()
         preroll = collections.deque(maxlen=45)  # ~1.44 s of 32 ms frames
+        carry = False  # what you said while she was working out the last thing is still to be heard
         speech_buf, vosk_acc, barge_acc = [], bytearray(), bytearray()
         in_speech, speech_frames, vad_on_n, vad_off_n = False, 0, 0, 0
         stable, bstable, checked_18, checked_28 = 0, 0, False, False
         empty_n, reopen_fails, talk_n = 0, 0, 0
         hush_until, hers = 0.0, False  # speech begun while she talked, or just after, is her voice: never a sample
-        stream, _ = self._open_input_stream(q)
+        stream = None
+
+        def mic(fresh=False):
+            """(Re)open the microphone: True when it listens. Else the pill says what is wrong, she says it once, and it
+            is tried again every few seconds: plug one in, or allow it in Windows, and she carries on by herself."""
+            nonlocal stream
+            with contextlib.suppress(Exception):
+                stream.close()
+            stream = None
+            try:
+                if fresh and not self.muted:
+                    sd._terminate()  # reads the list of devices again: a headset plugged in since isn't in the old one
+                    sd._initialize()
+                stream, _ = self._open_input_stream(q)
+            except Exception as e:
+                trace("mic:", repr(e)[:120])
+                if self.state in ("loading", "idle", "off"):
+                    short, words = mic_trouble()
+                    self.state, self.error = "off", short
+                    if self._told_mic != short:
+                        self._told_mic = short
+                        self.say(words)
+                return False
+            if self.state in ("loading", "off"):
+                self.state, self.error = "idle", ""
+            self._told_mic = ""
+            self._drain(q)
+            self._vad.reset()
+            self._hpf.reset()
+            return True
         try:
-            self.state = "idle"
+            if not mic():
+                reopen_fails = 2
             while True:
+                if self.new_mic and not self.muted:  # you picked another one in Settings
+                    self.new_mic = False
+                    mic(fresh=True)
                 try:
                     block = q.get(timeout=0.5)
                     empty_n = reopen_fails = 0
@@ -11336,21 +11583,7 @@ class Voice:
                     empty_n += 1
                     if empty_n >= 6:  # 3 s with no mic callbacks: device disconnected or swapped
                         empty_n = 0
-                        try:
-                            stream.close()
-                        except Exception:
-                            pass
-                        try:
-                            if reopen_fails >= 2 and not self.muted:
-                                sd._terminate()
-                                sd._initialize()
-                            stream, _ = self._open_input_stream(q)
-                            self._drain(q)
-                            self._vad.reset()
-                            self._hpf.reset()
-                            reopen_fails = 0
-                        except Exception:
-                            reopen_fails += 1
+                        reopen_fails = 0 if mic(fresh=reopen_fails >= 2) else reopen_fails + 1
                     continue
                 if self.paused():
                     self.go.clear()
@@ -11369,9 +11602,10 @@ class Voice:
                 if talking:
                     hush_until, hers = time.monotonic() + 0.5, True  # her voice and its echo in the room
                 if self.follow_pending and not talking:
-                    self.follow_pending = False
-                    time.sleep(0.2)
-                    self._drain(q)
+                    self.follow_pending, carry = False, not self.spoke
+                    if self.spoke:  # the tail of her own voice isn't you
+                        time.sleep(0.2)
+                        self._drain(q)
                     self._vad.reset()
                     self._hpf.reset()
                     preroll.clear()
@@ -11414,7 +11648,9 @@ class Voice:
                         while self.muted and time.monotonic() < stop_by:
                             time.sleep(0.01)
                     self.go.clear()
-                    self._drain(q)
+                    if not carry:
+                        self._drain(q)
+                    carry = False
                     self._vad.reset()
                     rec.Reset()
                     brec.Reset()
@@ -11495,7 +11731,7 @@ class Voice:
                             if stop_word or (bw and self._wake_start(bw)):
                                 bstable += 1  # heard twice in a row, never on one guess from random words
                                 if bstable >= 2 and stop_word:
-                                    self.shush()
+                                    self.shush(drop=True)
                                     bstable = 0
                                 elif bstable >= 2:
                                     woke = True
@@ -11621,10 +11857,8 @@ class Voice:
                     if self.state != "speaking":
                         self.state = "idle"
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 stream.close()
-            except Exception:
-                pass
 
     def _heard_wake(self, rec, block):
         """True only when a phrase *begins* with the wake word (or 'hey/ok/okay <wake>')."""
@@ -11905,7 +12139,7 @@ class Voice:
         self.alts = [small] if small and small.lower().strip(" .") != text.lower().strip(" .") else []
         if len(text.strip()) > 1:
             self.heard, self.heard_at = text.strip(), time.monotonic()
-            reply = self.on_text(text.strip())
+            reply = self._work(text.strip(), model, q)
             if speak_back(self.cfg.get("speak_back", "smart"), text, reply):
                 self.say(reply)
             elif reply:  # done in silence: the pill shows what happened
@@ -11919,6 +12153,66 @@ class Voice:
                            and not self.cfg.get("no_follow_up"))
         else:
             self.state = "idle"
+
+    def _work(self, text, model, q):
+        """Do the request on a thread of its own, so she goes on hearing you: "stop", "quiet" or "cancel" as the first
+        word, heard twice running, ends it as Esc does (a video that says "stop" in the middle of a sentence doesn't).
+        Nothing else is taken until it has ended. Returns her reply: "" when you stopped it."""
+        import queue
+        import vosk
+        out = {"reply": ""}
+
+        def job():
+            try:
+                out["reply"] = self.on_text(text)
+            except Exception as e:  # one that fails says so, and her ears stay open
+                traceback.print_exc()
+                trace("request failed:", repr(e))
+                out["reply"] = "Sorry, that didn't work."
+        th = threading.Thread(target=job, daemon=True)
+        th.start()
+        th.join(0.25)  # most are over by now
+        if not th.is_alive():
+            return out["reply"]
+        her = {t for p in self.words for t in p.split()} | WAKE_GREET
+        rec = vosk.KaldiRecognizer(model, 16000, json.dumps(["stop", "quiet", "cancel", *self.words, "[unk]"]))
+        self._vad.reset()
+        acc, seen, quiet, stopped = bytearray(), 0, 0, False
+        while th.is_alive():
+            try:
+                block = q.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if stopped or self.paused():
+                continue
+            if self.aec is not None:
+                block = self.aec.clean(block)
+            f32 = self._hpf.process(np.frombuffer(block, np.int16).astype(np.float32) / 32768.0)
+            rms, p = float(np.sqrt(np.mean(f32 * f32))) * 32768.0, self._vad.prob(f32)
+            if self.muted and not (p >= 0.72 and rms > max(900.0, self.speak_rms * 2.2)):
+                continue  # her own voice in the room (a lesson, a line about what she's doing)
+            quiet = 0 if p >= 0.4 else quiet + 1
+            if quiet > 12:  # you've finished: the next words are a sentence of their own
+                if quiet == 13:
+                    rec.Reset()
+                    acc.clear()
+                    seen = 0
+                continue
+            acc.extend((np.clip(f32, -0.999, 0.999) * 32767.0).astype(np.int16).tobytes())
+            if len(acc) < 3072:
+                continue
+            done = rec.AcceptWaveform(bytes(acc))
+            acc.clear()
+            said = json.loads(rec.Result() if done else rec.PartialResult()).get("text" if done else "partial", "").split()
+            while said and said[0] in her:  # "Hey Zehen, stop"
+                said.pop(0)
+            seen = seen + 1 if said and said[0] in ("stop", "quiet", "cancel") else 0
+            if seen >= 2:
+                stopped = True
+                trace("stop heard while working")
+                self.note("Stopping…")
+                self.on_stop()
+        return "" if stopped else out["reply"]
 
     @staticmethod
     def _resolve_voice(tts, spec):
@@ -11946,7 +12240,14 @@ class Voice:
         if not chunks:
             return
         import queue
+        drops = self._drops
         self.talk.acquire()
+        until = time.monotonic() + 18
+        while self.state == "listening" and self.partial and self._drops == drops and time.monotonic() < until:
+            time.sleep(0.05)  # you're in the middle of a sentence: a reminder or an answer waits for its end
+        if self._drops != drops:
+            self.talk.release()
+            return
         self._stop_speak.clear()
         self.state, self.muted, self.spoke = "speaking", True, True
         try:
@@ -12176,7 +12477,7 @@ def make_detector():
     if not MODEL.exists():
         urllib.request.urlretrieve(MODEL_URL, MODEL)
     return vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=str(MODEL)), running_mode=vision.RunningMode.VIDEO,
+        base_options=BaseOptions(model_asset_buffer=MODEL.read_bytes()), running_mode=vision.RunningMode.VIDEO,
         num_hands=2, min_hand_detection_confidence=0.6, min_tracking_confidence=0.6))
 
 
@@ -12348,6 +12649,8 @@ class Tracker:
         self._publish(0.0, [], None, None, 0.0, None, 0.0, False)
         self.setup = Setup(cfg) if start else None  # first run: fetch whatever is missing, skip what is here
         self.mcp, self.mcp_stop_at = None, -99.0  # an AI app (Claude, Antigravity...) using her through MCP
+        self.mcp_untold = False  # you pressed Esc and the AI app hasn't heard it yet
+        self._mcp_lock, self._mcp_jobs, self._mcp_n = threading.Lock(), {}, 0  # one call at a time; the long ones by number
         if start:
             threading.Thread(target=self._mcp_serve, daemon=True).start()
             if os.environ.get("ZEHEN_DEBUG"):
@@ -12373,6 +12676,7 @@ class Tracker:
         if start:
             self.setup.start()
             if self.voice and sys.platform == "win32":
+                self.voice.on_stop = self.escape
                 self.voice.start()
             threading.Thread(target=self._load_apps, daemon=True).start()
             threading.Thread(target=lambda: (time.sleep(2.0), self.sync_ai_telemetry()), daemon=True).start()
@@ -13091,7 +13395,7 @@ class Tracker:
             self.stop_now.set()  # a drawing on another thread stops at its next stroke
         if shush:
             if self.voice:
-                self.voice.shush()
+                self.voice.shush(drop=True)
             if auto_scroll("off") == "stopped scrolling":
                 return "Okay, stopped."
             if self.ai_job:
@@ -13477,12 +13781,12 @@ class Tracker:
         """You pressed Esc: whatever she's doing stops (a drawing at its next stroke, a job in the app at once)."""
         busy = bool(self.ai_job or getattr(self, "_drawing", False) or (self.voice and self.voice.state == "thinking"))
         if self.mcp_active(time.monotonic()):  # an AI app was using her: it is told to stop and ask you
-            self.mcp_stop_at, self.mcp, busy = time.monotonic(), None, True
+            self.mcp_stop_at, self.mcp, self.mcp_untold, busy = time.monotonic(), None, True, True
         self.stop_now.set()
         if self.ai_job:
             threading.Thread(target=self._stop_ai_job, daemon=True).start()
-        if self.voice and self.voice.muted:  # mid-sentence: she stops talking too
-            self.voice.shush()
+        if self.voice:  # mid-sentence: she stops talking too, and says nothing that was still to come
+            self.voice.shush(drop=True)
         if busy:
             self._say("Stopped.")
 
@@ -13504,19 +13808,81 @@ class Tracker:
             return
         while self.running:
             try:
-                with lst.accept() as conn:  # blocks: no CPU while no AI app is calling
-                    job = json.loads(conn.recv_bytes())
-                    conn.send_bytes(json.dumps(self._mcp_job(job), ensure_ascii=False).encode("utf-8"))
+                conn = lst.accept()  # blocks: no CPU while no AI app is calling
+                threading.Thread(target=self._mcp_conn, args=(conn,), daemon=True).start()  # one long job never holds the next caller
             except Exception as e:  # a wrong key, another user's caller or one that went away never stops the next one
                 print("MCP:", type(e).__name__, e, file=sys.stderr)
+
+    def _mcp_conn(self, conn):
+        """One call from one AI app, answered on its own connection."""
+        def gone():
+            try:
+                return conn.poll(0)  # nothing more is due from it: something to read means it has closed
+            except (OSError, EOFError):
+                return True
+        try:
+            with conn:
+                job = json.loads(conn.recv_bytes())
+                if (res := self._mcp_take(job, gone)) is not None:
+                    conn.send_bytes(json.dumps(res, ensure_ascii=False).encode("utf-8"))
+        except Exception as e:
+            print("MCP:", type(e).__name__, e, file=sys.stderr)
+
+    def _mcp_take(self, job, gone=lambda: False):
+        """Run one call, one at a time. gone(): the AI app hung up (its Stop button): the job stops too. After
+        MCP_HOLD_S it goes on as a numbered job, because AI apps drop a call after 60 to 240 s and then repeat work that
+        was already done."""
+        say = lambda s, bad=True: {"content": [{"type": "text", "text": s}], "isError": bad}
+        args = job.get("args") if isinstance(job.get("args"), dict) else {}
+        if job.get("tool") == "job":
+            box = self._mcp_jobs.get(re.sub(r"\D", "", str(args.get("id", ""))))
+            if box is None:
+                return say("no job with that number: its result was collected already, or ZEHEN was restarted")
+            if args.get("stop") is True and not box["ev"].is_set():
+                self.stop_now.set()
+                box["ev"].wait(10)
+        else:
+            if not self._mcp_lock.acquire(timeout=3):
+                busy = next((b for b in reversed(self._mcp_jobs.values()) if not b["ev"].is_set()), None)
+                return say(f"Not done: ZEHEN is still busy with job {busy['id']} ({busy['tool']}, for {busy['client']}). Use job with "
+                           "that id to wait for it or stop it." if busy else
+                           "Not done: ZEHEN is busy with another call. Try again in a few seconds.")
+            self._mcp_n += 1
+            box = {"id": self._mcp_n, "tool": str(job.get("tool", "")), "client": mcp_client_name({"name": job.get("client")}),
+                   "ev": threading.Event(), "res": None}
+            self._mcp_jobs[str(box["id"])] = box
+            for k in [k for k, b in self._mcp_jobs.items() if b["ev"].is_set()][:-8]:
+                del self._mcp_jobs[k]
+
+            def run():
+                try:
+                    box["res"] = self._mcp_job(job)
+                except Exception as e:
+                    box["res"] = say(f"{type(e).__name__}: {e}")
+                finally:
+                    self._mcp_lock.release()
+                    box["ev"].set()
+            threading.Thread(target=run, daemon=True).start()
+        end = time.monotonic() + MCP_HOLD_S
+        while not box["ev"].wait(0.1):
+            if gone():  # it was told to stop, or its app closed: nothing goes on unseen
+                self.stop_now.set()
+                return None
+            if time.monotonic() > end:
+                return say(f"Still working: this is job {box['id']} now. Call job with id {box['id']} to wait for it and get its "
+                           "result (stop: true ends it). Don't start it again.", False)
+        self._mcp_jobs.pop(str(box["id"]), None)
+        return box["res"]
 
     def _mcp_job(self, job):
         """One tool call from an AI app: shown as a step under the pill while it runs, then its result."""
         now, tool = time.monotonic(), str(job.get("tool", ""))
         args = job.get("args") if isinstance(job.get("args"), dict) else {}
-        if now - self.mcp_stop_at < MCP_STOP_S:
-            return {"content": [{"type": "text", "text": "The user stopped ZEHEN (Esc, or took the keyboard or mouse). Stop here and ask them "
-                                                         "before doing anything more."}], "isError": True}
+        stopped = lambda more="": {"content": [{"type": "text", "text": "The user stopped ZEHEN (Esc, or took the keyboard or mouse). "
+                                                "Stop here and ask them before doing anything more." + more}], "isError": True}
+        if self.mcp_untold or now - self.mcp_stop_at < MCP_STOP_S:  # refused until it has been told, however late it calls
+            self.mcp_untold = False
+            return stopped()
         self.stop_now.clear()  # that stop is over: an old Esc (or a voice "stop") doesn't stop this new job
         t = next((x for x in MCP_TOOLS if x[0] == tool), None)
         where = Path(str(args.get("path") or "ZEHEN")).name or "a folder"
@@ -13569,6 +13935,8 @@ class Tracker:
             elif tool == "ask_user":
                 content, err = self._ask_user(str(args.get("question", "")))
             else:
+                if tool == "do_steps":  # each action a row of its own under the pill
+                    desc = "Doing several steps"
                 AGENT_STILL[0] = True  # an AI app drives: the buddy stays home at its own work, where you can see it
                 self._request = ""  # its call is the whole ask: never redrawn or judged by your last spoken request
                 try:
@@ -13585,6 +13953,10 @@ class Tracker:
         elif err:
             m["phase"] = fit("Retrying: " + desc, 40)
         self.steps_at = m["last"]
+        if self.mcp_stop_at >= now:  # you stopped it while it ran: the AI app hears that, not "done"
+            self.mcp_untold = False
+            part = " ".join(c.get("text", "") for c in content)[:2000]
+            return stopped(f" It got this far: {part}" if part else "")
         return {"content": content, "isError": err}
 
     def _stop_ai_job(self):
@@ -13895,7 +14267,11 @@ class Tracker:
             while not box["ev"].wait(0.25) and not self.stop_now.is_set() and time.monotonic() < end:
                 if time.monotonic() - self.reply_at > 5:
                     self._say("? " + q)  # the question stays on the pill while she waits
+                if self.voice and self.voice.state == "idle" and not self.voice.follow_pending:
+                    self.voice.follow_pending = True  # she stopped listening after 7 s of quiet: on again, all 90 s
         finally:
+            if self.voice:
+                self.voice.follow_pending = False
             self._answer = None
         if box["a"] is not None:
             return text("The user answered: " + box["a"]), False
@@ -14977,7 +15353,7 @@ class Tracker:
         elif kind == "media" and v in ("playpause", "nexttrack", "prevtrack"):
             pyautogui.press(v)
         elif kind == "powershell":
-            return run_powershell(v, timeout)
+            return run_powershell(v, timeout, self.stop_now, getattr(self, "_room", 1500))
         elif kind == "scroll":
             x, y = pyautogui.position()
             agent_point(x, y, "Scrolling", icon="scroll", click=False, glide=False)
@@ -20154,10 +20530,18 @@ class HUD:
 
         def go():
             try:
-                apps, _ = mcp_connect()
+                apps, notes = mcp_connect()
                 self._mcp_linked = mcp_linked()
-                self._mcp_note = (f"done · quit and reopen {', '.join(apps)}" if apps else
+                bad = [n for n in notes if "left as it was" in n or n.startswith("Claude Code:")]
+                why = mcp_prove(json.loads(mcp_config())["mcpServers"]["zehen"]) if apps else ""
+                self._mcp_note = (f"saved, but not working: {why}" if why else
+                                  f"works · quit and reopen {', '.join(apps)}" if apps and not bad else
+                                  f"done, but not {bad[0].split(':')[0]}" if apps else
+                                  f"{bad[0].split(':')[0]}: add it by hand (MCP ↗)" if bad else
                                   "no AI app found: get Claude or Antigravity")
+                if bad:
+                    self.t._say(f"I couldn't add myself to {bad[0].split(':')[0]}: its settings file has notes in it that I won't "
+                                "overwrite. The MCP guide shows how to paste me in." if "left as it was" in bad[0] else bad[0])
             except Exception as e:
                 self._mcp_note = f"didn't work: {type(e).__name__}"
             self._dirty = True
@@ -20197,7 +20581,9 @@ class HUD:
         nxt_i = (ids.index(cur) + 1) % len(ids) if cur in ids else 0
         self.cfg["mic_device"] = ids[nxt_i]
         save_config(self.cfg)
-        self.t._say("Mic saved (applies on restart)")
+        if self.t.voice:
+            self.t.voice.new_mic = True  # she moves to it at once
+        self.t._say(f"Listening through {self._mics[nxt_i][1]}")
 
     def _retrain_wake(self, phrase=None):
         """Record the wake phrase again, or teach a new one (it takes over only once three samples are in)."""
@@ -20409,7 +20795,11 @@ class HUD:
                 v.enroll()  # listens as soon as she has finished speaking
 
     def skip_tutorial(self):
+        """Past the tutorial. Learning your voice there has no end of its own, so it ends with it: while she waits for
+        samples she hears no wake word. (A name you typed yourself keeps its 90 seconds.)"""
         self.tut, self.great_until = len(TUTORIAL), 0.0
+        if (v := self.t.voice) and v.enroll_left and not v.enroll_deadline:
+            v.enroll_left, v.samples, v.pending = 0, [], None
 
     def quit(self):
         """Close her: the windows go, the AI apps she made see-through come back, a settings save in progress
@@ -21408,7 +21798,7 @@ class HUD:
         v = self.t.voice
         if self.t.paused:
             return "paused"
-        if v and v.enroll_left:
+        if v and v.enroll_left and v.state != "off":
             return "enrolling"
         state = v.state if v else "off"
         if state == "thinking" or (state not in ("listening", "speaking") and self.t.dl is not None
@@ -21466,7 +21856,7 @@ class HUD:
                 return "WORKING", fit(msg, 24), AMBER
             return (msg[:26] if msg else "WORKING"), ("thinking…" if not msg else ""), AMBER
         if mode == "enrolling":
-            return fit(f"SAY {v.enroll_name().upper()}", 18), v.enroll_line(), CYAN
+            return fit(f"SAY {v.enroll_name().upper()}", 18), v.deaf_line(now) or v.enroll_line(), CYAN
         if self.t.dictating() and mode != "speaking":
             return "TYPING", 'say "stop typing" to end', GREEN
         if mode in ("listening", "speaking"):
@@ -21478,6 +21868,8 @@ class HUD:
             return LABELS[s.active], gesture[3], CYAN
         if not self.t.camera_on:  # the name you chose, big: the one thing to say
             if mode == "idle":
+                if deaf := v.deaf_line(now):
+                    return f'SAY "{fit(self.wake_now(), 12).upper()}"', deaf, AMBER
                 return f'SAY "{fit(self.wake_now(), 12).upper()}"', "then ask, or tap to type", CYAN
             if mode == "off":
                 return "VOICE OFF", fit(v.error if v and v.error else "turn it on in Settings", 26), DIM
@@ -22082,8 +22474,9 @@ class HUD:
         ry += px(30)
         mic_id = self.cfg.get("mic_device")
         mic_name = next((nm for i, nm in self._mics or () if i == mic_id),
-                        "System Default" if mic_id is None or self._mics is not None else "…")
-        hov = self.row(c, ry, w, "Mic", "applies on restart", "set_mic")
+                        "System Default" if mic_id is None else "…" if self._mics is None else str(mic_id))
+        away = self.t.voice is not None and self.t.voice.mic_away
+        hov = self.row(c, ry, w, "Mic", "not plugged in: using Windows' own" if away else "tap for the next one", "set_mic")
         c.create_text(x1, ry + px(15), text=f"{mic_name[:18]}  ↻", anchor="e", fill=TEXT if hov else CYAN,
                       font=self.font(9, True), tags="set_mic")
         ry += px(30)
@@ -22909,7 +23302,8 @@ def self_update(fetch=None, pip=None):
                                                        timeout=60).read())
     try:
         tag = json.loads(get(f"https://api.github.com/repos/{REPO}/releases/latest"))["tag_name"]
-        if version_tuple(tag) <= version_tuple(VERSION):
+        inst = json.loads(INSTALLED.read_text(encoding="utf-8") or "{}")
+        if version_tuple(tag) <= version_tuple(VERSION) or tag == inst.get("skip"):  # (it didn't start here before)
             return None
         new = {f: get(f"https://raw.githubusercontent.com/{REPO}/{tag}/{f}") for f in APP_FILES}
         compile(new["zehen.py"], "zehen.py", "exec")  # a broken download never replaces working code
@@ -22922,6 +23316,12 @@ def self_update(fetch=None, pip=None):
             req.unlink(missing_ok=True)
             if not ok:
                 return None
+        shutil.rmtree(BASE / "previous", ignore_errors=True)  # the version that works, kept to go back to
+        for f in APP_FILES:
+            if (BASE / f).exists():
+                (BASE / "previous" / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(BASE / f, BASE / "previous" / f)
+        (BASE / "unproven.json").write_text(json.dumps({"version": tag, "from": f"v{VERSION}", "tries": 0}), encoding="utf-8")
         for f, data in new.items():  # write all, then swap: never half old, half new
             (BASE / (f + ".new")).write_bytes(data)
         for f in new:
@@ -22951,6 +23351,12 @@ def show_running():
     k32.SetEvent(ctypes.c_void_p(h))
     k32.CloseHandle(ctypes.c_void_p(h))
     return True
+
+
+def update_proved():
+    """She has been up a while: this version starts, so it stays (see start_guard)."""
+    with contextlib.suppress(OSError):
+        (BASE / "unproven.json").unlink()
 
 
 def finish_update():
@@ -23001,6 +23407,7 @@ def main(forced_camera=None):
 
     def update_later():
         time.sleep(45)  # after she's up and talking, so the check never slows the start
+        update_proved()
         drop_old_models()
         if tag := self_update():
             t._say(f"I updated myself to {tag.lstrip('v')}. The new version starts next time you open me.")
@@ -23031,6 +23438,7 @@ def run_setup_cli():
 # --- MCP, ZEHEN's half: the bridge at the top of this file hands her each job (see mcp_reply there). ---
 
 MCP_LINGER = 8.0  # after a job the pill says "<app> is thinking…" this long: the AI's own pause between steps
+MCP_HOLD_S = 45.0  # a call that takes longer goes on as a job: AI apps drop one after 60 to 240 s
 MCP_STOP_S = 20.0  # after Esc, jobs from AI apps are refused this long, with a note to stop and ask you
 
 
@@ -23135,6 +23543,49 @@ def _selftest_front():
     assert not names_file("Calculator", Path("C:/x/a.txt")) and not names_file("Paint", Path("C:/x/a.png"))
 
 
+MCP_NOT_IN_STEPS = {"do_steps", "job", "ask_user", "show_plan", "speak", "build_3d", "draw", "screenshot"}
+
+
+def mcp_steps(t, args):
+    """MCP do_steps: several actions in one call, each as its own tool would do it, with the same safety rules. Stops at
+    the first that fails, and says what each gave and what is in front now, so the AI needn't look again."""
+    text = lambda s, bad=False: ([{"type": "text", "text": s}], bad)
+    steps = args.get("steps")
+    if isinstance(steps, str):  # some apps send a list as its text
+        with contextlib.suppress(ValueError):
+            steps = json.loads(steps)
+    if not isinstance(steps, list) or not steps or not all(isinstance(x, dict) and x.get("tool") for x in steps):
+        return text('steps is a list like [{"tool": "open_app", "name": "Notepad"}, {"tool": "type_text", "text": "hi"}]', True)
+    said, bad = [], False
+    for i, x in enumerate(steps[:12], 1):
+        name = str(x["tool"])
+        own = {k: v for k, v in x.items() if k != "tool"}
+        own = own["arguments"] if set(own) == {"arguments"} and isinstance(own["arguments"], dict) else own
+        if t.stop_now.is_set():
+            said.append(f"{i}. {name}: not done, the user stopped ZEHEN")
+            bad = True
+            break
+        if name in MCP_NOT_IN_STEPS:
+            said.append(f"{i}. {name}: call this one on its own")
+            bad = True
+            break
+        need = next((a for n, _, a, _ in MCP_TOOLS if n == name), None)
+        if need and need not in own and name != "list_folder":
+            said.append(f"{i}. {name}: '{need}' is missing")
+            bad = True
+            break
+        content, bad = mcp_call(t, name, own)
+        said.append(f"{i}. {name}: " + " ".join(c.get("text", "") for c in content)[:1500 if name in ("read_screen", "run_powershell", "ui_map") else 300])
+        if bad:
+            break
+    left = len(steps) - len(said)
+    if left:
+        said.append(f"({left} more not done)")
+    with contextlib.suppress(Exception):
+        said.append(f"In front now: {window_text(u32.GetForegroundWindow())[:80] or '(nothing)'}")
+    return text("\n".join(said), bad)
+
+
 def mcp_call(t, name, args):
     """One MCP tool call on Tracker t -> (content, is_error). Her safety rules first: blocked stays blocked, and a
     risky command runs only with "confirm": true (the AI sets it after the user agreed). Nothing waits for a voice
@@ -23149,6 +23600,8 @@ def mcp_call(t, name, args):
     if not tool:
         return [{"type": "text", "text": f"unknown tool '{name}'"}], True
     _, kind, arg, _ = tool
+    if name == "do_steps":
+        return mcp_steps(t, args)
     if name == "build_3d":
         return t._build_3d(str(args.get("script", "")))
     if name == "ask_user":
@@ -23184,11 +23637,25 @@ def mcp_call(t, name, args):
                                           f"confirm: true only if they agree."}], True
     try:
         kw = {"timeout": max(5, min(int(args.get("timeout") or 60), 600))} if kind == "powershell" else {}
-        out = t._do(kind, v, confirmed=safety == "needs_confirmation", **kw)
+        t._room = MCP_ROOM  # an AI app reads far more than you'd want to hear
+        try:
+            out = t._do(kind, v, confirmed=safety == "needs_confirmation", **kw)
+        finally:
+            t._room = 1500
+        if kind == "clipboard" and v == "read":
+            out = clipboard_text()[:MCP_ROOM] or "(the clipboard has no text)"
+        elif kind == "read_screen":
+            full = screen_text(MCP_ROOM + 1)
+            out = full[:MCP_ROOM] + ("\n... (more below: scroll and read again)" if len(full) > MCP_ROOM else "") or out
+        elif kind == "extract" and out and not str(out).startswith(STEP_FAILS):
+            out = f"{out}\n{clipboard_text()[:MCP_ROOM]}".strip()  # she has just put the table there
     except Exception as e:
         return [{"type": "text", "text": f"{type(e).__name__}: {e}"}], True
     out = "done" if out is None else str(out)
-    return [{"type": "text", "text": out}], out.startswith(STEP_FAILS)
+    return [{"type": "text", "text": out}], out.startswith((*STEP_FAILS, "(timed out", "(stopped", "(command failed"))
+
+
+MCP_ROOM = 12000  # characters of a result an AI app gets
 
 
 ASK_SECRET = re.compile(r"pass(?:word|code|phrase)|\bpin\b|\botp\b|one[- ]time (?:code|password)|verification code|"
@@ -23197,33 +23664,46 @@ MCP_DISCARD = re.compile(r"\b(?:don'?t save|do not save|discard|close without sa
                          r"uninstall|reset)\b", re.I)
 
 
-def run_mcp(msg, client, tx):
+def run_mcp(msg, client, box):
     """The bridge couldn't reach (or start) the ZEHEN app: the rest of her has loaded, so the jobs run here, without
-    the glow and the buddy. Each call still tries the app first, in case she has come up since."""
-    t = None
+    the glow and the buddy. Each call still tries the app first, and opens her again now and then, in case she can
+    start since. Esc stops a job here too."""
+    t, opened = None, time.monotonic()
 
     def call(name, args):
-        nonlocal t
-        res = mcp_via_app(name, args, client)
+        nonlocal t, opened
+        off = lambda: msg.get("id") in box.off
+        res = mcp_via_app(name, args, client, stopped=off)
+        if res is None and time.monotonic() - opened > 60:
+            opened = time.monotonic()
+            res = mcp_via_app(name, args, client, wait=40 if zehen_start() else 8, stopped=off)
+        if res is None and zehen_running():
+            res = MCP_BUSY
         if res is not None:
-            return res["content"], res["isError"]
+            return res.get("content", []), res.get("isError", False)
         if t is None:
             t = Tracker(None, load_config(), start=False)
             threading.Thread(target=t._load_apps, daemon=True).start()
-        return mcp_call(t, name, args)
+            watch_escape(t.stop_now.set)
+        t.stop_now.clear()
+        if name == "job":
+            return [{"type": "text", "text": "no job with that number"}], True
+        done = threading.Event()
 
-    while True:
-        if msg is not None and (reply := mcp_reply(msg, call)) is not None:
-            mcp_send(tx, reply)
-        line = sys.stdin.buffer.readline()
-        if not line:
-            return
+        def watch():  # the AI app's own Stop
+            while not done.wait(0.2):
+                if off():
+                    t.stop_now.set()
+        threading.Thread(target=watch, daemon=True).start()
         try:
-            msg = json.loads(line)
-        except ValueError:
-            msg = None
-        if not isinstance(msg, dict):
-            msg = None
+            return mcp_call(t, name, args)
+        finally:
+            done.set()
+
+    while msg is not None:
+        if (reply := mcp_reply(msg, call)) is not None and msg.get("id") not in box.off:
+            box.send(reply)
+        msg = box.next()
 
 
 def native_bridge(exe):
@@ -23282,7 +23762,8 @@ def mcp_targets():
     out = [("Claude", app / "Claude" / "claude_desktop_config.json", "mcpServers"),
            *[("Claude", p / "LocalCache/Roaming/Claude/claude_desktop_config.json", "mcpServers")
              for p in local.glob("Packages/Claude_*")],  # the Store build of Claude keeps its own copy
-           ("Antigravity", home / ".gemini/antigravity/mcp_config.json", "mcpServers"),
+           ("Antigravity", home / ".gemini/config/mcp_config.json", "mcpServers"),  # where it reads them since 2026
+           ("Antigravity", home / ".gemini/antigravity/mcp_config.json", "mcpServers"),  # and older versions
            ("Cursor", home / ".cursor/mcp.json", "mcpServers"),
            ("Windsurf", home / ".codeium/windsurf/mcp_config.json", "mcpServers"),
            ("Kiro", home / ".kiro/settings/mcp.json", "mcpServers"),
@@ -23398,14 +23879,45 @@ def _selftest_native_bridge():
 
 
 def mcp_linked():
-    """The AI apps that already have ZEHEN."""
-    out = []
+    """The AI apps that already have ZEHEN, in every place they may look for her."""
+    has = {}
     for name, f, key in mcp_targets():
+        ok = False
         with contextlib.suppress(Exception):
             txt = f.read_text(encoding="utf-8-sig")
-            if "[mcp_servers.zehen]" in txt if key == "toml" else "zehen" in json.loads(txt).get(key, {}):
-                out.append(name)
-    return list(dict.fromkeys(out))
+            ok = "[mcp_servers.zehen]" in txt if key == "toml" else "zehen" in json.loads(txt).get(key, {})
+        has[name] = has.get(name, True) and ok
+    return [name for name, ok in has.items() if ok]
+
+
+def mcp_prove(entry, wait=25):
+    """Start ZEHEN's server exactly as an AI app will (its saved command) and ask it for its tools and one harmless
+    answer. '' when it works, else what went wrong. "Linked" once only meant that a file had been written."""
+    try:
+        p = subprocess.Popen([entry["command"], *entry.get("args", [])], env={**os.environ, **(entry.get("env") or {})},
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+    except OSError as e:
+        return f"Windows won't start it ({type(e).__name__})"
+    got = {}
+
+    def talk():
+        with contextlib.suppress(Exception):
+            for i, (m, a) in enumerate((("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "ZEHEN's own check"}, "capabilities": {}}),
+                                        ("tools/list", {}), ("tools/call", {"name": "app_guide", "arguments": {"app": "Notepad"}}))):
+                p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": a}).encode() + b"\n")
+                p.stdin.flush()
+                while (r := json.loads(p.stdout.readline())).get("id") != i:
+                    pass
+                got[m] = r.get("result") or {}
+    th = threading.Thread(target=talk, daemon=True)
+    th.start()
+    th.join(wait)
+    p.kill()
+    if "initialize" not in got:
+        return "it doesn't answer"
+    if len(got.get("tools/list", {}).get("tools", [])) != len(mcp_tool_list()):
+        return "its tools are missing"
+    return "" if (got.get("tools/call") or {}).get("content") else "its tools don't answer"
 
 
 def mcp_skill_md():
@@ -23427,7 +23939,8 @@ def mcp_connect():
             apps.append(name)
         except Exception as e:
             notes.append(f"{name}: left as it was ({type(e).__name__}: {e})"[:120])
-    claude = shutil.which("claude") or max((Path(os.environ.get("APPDATA", Path.home())) / "Claude/claude-code")
+    own = Path.home() / ".local/bin/claude.exe"  # where its Windows installer puts it, on PATH or not
+    claude = shutil.which("claude") or (str(own) if own.is_file() else None) or max((Path(os.environ.get("APPDATA", Path.home())) / "Claude/claude-code")
                                            .glob("*/*/claude.exe"), key=lambda q: q.stat().st_mtime, default=None)
     # (the desktop app's Code tab runs its own copy of Claude Code, which isn't on PATH)
     if claude:  # Claude Code (and the desktop app's Code tab): through its own command, never by editing its file
@@ -23564,23 +24077,21 @@ def _selftest_stats():
 
 # sha256 of tools/list (canonical JSON). Update it (and MCP_GOLDEN_TOOLS) only on a deliberate tool change: every AI
 # app that has ZEHEN sees the change.
-MCP_GOLDEN_SHA = "792b591de8f05beef0eefd765dee5606bdcbaa8805201174bcc0ddb6109466e8"
+MCP_GOLDEN_SHA = "121148ee79d3dfc9279336fc7c808c5791f2de3eb7783b6dc4e9ae0e31ea6798"
 MCP_GOLDEN_TOOLS = {  # each tool's own sha256[:12], so a mismatch can name the tools that changed
-    "show_plan": "81a1d671ab8e", "open_app": "83b3029769dd", "open_url": "a25fcbd4809c", "search_web": "e7cd24ea810b",
-    "read_screen": "cdf57ab84211", "ui_map": "3651fc6c483f", "ui_list": "d8e7d1948e9f",
-    "click_element": "860a6ac15f04", "click_name": "99f4c4c5093a", "click_text": "2e0579c99ebc",
-    "fill_field": "4a712668a6e9", "fill_form": "ca84ee1504bc", "type_text": "eb7c4a06dd99",
-    "press_keys": "2517638cdc3b", "app_guide": "7943f770a9c7", "focus_input": "29e4ec8795b3", "send": "f8efd94d7ec9",
-    "focus_window": "35cadc3c108f", "switch_to": "80368c82f26f", "window": "662606de9db7", "scroll": "4e5217682cdb",
-    "zoom": "94420af380f7", "move_to": "3a10a40cf1fe", "wait": "b356ab73f6c5", "extract": "0f6d90b59189",
-    "play_video": "1efcaa85368c", "media": "483ace9983d0", "volume": "b04f5cea3f96", "open_folder": "c325785e8038",
-    "open_download": "4e7de18507d2", "clipboard": "974ff1632bea", "system_info": "623045fbb6ff",
-    "network": "66048c1e6376", "timer": "64ae4d927973", "workflow": "be5ae02914a2", "draw": "98ea06b3e37a",
-    "write_file": "e0555ef9c5d3", "read_file": "cbd72aaa101b", "list_folder": "0f49867d7db6",
-    "open_file": "babcecda21f9", "run_powershell": "42c14e6be09f", "speak": "75169e41e177",
-    "ask_user": "04fe3005defe", "build_3d": "3710b8e240d1",
-    "screenshot": "4e8ccdec28dd",
-}
+    "show_plan": "81a1d671ab8e", "do_steps": "7cc23a1443da", "job": "8a399862d33a", "open_app": "83b3029769dd",
+    "open_url": "a25fcbd4809c", "search_web": "e7cd24ea810b", "read_screen": "cdf57ab84211", "ui_map": "3651fc6c483f",
+    "ui_list": "d8e7d1948e9f", "click_element": "860a6ac15f04", "click_name": "99f4c4c5093a",
+    "click_text": "2e0579c99ebc", "fill_field": "4a712668a6e9", "fill_form": "ca84ee1504bc",
+    "type_text": "eb7c4a06dd99", "press_keys": "2517638cdc3b", "app_guide": "7943f770a9c7",
+    "focus_input": "29e4ec8795b3", "send": "f8efd94d7ec9", "focus_window": "35cadc3c108f",
+    "switch_to": "80368c82f26f", "window": "662606de9db7", "scroll": "4e5217682cdb", "zoom": "94420af380f7",
+    "move_to": "3a10a40cf1fe", "wait": "b356ab73f6c5", "extract": "0f6d90b59189", "play_video": "1efcaa85368c",
+    "media": "483ace9983d0", "volume": "b04f5cea3f96", "open_folder": "c325785e8038", "open_download": "4e7de18507d2",
+    "clipboard": "974ff1632bea", "system_info": "623045fbb6ff", "network": "66048c1e6376", "timer": "64ae4d927973",
+    "workflow": "be5ae02914a2", "draw": "98ea06b3e37a", "write_file": "e0555ef9c5d3", "read_file": "cbd72aaa101b",
+    "list_folder": "0f49867d7db6", "open_file": "babcecda21f9", "run_powershell": "42c14e6be09f",
+    "speak": "75169e41e177", "ask_user": "04fe3005defe", "build_3d": "3710b8e240d1", "screenshot": "4e8ccdec28dd"}
 
 
 def _canon(x):
@@ -25522,7 +26033,7 @@ def selftest():
     assert not any([ev(0xA2, True, 1), ev(0x56, True, 1.05), ev(0x56, False, 1.1), ev(0xA2, False, 1.15)])  # Ctrl+V
     assert not any([ev(0xA3, True, 2), ev(0xA3, True, 2.3), ev(0xA3, False, 2.5)])  # held: no
     assert not ev(0xA3, True, 3) and ev(0xA3, False, 3.1) and not ev(0x41, True, 4) and not ev(0x41, False, 4.1)
-    assert len(json.dumps(mcp_tool_list())) < 10000 and len(MCP_SKILL) < 2000  # sent with every chat: kept short
+    assert len(json.dumps(mcp_tool_list())) < 10800 and len(MCP_SKILL) < 2100  # sent with every chat: kept short
     risky = "Remove-Item C:\\zehen-selftest-nothing.txt"  # checked, never run
     assert call("run_powershell", {"command": risky})[1] and call("run_powershell", {"command": risky, "confirm": "yes"})[1]
     assert call("run_powershell", {"command": risky, "confirm": True}) == (

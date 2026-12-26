@@ -45,6 +45,7 @@ extern "system" {
     fn CreateFileW(name: *const u16, access: u32, share: u32, sa: *const c_void, disp: u32, flags: u32,
                    template: Handle) -> Handle;
     fn WaitNamedPipeW(name: *const u16, timeout_ms: u32) -> i32;
+    fn PeekNamedPipe(h: Handle, buf: *mut u8, size: u32, read: *mut u32, avail: *mut u32, left: *mut u32) -> i32;
     fn SetNamedPipeHandleState(h: Handle, mode: *const u32, max_count: *const u32, timeout: *const u32) -> i32;
     fn ReadFile(h: Handle, buf: *mut u8, n: u32, read: *mut u32, ov: *mut c_void) -> i32;
     fn WriteFile(h: Handle, buf: *const u8, n: u32, written: *mut u32, ov: *mut c_void) -> i32;
@@ -147,6 +148,15 @@ impl Pipe {
             return Err(io::Error::new(io::ErrorKind::WriteZero, "the pipe took part of a message"));
         }
         Ok(())
+    }
+
+    /// Is there something to read? An error when the other end has closed.
+    pub fn ready(&self) -> io::Result<bool> {
+        let mut n = 0u32;
+        if unsafe { PeekNamedPipe(self.0, null_mut(), 0, null_mut(), &mut n, null_mut()) } == 0 {
+            return Err(last_error());
+        }
+        Ok(n > 0)
     }
 
     /// One whole message (however long: Windows hands it over in pieces). Longer than `max`: an error.

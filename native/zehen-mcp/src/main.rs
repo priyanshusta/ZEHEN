@@ -5,11 +5,12 @@
 //! zehen.py of another version beside it, or the app that won't come up), it hands the session to the Python bridge.
 
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::io::{self, BufRead, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
@@ -182,13 +183,16 @@ fn key_path() -> PathBuf {
 
 /// `mcp_via_app`: one tool call done by the running app. None when she can't be reached (then nothing was done,
 /// so it is safe to try another way).
-fn via_app(pipe: &str, name: &Value, args: &Value, client: &str, wait: Duration, mut tick: Option<&mut dyn FnMut()>)
-           -> Option<Value> {
+/// stopped(): the AI app cancelled this call. The pipe is then closed, which stops the job, and Null comes back (no
+/// reply is due).
+fn via_app(pipe: &str, name: &Value, args: &Value, client: &str, wait: Duration, mut tick: Option<&mut dyn FnMut()>,
+           stopped: &dyn Fn() -> bool) -> Option<Value> {
     let end = Instant::now() + wait;
     let pipe = loop {
         let got = std::fs::read(key_path()).and_then(|key| zpipe::client(pipe, &key, Duration::ZERO));
         match got {
             Ok(p) => break p,
+            Err(_) if stopped() => return Some(Value::Null),
             Err(_) if Instant::now() >= end => return None, // not running, still starting, or an older ZEHEN
             Err(_) => sleep(Duration::from_millis(250)),
         }
@@ -199,19 +203,24 @@ fn via_app(pipe: &str, name: &Value, args: &Value, client: &str, wait: Duration,
     if pipe.send(&serde_json::to_vec(&job).unwrap()).is_err() {
         return Some(closed("BrokenPipeError"));
     }
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(pipe.recv(usize::MAX));
-    });
+    let (mut beat, mut nap) = (Instant::now() + Duration::from_secs(5), 1);
     let got = loop {
-        match &mut tick {
-            Some(t) => match rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(r) => break r,
-                Err(mpsc::RecvTimeoutError::Timeout) => t(), // still working: tell the AI app, so it doesn't give up
-                Err(mpsc::RecvTimeoutError::Disconnected) => break Err(io::ErrorKind::BrokenPipe.into()),
-            },
-            None => break rx.recv().unwrap_or_else(|_| Err(io::ErrorKind::BrokenPipe.into())),
+        match pipe.ready() {
+            Ok(true) => break pipe.recv(usize::MAX),
+            Err(e) => break Err(e),
+            Ok(false) => {}
         }
+        if stopped() {
+            return Some(Value::Null); // the pipe closes here: she sees that, and stops the job
+        }
+        if Instant::now() >= beat {
+            beat = Instant::now() + Duration::from_secs(5);
+            if let Some(t) = &mut tick {
+                t(); // still working: tell the AI app, so it doesn't give up
+            }
+        }
+        sleep(Duration::from_millis(nap)); // a quick answer is passed on within a millisecond or two
+        nap = (nap + 1).min(25);
     };
     Some(match got {
         Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| closed("JSONDecodeError")),
@@ -268,9 +277,9 @@ impl Home {
         false
     }
 
-    /// The Python bridge takes over this session. `first`: the message it starts with (the rest of stdin follows);
-    /// None: before anything was read, so it reads stdin itself.
-    fn hand_over(&self, first: Option<(&[u8], &str)>, rest: &mut dyn Read) -> ! {
+    /// The Python bridge takes over this session. `first`: the message it starts with (what was read since, and then
+    /// the rest of stdin, follow); None: before anything was read, so it reads stdin itself.
+    fn hand_over(&self, first: Option<(&[u8], &str)>, rest: Option<&mpsc::Receiver<Vec<u8>>>) -> ! {
         let mut c = self.python(&self.python);
         c.args(["-m", "zehen", "--mcp"]).stdout(Stdio::inherit()).stderr(Stdio::inherit());
         if let Some((_, client)) = first {
@@ -286,7 +295,10 @@ impl Home {
             }
         };
         if let (Some((line, _)), Some(mut stdin)) = (first, child.stdin.take()) {
-            let _ = stdin.write_all(line).and_then(|_| io::copy(rest, &mut stdin).map(|_| ()));
+            let mut ok = stdin.write_all(line).and_then(|_| stdin.flush()).is_ok();
+            while let (true, Some(Ok(l))) = (ok, rest.map(|r| r.recv())) {
+                ok = stdin.write_all(&l).and_then(|_| stdin.flush()).is_ok();
+            }
         }
         std::process::exit(child.wait().ok().and_then(|s| s.code()).unwrap_or(1));
     }
@@ -329,63 +341,90 @@ fn main() {
     }).unwrap_or_else(|| PathBuf::from("python.exe"));
     let home = Home { dir, python, pipe: pipe.unwrap_or_else(pipe_name) };
 
-    let stdin = io::stdin();
-    let mut rx = stdin.lock();
     if version_of(&home.dir.join("zehen.py")).as_deref() != Some(c.version.as_str()) {
-        home.hand_over(None, &mut rx); // another ZEHEN beside us: her own bridge knows her tools
+        home.hand_over(None, None); // another ZEHEN beside us: her own bridge knows her tools
     }
-    let stdout = io::stdout();
-    let mut tx = stdout.lock();
-    let (mut client, mut launched) = ("AI app".to_string(), false);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        if rx.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
-            return;
-        }
+    // stdin is read on a thread of its own: a ping is answered at once and a cancelled call is known at once, even
+    // while another call runs. Pings stay out of the queue; a cancel notice goes on in it too, for a bridge that takes over.
+    let out = Arc::new(Mutex::new(io::stdout()));
+    let off: Arc<Mutex<HashSet<String>>> = Arc::default();
+    let (tx, inbox) = mpsc::channel::<Vec<u8>>();
+    {
+        let (out, off) = (Arc::clone(&out), Arc::clone(&off));
+        thread::spawn(move || {
+            let mut rx = io::stdin().lock();
+            loop {
+                let mut line = Vec::new();
+                if rx.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
+                    return;
+                }
+                let msg = serde_json::from_slice::<Value>(&line).ok();
+                let method = msg.as_ref().and_then(|m| m.get("method")).and_then(Value::as_str);
+                let id = msg.as_ref().and_then(|m| m.get("id")).filter(|v| !v.is_null());
+                if method == Some("notifications/cancelled") {
+                    if let Some(r) = msg.as_ref().and_then(|m| m.pointer("/params/requestId")) {
+                        off.lock().unwrap().insert(r.to_string());
+                    }
+                } else if let (Some("ping"), Some(id)) = (method, id) {
+                    let _ = send(&mut *out.lock().unwrap(), &json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+                    continue;
+                }
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+    let say = |v: &Value| send(&mut *out.lock().unwrap(), v);
+    let mut client = "AI app".to_string();
+    let mut opened: Option<Instant> = None; // when she was last opened: again if she was closed since
+    while let Ok(line) = inbox.recv() {
         let Ok(Value::Object(msg)) = serde_json::from_slice::<Value>(&line) else { continue };
         let method = msg.get("method").and_then(Value::as_str);
         if method == Some("initialize") {
             client = client_name(obj(&msg, "params").get("clientInfo"));
         }
-        let out = if method == Some("tools/call") && msg.get("id").is_some_and(|v| !v.is_null()) {
+        let id = msg.get("id").filter(|v| !v.is_null()).map(Value::to_string);
+        let stopped = || id.as_ref().is_some_and(|i| off.lock().unwrap().contains(i));
+        if stopped() {
+            continue; // stopped before it began: never done
+        }
+        let reply_ = if method == Some("tools/call") && id.is_some() {
             let p = obj(&msg, "params");
             let name = p.get("name").cloned().unwrap_or_else(|| json!(""));
             let args = if truthy(p.get("arguments")) { p["arguments"].clone() } else { json!({}) };
             let tok = obj(p, "_meta").get("progressToken").filter(|v| !v.is_null()).cloned();
             let mut beat = 0u64;
-            let mut res = {
-                let mut tick = |tx: &mut io::StdoutLock| {
+            let mut go = |wait: Duration| {
+                let mut t = || {
                     beat += 1;
-                    let _ = send(tx, &json!({"jsonrpc": "2.0", "method": "notifications/progress",
-                                             "params": {"progressToken": tok, "progress": beat}}));
+                    let _ = say(&json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                                        "params": {"progressToken": tok, "progress": beat}}));
                 };
-                let mut go = |wait: Duration| {
-                    let mut t = || tick(&mut tx);
-                    via_app(&home.pipe, &name, &args, &client, wait, if tok.is_some() { Some(&mut t) } else { None })
-                };
-                let mut res = go(Duration::ZERO);
-                if res.is_none() && !launched {
-                    // open her once; a ZEHEN that is still starting gets a moment
-                    launched = true;
-                    let wait = if home.start_app() { 40 } else { 8 };
-                    res = go(Duration::from_secs(wait));
-                }
-                res
+                via_app(&home.pipe, &name, &args, &client, wait, if tok.is_some() { Some(&mut t) } else { None }, &stopped)
             };
-            match res.take() {
+            let mut res = go(Duration::ZERO);
+            if res.is_none() && opened.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                // open her, again if you closed her since; a ZEHEN that is still starting gets a moment
+                opened = Some(Instant::now());
+                let wait = if home.start_app() { 40 } else { 8 };
+                res = go(Duration::from_secs(wait));
+            }
+            if res.is_none() && zehen_running() {
+                // she is there: a second, unseen ZEHEN would click where no Esc could stop it
+                res = Some(json!({"content": [{"type": "text", "text": "ZEHEN is open but isn't answering: she is still starting, or \
+busy. Nothing was done. Try again in a moment."}], "isError": true}));
+            }
+            match res {
+                Some(Value::Null) => None, // cancelled: no reply is due
                 Some(r) => Some(json!({"jsonrpc": "2.0", "id": msg["id"], "result": r})),
-                None => {
-                    let _ = tx.flush();
-                    drop(tx);
-                    home.hand_over(Some((&line, &client)), &mut rx) // the rest of ZEHEN does it (run_mcp)
-                }
+                None => home.hand_over(Some((&line, &client)), Some(&inbox)), // the rest of ZEHEN does it (run_mcp)
             }
         } else {
             reply(&c, &msg)
         };
-        if let Some(r) = out {
-            if send(&mut tx, &r).is_err() {
+        if let Some(r) = reply_ {
+            if say(&r).is_err() {
                 return; // the AI app has gone
             }
         }

@@ -144,7 +144,8 @@ def install(d):
     z.app_any_window = lambda exe: next((h for h in d.order if d.w[h].exe == exe), None)
     z.app_window = lambda exe: next((h for h in d.order if d.w[h].exe == exe and d.w[h].vis), None)
     z.app_windows = lambda exe: [h for h in d.order if d.w[h].exe == exe and d.w[h].vis]
-    z.pyautogui = types.SimpleNamespace(hotkey=lambda *k: d.key(*k), press=lambda k: d.key(k), click=lambda *a, **k: None)
+    z.pyautogui = types.SimpleNamespace(hotkey=lambda *k: d.key(*k), press=lambda k: d.key(k), click=lambda *a, **k: None,
+                                        KEYBOARD_KEYS=z._Input.KEYBOARD_KEYS)
     z.clipboard_text = lambda: "(your clipboard)"
     z.set_clipboard_text = lambda t: setattr(d, "clip", t)
 
@@ -183,7 +184,7 @@ def install(d):
     real = getattr(z.ctypes, "_real", z.ctypes)
     shim = types.ModuleType("ctypes")
     shim.__dict__.update(real.__dict__)
-    shim._real, shim.windll = real, types.SimpleNamespace(user32=User32())
+    shim._real, shim.windll = real, types.SimpleNamespace(user32=User32(), ole32=real.windll.ole32)
     z.ctypes = shim
     return d
 

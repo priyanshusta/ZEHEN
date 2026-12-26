@@ -261,10 +261,19 @@ def test_first_words_survive():
 def test_she_waits_for_you_and_stop_means_stop():
     v = z.Voice({}, lambda t: "", lambda: False)
     played = []
-    real, z.split_sentences = z.split_sentences, lambda t: (played.append(t), [])[1] if v.talk.locked() else [t]
-    z.split_sentences = real
-    v.tts_ok = False
-    run, z.subprocess = z.subprocess, types.SimpleNamespace(run=lambda *a, **k: (played.append(time.monotonic()), time.sleep(0.6)), DEVNULL=-3, Popen=None)
+
+    class Spare:  # Windows' own voice: 0.6 s a line
+        def __init__(self, *a, **k):
+            played.append(time.monotonic())
+            self.end = time.monotonic() + 0.6
+
+        def poll(self):
+            return None if time.monotonic() < self.end else 0
+
+        def kill(self):
+            self.end = 0
+    v.tts_retry = time.monotonic() + 999
+    run, z.subprocess = z.subprocess, types.SimpleNamespace(DEVNULL=-3, Popen=Spare)
     try:
         v.state, v.partial = "listening", "open the calculator and"
         th = threading.Thread(target=z.Voice.speak, args=(v, "Reminder: call mum."), daemon=True)

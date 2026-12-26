@@ -1052,6 +1052,7 @@ def type_text(text):
             if not tries:
                 return _send([(1, 0, u, f) for u, f in unicode_events(text)])
             time.sleep(0.1)
+            aim_ok()
     else:
         pyautogui.write(text, interval=0.015)
 
@@ -1164,6 +1165,16 @@ def aim_ok():
         fg = u32.GetForegroundWindow()
         if (stop is not None and stop.is_set()) or (fg != h and u32.GetAncestor(fg, 3) != h):  # 3: a pop-up of its own
             raise LostWindow()
+
+
+@contextlib.contextmanager
+def aimed(h, stop=None):
+    """Every key sent inside this is for window h: LostWindow the moment another one is in front, or you stop her."""
+    old, _AIM.at = getattr(_AIM, "at", None), (h, stop)
+    try:
+        yield
+    finally:
+        _AIM.at = old
 
 
 def _send(events):
@@ -2183,7 +2194,9 @@ ASK_SYSTEM = """You are नूर, the voice assistant inside ZEHEN that runs th
 Your name is नूर: when you say it, always write it exactly as नूर (the voice reads it right). The app is called ZEHEN.
 Speak the way a warm, quick, dry-witted person does: natural sentences, contractions, no lists, no markdown, no emoji.
 Do the job first, then (only sometimes, and only if it is natural) add a short light remark. Never use "sir" or "madam".
-Always reply in English, even when a word in the request looks like another language.
+Reply in the language of the request. Hindi or Hinglish ("youtube kholo", "aaj mausam kaisa hai"): write "say" in natural
+spoken Hindi in Devanagari letters, English words people really use (app names, "file", "download") in English letters.
+Anything else: English, even when one word looks like another language.
 The request was transcribed from speech and may contain mishearings, wrong spellings or missing words: work out what
 the user most likely meant, using the installed apps and open windows. If it is truly unclear, ask one short question.
 Before acting, work out what the user really wants (what "this", "it", "the first one" refer to, what a mishearing
@@ -2195,7 +2208,8 @@ ACTION is an object with exactly one key:
 {"open_app": "<app name>"}  {"focus_window": "<part of an open window's title>"}  {"open_url": "https://..."}
 {"search_web": "<query>"}  {"type": "<text the user asked you to write into an app>"}  {"press": "<key or combo like ctrl+t or win+d; several in a row: alt, n, p>"}
 {"send": ""} sends what was typed: presses the app's own Send button (any chat or mail app), else Enter
-{"window": "max"|"min"|"close"}  {"volume": "up"|"down"}  {"media": "playpause"|"nexttrack"|"prevtrack"}
+{"window": "max"|"min"|"close"}  {"volume": "up"|"down"|"mute"|"0" to "100"}  {"media": "playpause"|"nexttrack"|"prevtrack"}
+{"timer": "start <seconds>"|"status"|"cancel"} a timer that rings
 {"open_folder": "desktop"|"downloads"|"documents"|"pictures"|"music"|"videos"}
 {"play": "first"|"2"|"<words from a video's title>"} plays a video on the page, or finds it on YouTube
 {"focus_input": "search"|"message"|"address"} puts the cursor in that box; {"dictate": "on"} then types what the user says
@@ -3188,6 +3202,13 @@ def clean_for_speech(text):
         return ""
     s = re.sub(r"```[\s\S]*?```", " ", s)
     s = re.sub(r"`([^`]+)`", r"\1", s)
+    s = re.sub(r"!?\[([^\]\n]+)\]\([^)\s]+\)", r"\1", s)  # [the words](the link): the words
+    s = re.sub(r"\s?(?:\[\d+\]|\u3010[^\u3011]*\u3011)", "", s)  # [1]: a source's number
+    s = re.sub(r"\b[A-Za-z]:\\((?:[^\\\n\"<>|:*?]+\\)*)(?=(\w?))",  # C:\\Users\\you\\report.pdf: report.pdf
+               lambda m: "" if m[2] else m[1].rstrip("\\").rsplit("\\", 1)[-1] or m[0][:2], s)
+    s = re.sub(r"(?m)^[ \t]*[-*\u2022] +", "", s)  # a list: each line its own sentence, "2." never stuck to the line before
+    s = re.sub(r"(?m)^[ \t]*(\d{1,2})[.)] +", r"\1. ", s)
+    s = re.sub(r"(?m)(?<=[\w)\"'%])[ \t]*\n+", ". ", s)
     s = re.sub(r"\*\*([^*]+)\*\*|\*([^*]+)\*|__([^_]+)__|~~([^~]+)~~", lambda m: next(g for g in m.groups() if g is not None), s)
     s = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", s)
     s = re.sub(r"https?://(?:www\.)?([^/\s]+)\S*", r"\1", s)
@@ -3196,17 +3217,91 @@ def clean_for_speech(text):
     return " ".join(s.split())
 
 
+def sentences(s):
+    """A text's sentences. A dot in "Dr. Smith", "J. K. Rowling", "Rs. 500", "3.5" or "9 a.m. today" ends nothing."""
+    prefix_abbr = r"\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|vs|No|Rs|U\.S|U\.K|e\.g|i\.e)\.(?=\s|$)"
+    end_abbr = r"\b(etc|a\.m|p\.m)\.(?!\s+[A-Z])"
+    marked = re.sub(prefix_abbr, lambda m: m.group(0)[:-1] + "\x00", s, flags=re.I)
+    marked = re.sub(end_abbr, lambda m: m.group(0)[:-1] + "\x00", marked, flags=re.I)
+    marked = re.sub(r"\b([A-Z])\.(?=\s)", "\\1\x00", marked)
+    marked = re.sub(r"(?:(?<=^)|(?<=[.!?:] ))(\d{1,2})\.(?=\s)", "\\1\x00", marked)  # "1. Click New.": one step, one sentence
+    marked = re.sub(r"(?<=\d)\.(?=\d)", "\x00", marked)
+    return [p.replace("\x00", ".").strip() for p in re.split(r"(?<=[.!?\u0964])\s+|\n+", marked) if p.strip()]
+
+
+def plain_say(say):
+    """Her answer without what can't be spoken (markdown, emoji, arrows). Everything else stays as written: Hindi,
+    "7\u20139 minutes", "\u20b982,900", "my_notes.txt"."""
+    say = re.sub(r"[*`~|<>{}\[\]\\^\ufe0f\u2190-\u21ff\u2600-\u27bf\u2b00-\u2bff\U0001f000-\U0001faff]", "", say.replace("\u2019", "'"))
+    return re.sub(r"\s+", " ", say).strip()
+
+
+def fit_said(text, n):
+    """What fits in n characters of speech: whole sentences, else whole words; never part way through one."""
+    text = " ".join(text.split())
+    if len(text) <= n:
+        return text
+    out = ""
+    for x in sentences(text):
+        if len(out) + len(x) >= n:
+            break
+        out += (" " if out else "") + x
+    return out or text[:n].rsplit(" ", 1)[0]
+
+
+_MONEY = {"\u20b9": ("rupee", "paise"), "rs": ("rupee", "paise"), "inr": ("rupee", "paise"), "$": ("dollar", "cents"),
+          "\u20ac": ("euro", "cents"), "\u00a3": ("pound", "pence")}
+_UNIT = (r"(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|percent|%|degrees?|\u00b0|times?|people|km|kg|cm|mm|"
+         r"gb|mb|litres?|liters?|miles?|metres?|meters?|feet|inch(?:es)?|rupees?|dollars?|lakh|crore|million|billion|thousand|steps?|cups?|eggs?|pages?)")
+
+
+def say_numbers(t):
+    """Numbers, prices, times and names with dots as a person says them (the voice reads "1.4" as "one. four", "\u20b91,299.00"
+    as "rupee one thousand ... zero zero")."""
+    def money(m):
+        one, cents = _MONEY[m[1].lower().rstrip(".")]
+        whole, _, part = m[2].partition(".")
+        if m[3]:
+            return f"{m[2]} {m[3]} {one}s"
+        said = f"{whole} {one}{'' if whole == '1' else 's'}"
+        return said + (f" {int(part)} {cents}" if len(part) == 2 and int(part) else "") if len(part) in (0, 2) else f"{m[2]} {one}s"
+    t = re.sub(r"\b\d{1,3}(?:,\d{2,3})*,\d{3}\b", lambda m: m[0].replace(",", ""), t)
+    t = re.sub(r"(\u20b9|\$|\u20ac|\u00a3|\b(?:Rs\.?|INR)) ?(\d+(?:\.\d+)?)(?: ?(lakh|crore|thousand|million|billion|trillion)s?\b)?", money, t, flags=re.I)
+    t = re.sub(r"\b(\d{1,2}):00(?= ?[ap]\.?m\b)", r"\1", t, flags=re.I)
+    t = re.sub(r"\b(\d{1,2}):0([1-9])\b", r"\1 oh \2", t)
+    t = re.sub(r"\b(1[3-9]|2[0-3]):00\b", r"\1 hundred", re.sub(r"\b(\d|1[0-2]):00\b", r"\1 o'clock", t))
+    t = re.sub(r"\b(\d{1,2}):([1-5]\d)\b(?!:)", r"\1 \2", t)
+    t = re.sub(r"\b1/2\b", "half", re.sub(r"\b1/4\b", "a quarter", re.sub(r"\b3/4\b", "three quarters", t.replace("24/7", "24 7"))))
+    t = re.sub(r"(?<![\d-])(\d+(?:\.\d+)?) ?\u2013 ?(\d+(?:\.\d+)?)(?![\d-])", r"\1 to \2", t)
+    t = re.sub(rf"(?<![\d-])(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)(?= ?{_UNIT}(?!\w))", r"\1 to \2", t, flags=re.I)
+    t = re.sub(r"\bkm/h\b|\bkmph\b", "kilometres an hour", t)
+    t = re.sub(r"(?<=\w)/(?=(?:second|minute|day|week|month|year|night|person|kg|litre)\b)", " a ", t).replace("/hour", " an hour")
+    t = re.sub(r" ?\u00b0 ?C\b", " degrees Celsius", t)
+    t = re.sub(r" ?\u00b0 ?F\b", " degrees Fahrenheit", t)
+    t = t.replace("\u00b0", " degrees")
+    t = re.sub(r"(?<=\d)\.(\d+)", lambda m: " point " + " ".join(m[1]), t)
+    t = re.sub(r"(?<=[A-Za-z0-9]{2})\.(?=[a-z][a-z0-9]{1,9}\b)", " dot ", t)  # docs.python.org, notes.txt
+    return re.sub(r"(?<=\w)_(?=\w)", " ", t)
+
+
+HINDI_VOICE = "hf_alpha"  # one of the Hindi voices that come with hers: Whisper read back 81% of it, 70% of af_heart's
+
+
+def in_hindi(s):
+    """Is this sentence Hindi (more Devanagari letters than English ones)? Then a Hindi voice reads it."""
+    return len(re.findall(r"[\u0900-\u097f]", s)) > len(re.findall(r"[A-Za-z]", s))
+
+
+HINDI_SAYS = [(r"(?<=\d) rupees?\b", " \u0930\u0941\u092a\u092f\u0947"), (r"(?<=\d) point (?=\d)", " \u092a\u0949\u0907\u0902\u091f "),
+              (r"(?<=\d) to (?=\d)", " \u0938\u0947 "), (r"(?<=\d) (?:percent\b|%)|(?<=\d)%", " \u092a\u094d\u0930\u0924\u093f\u0936\u0924")]
+
+
 def split_sentences(text):
     """Split cleaned text into speakable sentence chunks, keeping the first chunk brisk for low latency."""
     s = clean_for_speech(text)
     if not s:
         return []
-    prefix_abbr = r"\b(Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|vs|No|U\.S|U\.K|e\.g|i\.e)\."
-    end_abbr = r"\b(etc|a\.m|p\.m)\.(?!\s+[A-Z])"
-    marked = re.sub(prefix_abbr, lambda m: m.group(0)[:-1] + "\x00", s, flags=re.I)
-    marked = re.sub(end_abbr, lambda m: m.group(0)[:-1] + "\x00", marked, flags=re.I)
-    marked = re.sub(r"(?<=\d)\.(?=\d)", "\x00", marked)
-    raw = [p.replace("\x00", ".").strip() for p in re.split(r"(?<=[.!?])\s+|\n+", marked) if p.strip()]
+    raw = sentences(s)
     if not raw:
         return [s]
     # If the very first sentence is long, break once on a natural pause so audio starts fast
@@ -3459,10 +3554,15 @@ NAMES = {"zehen": "ज़ेहेन"}  # an English voice reads "Zehen" as "ze
 def tts_phonemes(tts, text):
     """Phonemes for the voice: Devanagari runs (and our names, swapped to Devanagari) are read as Hindi, the rest
     as English, so a Hindi name comes out the way it is said at home, not spelled out in English sounds."""
+    text = say_numbers(text)
+    if hindi := in_hindi(text):  # "5 to 6 rupees" inside a Hindi sentence: the numbers in Hindi too
+        for rx, word in HINDI_SAYS:
+            text = re.sub(rx, word, text)
     for en, hi in NAMES.items():
         text = re.sub(rf"\b{en}\b", hi, text, flags=re.I)
     with _espeak_lock:  # a reply you talked over can still be finishing its sentence on another thread
-        return " ".join(tts.tokenizer.phonemize(p, "hi" if "\u0900" <= p.strip()[0] <= "\u097f" else "en-us")
+        return " ".join(tts.tokenizer.phonemize(p, "hi" if "\u0900" <= p.strip()[0] <= "\u097f" or
+                                                hindi and re.search(r"\d", p) and not re.search(r"[A-Za-z]", p) else "en-us")
                         for p in re.findall(r"[\u0900-\u097f]+|[^\u0900-\u097f]+", text) if p.strip())
 
 
@@ -3710,6 +3810,9 @@ _ACT_RX = re.compile(r"(?i)(" + "|".join(a.replace("_", r"[_ ]?") for a in sorte
                      + r")\b[\s:=,`*-]*(.*)$")
 
 
+SAY_MAX = 600  # characters of a plan's "say": two full sentences and more, and never part way through one
+
+
 def parse_plan_lines(text):
     """The plan as lines, the way Claude and Antigravity write it in brain mode (it survives being read by OCR):
     SAY: <a short line>  /  DO: <action> <value>  (one per line)  /  DONE: yes|no. OCR slips are forgiven:
@@ -3722,7 +3825,7 @@ def parse_plan_lines(text):
                          next(a for a in ACTIONS if a.replace("_", "") == m[1].lower().replace(" ", "").replace("_", "")):
                          m[2].strip().strip("`'\"").strip()})
     done = not re.search(r"(?mi)^\W*DONE\s*[:\-]\s*(?:no|false|not yet|n)\b", text)
-    return say.strip("`'\" ")[:200], acts[:5], done
+    return fit_said(say.strip("`'\" "), SAY_MAX), acts[:5], done
 
 
 def parse_plan(text):
@@ -3737,7 +3840,7 @@ def parse_plan(text):
     if re.search(r"(?mi)^\W*(?:SAY|D[O0]|DONE)\s*[:\-]", text):
         return parse_plan_lines(text)
     if "{" not in text:
-        return text[:200], [], True  # it just talked: that is the answer
+        return fit_said(text, SAY_MAX), [], True  # it just talked: that is the answer
     try:
         plan = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]  # the first whole plan wins; a second is ignored
         do = plan.get("do", [])
@@ -3753,7 +3856,7 @@ def parse_plan(text):
         if not say and not acts:
             return "Sorry, I couldn't work that one out.", [], True
     acts = [a for a in acts if next(iter(a)) in ACTIONS and isinstance(next(iter(a.values())), str)]
-    return say[:200], acts[:5], done
+    return fit_said(say, SAY_MAX), acts[:5], done
 
 
 # --- app guides: generated by make_guides.py from each app's official shortcut pages ---
@@ -4719,10 +4822,18 @@ def app_guide_answer(name):
 QUICK_KEYS = {"go back": "alt+left", "back": "alt+left", "go forward": "alt+right", "forward": "alt+right",
               "refresh": "f5", "reload": "f5", "new tab": "ctrl+t", "open new tab": "ctrl+t", "close tab": "ctrl+w",
               "next tab": "ctrl+tab", "previous tab": "ctrl+shift+tab", "copy": "ctrl+c", "paste": "ctrl+v",
+              "open a new tab": "ctrl+t", "close this tab": "ctrl+w", "close the tab": "ctrl+w",
+              "copy this": "ctrl+c", "copy that": "ctrl+c", "copy it": "ctrl+c", "paste it": "ctrl+v", "paste that": "ctrl+v",
+              "cut this": "ctrl+x", "cut that": "ctrl+x", "undo that": "ctrl+z", "undo it": "ctrl+z", "undo this": "ctrl+z",
+              "redo that": "ctrl+y", "redo it": "ctrl+y", "select everything": "ctrl+a", "save this": "ctrl+s",
+              "save this file": "ctrl+s", "save the file": "ctrl+s", "save file": "ctrl+s",
+              **{f"{go} {the}{way} tab": keys for go in ("go to", "switch to") for the in ("", "the ")
+                 for way, keys in (("next", "ctrl+tab"), ("previous", "ctrl+shift+tab"))},
               "cut": "ctrl+x", "undo": "ctrl+z", "redo": "ctrl+y", "select all": "ctrl+a", "save": "ctrl+s",
               "save it": "ctrl+s", "find": "ctrl+f", "enter": "enter", "press enter": "enter", "escape": "esc",
               "cancel": "esc", "press escape": "esc", "tab": "tab", "delete": "delete", "backspace": "backspace",
               "page down": "pagedown", "page up": "pageup", "full screen": "f11", "fullscreen": "f11",
+              "go full screen": "f11", "make it full screen": "f11", "switch to full screen": "f11", "exit full screen": "f11",
               "switch window": "alt+tab", "switch app": "alt+tab", "show desktop": "win+d", "task view": "win+tab",
               "screenshot": "win+shift+s", "take a screenshot": "win+shift+s", "mute": "volumemute",
               "unmute": "volumemute", "mute it": "volumemute",
@@ -4736,7 +4847,10 @@ QUICK_WORDS = {"play": "playpause", "pause": "playpause", "resume": "playpause",
                "pause music": "playpause", "play music": "playpause", "stop music": "playpause",
                "pause it": "playpause", "play it": "playpause", "next song": "nexttrack", "next track": "nexttrack",
                "skip": "nexttrack", "skip song": "nexttrack", "next": "nexttrack", "previous song": "prevtrack",
-               "previous track": "prevtrack", "last song": "prevtrack", "previous": "prevtrack"}
+               "previous track": "prevtrack", "last song": "prevtrack", "previous": "prevtrack",
+               **{f"{do} {the} {it}": "playpause" for do in ("play", "pause", "resume", "stop") for the in ("the", "this")
+                  for it in ("video", "song", "music")},
+               **{f"play {the}{way} song": to for the in ("", "the ") for way, to in (("next", "nexttrack"), ("previous", "prevtrack"))}}
 
 
 QUICK_HEARD = {"scrawl": "scroll", "scrolling": "scroll", "scrolled": "scroll", "scrolls": "scroll", "clicks": "click",
@@ -4861,6 +4975,37 @@ def office_command(t, apps):
         f"$a.Visible = $true; {add}; 'opened a blank {what}'")}, {"switch": app}]
 
 
+# keys you say by name; a word that is as likely a button on the screen ("press play", "press home") stays a click
+PRESS_KEY = re.compile(r"(?:(?:ctrl|alt|shift|win)\+)*(?:[a-z0-9]|f\d\d?|space|tab|enter|esc|up|down|left|right|backspace|"
+                       r"delete|insert|pageup|pagedown|end|capslock|printscreen|win)")
+_KEY_SAID = [("space bar", "space"), ("spacebar", "space"), ("page up", "pageup"), ("page down", "pagedown"), ("back space", "backspace"),
+             ("caps lock", "capslock"), ("print screen", "printscreen"), ("control", "ctrl"), ("escape", "esc"), ("windows", "win"),
+             ("window", "win"), ("plus", " "), ("arrow", " "), ("and", " ")]
+
+
+def said_keys(words):
+    """'ctrl shift t' -> 'ctrl+shift+t', 'down arrow' -> 'down', 'space bar' -> 'space'; None when it isn't a key."""
+    for said, key in _KEY_SAID:
+        words = re.sub(rf"\b{said}\b", key, words)
+    keys = "+".join(words.split())
+    return keys if PRESS_KEY.fullmatch(keys) and key_steps(keys) else None
+
+
+def app_windows_named(name):
+    """The open windows of the app called name: by its program's name, or the app's part of the title ("... - Google
+    Chrome"). Never a page that only mentions it: "close whatsapp" must not close the browser with WhatsApp in a tab."""
+    n, out = fold(name).strip(), []
+    for h, title in list_windows() if n else ():
+        app = fold(re.split(r"\s[-\u2013\u2014|]\s", title.replace("\u200b", ""))[-1])
+        exe = process_exe(h)
+        if n == exe.rsplit(".", 1)[0] or f" {n} " in f" {app} " and (exe not in BROWSERS or n in _BROWSER_NAMES):
+            out.append(h)
+    return out
+
+
+_BROWSER_NAMES = ("chrome", "google chrome", "edge", "microsoft edge", "firefox", "mozilla firefox", "brave", "opera", "vivaldi")
+
+
 def _quick_one(t, text, apps, guides=()):
     """One everyday command, already lower-cased and cleaned: (what to show, [actions]) or None."""
     if guides and (hit := guide_key(t, guides)):  # the app in front's own key: "new slide", "make it bold"
@@ -4888,11 +5033,24 @@ def _quick_one(t, text, apps, guides=()):
         return "Right click", [{"mouse": "right"}]
     if m := re.fullmatch(r"zoom (in|out)", t):
         return "Zoom " + m[1], [{"zoom": m[1]}]
+    if (m := re.fullmatch(r"(?:(?:set|turn|put|make|change|keep|bring) )?(?:the |my )?(?:volume|sound)(?: up| down)?(?: to| at| level)? "
+                          r"(\d{1,3})(?: percent)?|(?:increase|raise|lower|reduce|decrease|turn up|turn down|drop) (?:the |my )?(?:volume|sound) "
+                          r"to (\d{1,3})(?: percent)?", said_digits(t))) and int(m[1] or m[2]) <= 100:
+        return f"Volume {m[1] or m[2]}", [{"volume": m[1] or m[2]}]
+    if m := re.fullmatch(r"(increase|raise|turn up|boost|lower|reduce|decrease|turn down|drop) (?:the |my )?(?:volume|sound)"
+                         r"(?: by (\d{1,3})(?: percent)?| a bit| a little| a lot)?", said_digits(t)):
+        d = "up" if m[1] in ("increase", "raise", "turn up", "boost") else "down"
+        n = max(1, int(m[2]) // 2) if m[2] else {"bit": 2, "little": 2, "lot": 12}.get(t.split()[-1], 5)
+        return "Volume " + d, [{"volume": f"{d} {n}"}]
+    if m := re.fullmatch(r"(mute|unmute) (?:the |my )?(?:volume|sound|audio|computer|pc|laptop|everything)", t):
+        return m[1].capitalize(), [{"volume": m[1]}]
     if re.fullmatch(r"turn (?:the )?(?:volume )?(?:up|down)|(?:turn )?(?:the )?volume (?:up|down)|turn it (?:up|down)|louder|quieter|softer", t):
         d = "up" if "up" in t or t == "louder" else "down"
         return "Volume " + d, [{"volume": d}]
     if re.fullmatch(r"close (?:this |the )?(?:window|app|program)|close it", t):
         return "Closing", [{"window": "close"}]
+    if (m := re.fullmatch(r"(?:close|quit|exit) (?:the |my )?(.+?)(?: app| window)?", t)) and app_windows_named(m[1]):
+        return "Closing " + m[1], [{"window": "close " + m[1]}]  # an app that is open, by name: it can still ask to save
     if re.fullmatch(r"minimi[sz]e(?: (?:this|it|the window))?", t):
         return "Minimize", [{"window": "min"}]
     if re.fullmatch(r"maximi[sz]e(?: (?:this|it|the window))?", t):
@@ -4924,10 +5082,9 @@ def _quick_one(t, text, apps, guides=()):
         return clipboard_preview(), []
     if t in ("empty recycle bin", "clear recycle bin", "empty the recycle bin", "clear the recycle bin", "empty trash", "clear trash"):
         return "Empty recycle bin", [{"empty_recycle_bin": ""}]
-    if m := re.fullmatch(r"(?:set )?(?:a )?timer (?:for )?(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)", t):
-        num, unit = int(m[1]), m[2]
-        secs = num * (3600 if "h" in unit else 60 if "m" in unit else 1)
-        return _voice_timer.start(secs), []
+    if (m := re.fullmatch(r"(?:(?:set|start|put|make|create|begin|give me|i need)(?: me| up| on)? )?(?:(?:an?|the|another) )?"
+                          r"(?:timer (?:for |of )?(.+)|(.+?) timer)", t)) and (secs := said_seconds(m[1] or m[2])):
+        return _voice_timer.start(secs), []  # "set a timer for one minute", "a 10 minute timer", "half an hour timer"
     if re.fullmatch(r"(?:how much time (?:is )?left(?: on the timer)?|timer status|check timer|time left)", t):
         return _voice_timer.status(), []
     if re.fullmatch(r"(?:cancel|stop|clear|delete|remove) (?:the )?timer", t):
@@ -4947,8 +5104,9 @@ def _quick_one(t, text, apps, guides=()):
                          r"(?: (today|now|right now|tomorrow|this week))?", t):
         q = "weather" + (" in " + m[1] if m[1] else "") + (" " + m[2] if m[2] in ("tomorrow", "this week") else "")
         return "Checking the weather", [{"search_web": q}]
-    if m := re.fullmatch(r"(?:search google for|search for|google search|look up|search|google) (.+?)"
-                         r"(?: on google| in google| on the internet| on internet| on the web| online)?", t):
+    if (m := re.fullmatch(r"(?:search google for|search for|google search|look up|search|google) (.+?)"
+                          r"(?: on google| in google| on the internet| on internet| on the web| online)?", t)) and not re.search(
+            r"\b(?:my|this) (?:files?|folders?|computer|pc|laptop|documents|downloads|desktop|photos|pictures|e?mails?|inbox)\b", t):
         return "Searching", [{"search_web": m[1]}]
     if m := re.fullmatch(r"(?:(?:open|start|launch|run) )?(?:jupiter|jupyter)(?: (notebook|lab))?", t):  # no Start menu entry: it's a command
         tool = "lab" if m[1] == "lab" else "notebook"
@@ -4977,8 +5135,9 @@ def _quick_one(t, text, apps, guides=()):
         return "Tab " + m[1], [{"press": "ctrl+" + m[1]}]
     if m := re.fullmatch(r"(?:(?:switch|go|jump|change|move)(?: back)? to|(?:open|show(?: me)?|select|find|focus))(?: the| my)? (.+?) tab", t):
         return "Switching to the " + m[1] + " tab", [{"tab": m[1]}]
-    if m := re.fullmatch(r"(?:switch|jump|change|move|alt tab)(?: back)? to (?:the )?(.+?)(?: window| app)?"
-                         r"(?: from now on| for now| instead)?", t):  # "from now on" is when, not part of the name
+    if (m := re.fullmatch(r"(?:switch|jump|change|move|alt tab)(?: back)? to (?:the )?(.+?)(?: window| app)?"
+                          r"(?: from now on| for now| instead)?", t)) and not re.search(  # "from now on" is when, not part of the name
+            r"\b(?:mode|full ?screen)$", m[1]):  # "switch to dark mode": a setting, not a window
         return "Switching to " + m[1], [{"switch": m[1]}]
     if m := re.fullmatch(r"(?:open|show|go to)(?: me)?(?: my| the)? (desktop|downloads|documents|pictures|music|videos)(?: folder)?", t):
         return "Opening " + m[1], [{"open_folder": m[1]}]
@@ -5001,6 +5160,8 @@ def _quick_one(t, text, apps, guides=()):
         return None
     if m := re.fullmatch(r"(?:move|put|take|bring)(?: the| my)? (?:mouse|cursor|pointer)(?: over)? (?:to|on|onto|over) (?:the )?(.+)", t):
         return "Moving to " + m[1], [{"move": m[1]}]
+    if (m := re.fullmatch(r"(?:press|hit)(?: the)? (.+?)(?: keys?)?", t)) and (keys := said_keys(m[1])):
+        return "Pressing " + keys, [{"press": keys}]
     if (m := re.fullmatch(r"(?:click|press|tap|select|choose)(?: on)?(?: the)? (.+)", t)) and m[1] not in (
             "it", "this", "that", "here", "there", "enter", "escape"):
         return "Clicking " + m[1], [{"click": m[1]}]
@@ -5057,8 +5218,8 @@ def quick_command(text, apps, guides=None):
             got = _quick_one(near[0], near[0], apps) if near and near[0] != t else None
         return got
     got = one(text)
-    if got and got[1] and (next(iter(got[1][0])) in ("type", "search_web") or got[0].startswith("Searching")):
-        return got  # "type cats and dogs", "search youtube for salt and pepper": the "and" belongs to what you said
+    if got and (not got[1] or next(iter(got[1][0])) in ("type", "search_web") or got[0].startswith("Searching")):
+        return got  # "type cats and dogs", "a timer for a minute and 30 seconds": the "and" belongs to what you said
     parts = [p for p in re.split(r"\s*,\s*(?:(?:and\s+)?then\s+|and\s+)?|\s+and then\s+|\s+then\s+|\s+and\s+",  # ", then"
                                  text.strip(" .")) if p.strip()]
     steps = [one(p) for p in parts] if len(parts) > 1 else []
@@ -5157,7 +5318,7 @@ def small_honest(reply, messages):
     try:
         json.loads(reply)
     except ValueError:
-        reply = re.sub(r'("say"\s*:\s*")(.*)("\s*(?:,\s*"(?:do|done|think)"|\}\s*$))',
+        reply = re.sub(r'("say"\s*:\s*")(.*?)("\s*(?:,\s*"(?:do|done|think|say)"|\}\s*$))',
                        lambda m: m[1] + re.sub(r'(?<!\\)"', "'", m[2]) + m[3], reply.strip(), flags=re.S)
     say, acts, _ = parse_plan(reply)
     ask = str(messages[-1]["content"]).replace("/no_think", "").strip().splitlines()[-1]
@@ -5723,6 +5884,33 @@ def ui_controls(limit=400, top=None):
 
 NUMWORDS = {"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7",
             "eight": "8", "nine": "9", "ten": "10"}
+
+
+_TEENS = {w: n for n, w in enumerate("eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(), 11)}
+_TENS = {w: n * 10 for n, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
+_NUMBER = re.compile(rf"\b(?:({'|'.join(_TENS)})(?:[ -]({'|'.join(list(NUMWORDS)[1:10])}))?|({'|'.join([*NUMWORDS, *_TEENS])})|(?:a|one|1) (hundred))\b")
+
+
+def said_digits(t):
+    """'twenty five' -> '25', 'a hundred' -> '100': number words as figures."""
+    return _NUMBER.sub(lambda m: str(_TENS[m[1]] + int(NUMWORDS.get(m[2], 0))) if m[1] else "100" if m[4]
+                       else NUMWORDS.get(m[3]) or str(_TEENS[m[3]]), t)
+
+
+def said_seconds(t):
+    """'10 minute', 'half an hour', 'one minute thirty', 'an hour and a half' -> seconds; None if it's no length of time."""
+    t = re.sub(r"\bhalf (?:an |a )?hour\b", "30 minutes", said_digits(t))
+    t = re.sub(r"\bhalf (?:an |a )?minute\b", "30 seconds", t)
+    t = re.sub(r"\b(?:an?|one) (?=(?:hour|minute|second)\b)", "1 ", t)
+    t = re.sub(r"(\d+) and a half (hours?|minutes?)\b|(\d+) (hours?|minutes?) and a half\b", lambda m:
+               f"{m[1] or m[3]} {m[2] or m[4]} 30 {'minutes' if (m[2] or m[4])[0] == 'h' else 'seconds'}", t)
+    m = re.fullmatch(r"(?:(\d+) ?(?:hours?|hrs?))?(?: ?(?:and )?(\d+) ?(?:minutes?|mins?))?(?: ?(?:and )?(\d+)(?: ?(?:seconds?|secs?))?)?", t)
+    if not m or not (m[1] or m[2] or m[3]) or not re.search(r"[a-z]", t):
+        return None
+    h, mins, s = (int(g or 0) for g in m.groups())
+    if m[1] and not m[2] and m[3] and not re.search(r"sec", t):
+        mins, s = s, 0  # "one hour twenty": twenty minutes
+    return h * 3600 + mins * 60 + s or None
 
 
 def _toks(text):
@@ -6922,6 +7110,7 @@ def parse_when(s, now=None):
     import datetime as dt
     now = now or dt.datetime.now()
     s = " " + re.sub(r"(\d)\s*([ap])\.?\s*m\b\.?", r"\1 \2m", s.lower()) + " "  # "4 p.m." / "4pm" -> "4 pm"
+    s = re.sub(rf"{_NUMBER.pattern}(?= (?:minutes?|mins?|hours?|hrs?)\b)", lambda m: said_digits(m[0]), s)  # "in twenty five minutes"
     start, day, hm, dur, said_day = None, None, None, None, False
 
     def cut(m):
@@ -7012,6 +7201,7 @@ COMMS = [  # (kind, pattern): matched whole, on what you said (wake words alread
     ("meet", r"(?:please |can you )?(?:book|schedule|set up|arrange|create|add|plan|fix)\s+(?:a |an |the )?(?:quick )?(?P<what>call|meeting|meet|video call|event|appointment)\b(?P<rest>.*)"),
     ("wcall", rf"(?:open {_WA},? (?:and |then )?)?(?P<video>video )?call (?P<who>[\w ]{{1,30}}?)(?: on {_WA})?"),
     ("wcall", rf"(?:{_WA}|make a {_WA}) (?P<video>video )?call (?:to )?(?P<who>[\w ]{{1,30}}?)"),
+    ("wmsg", rf"(?:open {_WA},? (?:and |then )?)?send (?:an? )?(?:{_WA} )?(?:message|text|msg) to (?P<who>(?:my )?[a-z]+)(?: on {_WA})?"),
     ("wmsg", rf"(?:send |open {_WA},? (?:and |then )?send )?(?:a )?(?:{_WA} )?(?:message|text|msg)\s+(?:to )?(?P<who>[\w ]{{1,30}}?)\s+on {_WA}{_THEN}?(?P<msg>.+)"),
     ("wmsg", rf"(?:send |open {_WA},? (?:and |then )?send )?(?:a )?(?:{_WA} )?(?:message|text|msg) (?:to )?(?P<who>[\w ]{{1,30}}?)(?: on {_WA})?{_THEN}(?P<msg>.+)"),
     ("wmsg", rf"(?:send )?(?P<who>[\w ]{{1,30}}?) an? {_WA}(?: message)?{_THEN}(?P<msg>.+)"),
@@ -7045,7 +7235,8 @@ def parse_comm(text):
             if m := rx.fullmatch(said):
                 d = {k: (v or "").strip(" ,.") for k, v in m.groupdict().items()}
                 if "who" in d and (len(d["who"].split()) > 4 or not d["who"] or re.search(_WA, d["who"], re.I) or  # "on whatsapp"
-                                   contact_key(d["who"]).split()[0] in ("on", "via", "in", "through", "using") or contact_key(d["who"]).split()[0] in
+                                   contact_key(d["who"]).split()[0] in ("on", "via", "in", "through", "using", "to", "for", "from", "send",
+                                                                        "a", "an") or contact_key(d["who"]).split()[0] in
                                    ("me", "it", "this", "that", "back", "him", "her", "them", "us", "you", "here", "there", "now")):
                     continue
                 if kind == "remind" and said == tail and verbs:  # "mom said call her, and remind me at 6": the what
@@ -7832,20 +8023,27 @@ ASKS = re.compile(
     r"\?\s*$|^(?:(?:hey|hi|ok|okay|so|and|please|zehen)[\s,]+)*(?:what|what's|whats|who|who's|whose|when|where|"
     r"where's|why|how|how's|which|is|are|am|was|were|do|does|did|can|could|will|would|should|shall|may|have|has|"
     r"tell me|explain|describe|define|read|summari[sz]e|translate|compare|calculate)\b"
+    r"|\b(?:and|then|to)\s+(?:please\s+)?(?:tell me|read|explain|summari[sz]e|calculate|work out|find out)\b"  # "open gmail and tell me..."
+    r"|\bshow (?:me )?(?:my|the) (?:reminders|rules)\b|^google (?:who|what|when|where|how|why)\b"
     r"|\b(?:kya|kaun|kab|kahan|kyun|kyon|kaise|kitna|kitne|kitni|batao|bataiye|bata do)\b"
     r"|(?:^|\s)(?:क्या|कौन|कब|कहाँ|कहां|क्यों|कैसे|कितना|कितने|कितनी|बताओ|बताइए|बताइये)(?:\s|$|[?।])")
 DESI_TASK = re.compile(  # Hindi / Hinglish commands: "YouTube kholo", "gaana chalao", "ये बंद करो"
     r"\b(?:kholo|khol do|band karo|band kar do|chalao|chala do|bajao|baja do|likho|likh do|bhejo|bhej do|hatao|"
     r"hata do|roko|rok do|dhundo|dhoondo|search karo|kar do|karo)\b"
     r"|(?:खोलो|खोल दो|बंद करो|बंद कर दो|चलाओ|चला दो|बजाओ|बजा दो|लिखो|लिख दो|भेजो|भेज दो|हटाओ|रोको|रोक दो|ढूंढो|कर दो|करो)")
-TROUBLE = re.compile(r"\b(?:couldn't|could not|can't|cannot|didn't|not found|isn't|wasn't|failed|error|sorry|no such|"
+TROUBLE = re.compile(r"\b(?:there's no|no (?:workflow|rule)|allow the|please|couldn't|could not|can't|cannot|didn't|not found|isn't|wasn't|failed|error|sorry|no such|"
                      r"unable|out of|don't have|nothing|lost track|not sure|confirm|cancel)\b", re.I)
+
+
+UNSEEN = re.compile(  # done where you can't see it (a reminder, a timer, a moved file): said, in a few words
+    r"\b(?:remind me|reminders?|alarm|timer|remember|rename|install|uninstall)\b"
+    r"|^(?:(?:please|can you|could you|now)\s+)*(?:move|copy|delete|create|make|put)\b.*\b(?:files?|folders?|downloads|photos|screenshots?|documents)\b")
 
 
 def speak_back(mode, request, reply):
     """Say this reply out loud? Always: yes. Off: only a question that blocks a risky action. Smart: answers to your
-    questions and chat, her own questions back to you, and anything that went wrong; a PC task that just worked is
-    silent ("open Spotify" opens it, no "Opened Spotify" read out), even asked politely ("can you open Notepad")."""
+    questions and chat, her own questions back to you, what you can't see happen (UNSEEN), and anything that went
+    wrong; a PC task that just worked is silent ("open Spotify" opens it, no "Opened Spotify" read out), even asked politely ("can you open Notepad")."""
     reply = (reply or "").strip()
     if not reply:
         return False
@@ -7862,7 +8060,7 @@ def speak_back(mode, request, reply):
     task = bool(PC_JOB.search(latin) or DESI_TASK.search(req)) and not re.match(
         r"(?:(?:please|now|ok|okay|just)\s+)*(?:read|tell|explain|summari[sz]e|translate)\b", latin)
     polite = task and re.match(r"(?:(?:hey|ok|okay|so|please)\s+)*(?:can|could|would|will) (?:you|u)\b", latin)
-    asked = bool(ASKS.search(req)) and not polite
+    asked = bool(ASKS.search(req)) and not polite or bool(UNSEEN.search(latin))
     return asked or not task or reply.endswith("?") or bool(TROUBLE.search(reply))
 
 
@@ -11203,7 +11401,7 @@ class Voice:
         self.go, self._stop_speak = threading.Event(), threading.Event()
         self._vad, self._hpf = None, HighPassFilter()
         self.aec, self._in_latency = None, 0.03  # her voice taken out of the mic (see EchoCanceller)
-        self.words, self.tts_ok = wake_vosk_words(cfg), True
+        self.words, self.tts_retry = wake_vosk_words(cfg), 0.0
         self.oww = None  # the trained "Hey Zehen" detector, when ~/.zehen/hey_zehen.onnx is there
         self.kws, self._kws_try = None, 0.0  # the keyword spotter for your own wake name (KeywordWake)
         self.sound_at = time.monotonic()  # when the mic last gave anything but dead silence (muted: exact zeros)
@@ -12233,6 +12431,11 @@ class Voice:
         except Exception:
             return VOICE_NAME
 
+    @staticmethod
+    def _fetch_voice():
+        with contextlib.suppress(Exception):  # no internet: tried again with a later reply
+            tts_engine()
+
     def speak(self, text):
         """Say it out loud via pipelined sentence-streaming Kokoro TTS (or Windows SAPI5 if Kokoro isn't installed).
         Streams chunk-by-chunk for low latency, drives real lip-sync levels, and halts cleanly on barge-in."""
@@ -12251,12 +12454,17 @@ class Voice:
         self._stop_speak.clear()
         self.state, self.muted, self.spoke = "speaking", True, True
         try:
-            if self.tts_ok:
+            if time.monotonic() >= self.tts_retry:
+                tts = None
                 try:
-                    tts = tts_engine()
-                except Exception:
-                    self.tts_ok = False
-                    tts = None
+                    if _tts is not None or all((DATA / f).exists() for f in KOKORO_FILES):
+                        tts = tts_engine()
+                    else:  # never a 120 MB download while you wait for an answer
+                        self.tts_retry = time.monotonic() + 60
+                        threading.Thread(target=self._fetch_voice, daemon=True).start()
+                except Exception as e:
+                    self.tts_retry = time.monotonic() + 60  # low on memory, say: tried again in a minute
+                    trace("her voice didn't load:", repr(e)[:150])
                 if tts is not None:
                     import sounddevice as sd
                     spec = self.cfg.get("voice_name", VOICE_NAME)
@@ -12272,7 +12480,10 @@ class Voice:
                                 if self._stop_speak.is_set():
                                     break
                                 try:
-                                    samples, rate = tts_audio(tts, sent, style, speed, spec)
+                                    if in_hindi(sent) and str(spec)[:1] in "ab":  # an English voice's Hindi is hard to follow
+                                        samples, rate = tts_audio(tts, sent, HINDI_VOICE, speed, HINDI_VOICE)
+                                    else:
+                                        samples, rate = tts_audio(tts, sent, style, speed, spec)
                                 except Exception:
                                     if made or k < len(chunks) - 1:  # one odd sentence: the rest is still said
                                         trace("voice skipped a sentence:", sent[:60])
@@ -12370,9 +12581,15 @@ class Voice:
                         return
             ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
                   "$s.SelectVoiceByHints('Female'); $s.Speak($env:ZEHEN_SAY)")
-            subprocess.run(["powershell", "-NoProfile", "-Command", ps], env={**os.environ, "ZEHEN_SAY": clean_for_speech(text)},
-                           timeout=30, creationflags=0x08000000)
-        except (OSError, subprocess.TimeoutExpired):
+            said = clean_for_speech(text).replace(HER_NAME, HER_NAME_EN)  # an English voice can't read the Hindi spelling
+            p = subprocess.Popen(["powershell", "-NoProfile", "-Command", ps], env={**os.environ, "ZEHEN_SAY": said},
+                                 creationflags=0x08000000)
+            end = time.monotonic() + 15 + len(said) / 10
+            while p.poll() is None and not self._stop_speak.is_set() and time.monotonic() < end:
+                time.sleep(0.1)
+            if p.poll() is None:  # "stop", Esc, or it hung
+                p.kill()
+        except OSError:
             pass
         finally:
             if self.aec is not None:
@@ -13321,8 +13538,16 @@ class Tracker:
             if t_conf in ("confirm", "yes confirm", "yes", "yes proceed", "proceed", "yes do it", "do it", "sure proceed", "go ahead"):
                 self.pending_action = None
                 self._say(f"Confirmed. Executing {pending['desc']}...")
-                res = self._do(pending["kind"], pending["v"], confirmed=True)
-                return f"Confirmed. {pending['desc'].capitalize()} completed." if res is None else f"Confirmed. {res}"
+                self.stop_now.clear()  # an old Esc doesn't stop what you just confirmed
+                room, self._room = getattr(self, "_room", 1500), 4000  # a command's output then comes with its exit code
+                try:
+                    res = self._do(pending["kind"], pending["v"], confirmed=True)
+                finally:
+                    self._room = room
+                trace("confirmed:", pending["desc"], "->", str(res)[:300])  # never read aloud: it can be a page of paths
+                if pending["kind"] != "powershell" and res:
+                    return res[:1].upper() + res[1:]
+                return "That didn't work." if re.search(r"^\((?:timed out|stopped|command failed)|exit code \d+\)$", res or "") else "Done."
             elif t_conf in ("cancel", "no", "don't", "abort", "cancel that", "stop", "never mind", "nevermind", "no cancel"):
                 self.pending_action = None
                 return "Cancelled. No files or system settings were modified."
@@ -13443,9 +13668,9 @@ class Tracker:
                 words = ""
             if not words:
                 return "I can't see any text to read here."
-            words = " ".join(words.split())
+            words = fit_said(words, SPOKEN_MAX)
             self._say(words[:200])
-            return words[:700]
+            return words
         if CONNECT_BROWSER.fullmatch(t):  # the CONNECT button, by voice
             return self.connect_browser()
         if CLEAR_DRAWING.fullmatch(t):  # her hands, not a brain: Paint's own Select all + Delete (Ctrl+Z undoes it)
@@ -13515,6 +13740,11 @@ class Tracker:
             if quick:
                 text = heard
                 break
+        if not quick and not brain and len(t.split()) == 1:  # one word: an app or site you have, or "help"
+            if t == "help":
+                return CAN_DO
+            if t in SITES or any(fold(a[0]) == t for a in self.apps):
+                quick = quick_command("open " + t, self.apps)
         if not quick and len(text.split()) < 2 and not self.chatty:  # "yes" to her own question is an answer
             return ""  # one stray word ("hand") is noise, not a request: she does not make something up
         if quick and not quick[1]:  # a fact she knows for certain (the time): say it, no model to make one up
@@ -13527,6 +13757,8 @@ class Tracker:
             self._remember(text, quick[0])
             if warn := next((o for o in out if o.startswith(("Warning:", "Action blocked:"))), ""):
                 return warn
+            if sorry := next((o for o in out if o.startswith("Sorry")), ""):
+                return sorry
             lost = next((o for o in out if o.startswith(("no tab", "no window"))), "")
             if lost:  # tell her what is there, so you can say it again properly
                 return lost.replace("no tab like", "I can't find a tab like").replace("no window or tab like", "I can't find")
@@ -13629,14 +13861,9 @@ class Tracker:
                         if not any(fold(str(v)) in fold(t) for t in titles) and best_match(str(v), titles) is None:
                             kind, a = "open_app", {"open_app": v}
                     if kind in ("type", "press") and opened:
-                        fg = u32.GetForegroundWindow()
-                        if fg == opened[0] and fold(opened[1]) not in fold(window_text(fg)):
-                            failed.append(f"no {opened[1]} window came to the front, so I typed nothing")
+                        if why := self._behind(kind, opened):
+                            failed.append(why)
                             break  # never into the window that was in front (yours, or this chat)
-                        if kind == "type" and process_exe(fg) == "notepad.exe" and not window_text(fg).lstrip(
-                                "*").startswith(("Untitled", "Notepad")):
-                            pyautogui.hotkey("ctrl", "n")  # Notepad brought back your notes: hers go in a new tab
-                            time.sleep(0.6)
                         opened = None
                     if kind == "open_app":
                         opened = (u32.GetForegroundWindow(), str(v))
@@ -13715,8 +13942,8 @@ class Tracker:
             self._brain_active = None
         if executed and not any("workflow" in a for a in executed):
             self.last_acts = executed[:10]
-        say = " ".join(re.split(r"(?<=[.!?]) ", say)[:2])  # two sentences at most: she talks to be useful, not to talk
-        say = re.sub(r"\s+", " ", re.sub(r"[^\w\s.,!?'\-:;()%/&+@#$]", "", say)).strip()  # no emoji or markdown to read aloud
+        say = " ".join(sentences(say)[:2])  # two sentences at most: she talks to be useful, not to talk
+        say = plain_say(say)  # no emoji or markdown to read aloud
         if failed:  # it didn't work: say so, whatever the model claimed
             what = failed[0].split("'")[1] if "'" in failed[0] else "that"
             say = failed[0].split(" | ")[0] if failed[0].startswith("Sorry") else f"I couldn't find {what}."
@@ -13758,7 +13985,7 @@ class Tracker:
         done or failed while it happens. Returns their outputs, like calling _do for each."""
         shown = [a for a in acts if "wait" not in a]
         self.steps = [{"text": self._describe(*next(iter(a.items()))), "state": "todo"} for a in shown]
-        self.steps_at, out, i = time.monotonic(), [], -1
+        self.steps_at, out, i, opened = time.monotonic(), [], -1, None
         for a in acts:
             if self.stop_now.is_set():  # Esc, "stop", or you took the keyboard or mouse: the rest isn't done
                 break
@@ -13768,11 +13995,21 @@ class Tracker:
                 self.steps[i]["state"] = "doing"
                 if len(shown) > 1:
                     self._say(self.steps[i]["text"])
+            if kind in ("type", "press") and opened:
+                if why := self._behind(kind, opened):
+                    self.steps[i]["state"] = "fail"
+                    out.append(why)
+                    break
+                opened = None
+            if kind == "open_app" and sys.platform == "win32":
+                opened = (u32.GetForegroundWindow(), str(v))
             o = self._do(kind, v)
             if kind != "wait":
                 self.steps[i]["state"] = "fail" if str(o or "").startswith(STEP_FAILS) else "done"
             if o:
                 out.append(o)
+                if kind in ("focus_window", "switch", "tab", "open_app") and o.startswith(STEP_FAILS):
+                    break  # the window the rest was meant for isn't there
         self.steps = [x for x in self.steps if x["state"] != "todo"]  # stopped: the steps never started go, so it ends
         self.steps_at = time.monotonic()
         return out
@@ -13927,11 +14164,13 @@ class Tracker:
         self.steps_at = now
         try:
             if tool == "speak":
-                text = str(args.get("text", "")).strip()[:400]
+                full = " ".join(str(args.get("text", "")).split())
+                text = fit_said(full, SPOKEN_MAX)
                 if not (self.voice and text):
                     raise RuntimeError("ZEHEN's voice is off" if text else "nothing to say")
                 self.voice.say(text)
-                content, err = [{"type": "text", "text": "said it"}], False
+                content, err = [{"type": "text", "text": "said it" if text == full else
+                                 f"said the first {len(text)} of {len(full)} characters: keep it to a sentence or two"}], False
             elif tool == "ask_user":
                 content, err = self._ask_user(str(args.get("question", "")))
             else:
@@ -14424,7 +14663,7 @@ class Tracker:
             facts = load_facts()
             gone = facts_about(c["v"], facts, k=1)
             if not gone or len(fact_words(c["v"]) & fact_words(gone[0])) < max(1, len(fact_words(c["v"])) // 2):
-                return "" if not facts else "I don't have that remembered."
+                return "I don't have that remembered." if facts and re.search(r"\bforget\b", fold(text)) else ""  # "delete that file"
             save_facts([f for f in facts if f != gone[0]])
             return f"Forgotten: {gone[0][:1].lower() + gone[0][1:]}."
         if kind == "ask":  # "what's my wifi name": answered from what you asked her to remember, else not hers
@@ -14478,7 +14717,11 @@ class Tracker:
                     return f"I couldn't find {name} in WhatsApp. Say: {name}'s number is, and the number."
                 name = found[:1].upper() + found[1:]  # the chat it really opened, so you hear who gets it
                 if msg:
-                    type_text(msg)
+                    try:
+                        with aimed(self._wa_h):
+                            type_text(msg)
+                    except LostWindow:
+                        return f"Another window came to the front, so I didn't write to {name}. Ask me again."
             else:
                 link = f"whatsapp://send?phone={num}" + (f"&text={urllib.parse.quote(msg)}" if msg else "")
                 try:
@@ -14487,6 +14730,9 @@ class Tracker:
                     if kind == "wcall":
                         return "WhatsApp calls need the WhatsApp app, and it isn't on this PC."
                     go_url(f"https://web.whatsapp.com/send?phone={num}" + (f"&text={urllib.parse.quote(msg)}" if msg else ""))
+            if kind == "wmsg" and not msg:  # "send a message to John": the chat is open, your words come next
+                self.dict_until = time.monotonic() + 25
+                return f"What should I say to {name}?"
             if kind == "wmsg":
                 def send():
                     if not self._front(r"whatsapp"):
@@ -14558,15 +14804,16 @@ class Tracker:
             time.sleep(0.8)
         else:
             return ""
-        key = contact_key(who)
-        for q in dict.fromkeys((key, key.split()[0][:4] if len(key) > 5 else key)):  # misheard: its first letters
-            pyautogui.hotkey("ctrl", "a")
-            type_text(q)
-            time.sleep(1.5)  # results come in as you type
-            if name := wa_open_row(who, enter=True):
-                time.sleep(1.0)
-                return name
-        pyautogui.press("escape")  # never a different chat: no match, nothing opened
+        key, self._wa_h = contact_key(who), u32.GetForegroundWindow()
+        with contextlib.suppress(LostWindow), aimed(self._wa_h):  # you went to another window: nothing is typed there
+            for q in dict.fromkeys((key, key.split()[0][:4] if len(key) > 5 else key)):  # misheard: its first letters
+                pyautogui.hotkey("ctrl", "a")
+                type_text(q)
+                time.sleep(1.5)  # results come in as you type
+                if name := wa_open_row(who, enter=True):
+                    time.sleep(1.0)
+                    return name
+            pyautogui.press("escape")  # never a different chat: no match, nothing opened
         return ""
 
 
@@ -15206,6 +15453,8 @@ class Tracker:
     def _describe(kind, v, past=False):
         """One honest phrase for an action: "Opening Spotify" while it runs, "Opened Spotify" when it has."""
         host = urllib.parse.urlparse(v).netloc.removeprefix("www.") if kind == "open_url" else v
+        if kind == "window" and v.startswith("close "):
+            return ("Closed " if past else "Closing ") + v[6:46]
         if kind == "powershell":  # "Running make_deck.py", "Running python": not four rows of "Running a command"
             g = (re.search(r"[\w.-]+\.(?:py|ps1|js|bat|cmd)\b", v)  # a script by name first, else the program
                  or re.search(r"\b(?:python|pip|node|npm|npx|git|blender|ffmpeg|winget)\b|\b[A-Z][a-z]+-[A-Z]\w+", v))
@@ -15249,7 +15498,29 @@ class Tracker:
         """Run one model-chosen action; powershell returns its output so the model can see it. While it uses the
         keyboard or mouse, yours stop her (Hands)."""
         with HANDS.busy() if HANDS is not None and kind in HANDS_KINDS else contextlib.nullcontext():
-            return self._do_now(kind, v, confirmed, timeout)
+            if kind not in ("type", "fill_id", "fill_form") or sys.platform != "win32":
+                return self._do_now(kind, v, confirmed, timeout)
+            try:
+                with aimed(u32.GetForegroundWindow(), self.stop_now):
+                    return self._do_now(kind, v, confirmed, timeout)
+            except LostWindow:  # you clicked into another window: nothing of hers lands there
+                return None if self.stop_now.is_set() else "Sorry, another window came to the front, so I stopped typing."
+
+    def _behind(self, kind, opened):
+        """Before she types or presses keys for an app she has just opened (opened: what was in front before, the app):
+        '' when it is in front, else why nothing was typed. Never into the window you were using."""
+        fg, hs = u32.GetForegroundWindow(), app_windows_named(opened[1])
+        ours = lambda h: h in hs or process_exe(h) in map(process_exe, hs)  # its window, or a dialog of its own
+        if hs and not ours(fg):  # it opened behind, or you went back to your own window
+            focus_window(hs[0])
+            time.sleep(0.3)
+            fg = u32.GetForegroundWindow()
+        if not ours(fg) if hs else fg == opened[0] and fold(opened[1]) not in fold(window_text(fg)):
+            return f"Sorry, {opened[1]} didn't come to the front, so I typed nothing."
+        if kind == "type" and process_exe(fg) == "notepad.exe" and not window_text(fg).lstrip("*").startswith(("Untitled", "Notepad")):
+            pyautogui.hotkey("ctrl", "n")  # Notepad brought back your notes: hers go in a new tab
+            time.sleep(0.6)
+        return ""
 
     def _do_now(self, kind, v, confirmed=False, timeout=30):
         if pays(kind, v):
@@ -15299,10 +15570,12 @@ class Tracker:
                 before = u32.GetForegroundWindow()
                 launch(m[0][1])
                 if fold(m[0][0]) not in fold(window_text(before)):  # not already in front: its window comes first,
-                    for _ in range(30):  # so the keys after this land in it (up to 6 s)
+                    for i in range(30):  # so the keys after this land in it (up to 6 s)
                         time.sleep(0.2)
                         if u32.GetForegroundWindow() not in (before, 0):
                             break
+                        if i > 6 and (hs := app_windows_named(m[0][0])):
+                            focus_window(hs[0])  # it opened behind: you were typing, so Windows kept your window in front
                 return "opened " + m[0][0]
             return f"no app like '{v}'"
         elif kind == "focus_window":
@@ -15340,6 +15613,11 @@ class Tracker:
                 pyautogui.hotkey(*keys)
         elif kind == "window":
             cmd = {"maximize": "max", "minimize": "min", "close window": "close"}.get(v.lower().strip(), v.lower().strip())
+            if cmd.startswith("close "):
+                if not (hs := app_windows_named(cmd[6:])):
+                    return f"no window like '{cmd[6:]}'"
+                u32.PostMessageW(hs[0], 0x0010, 0, 0)  # WM_CLOSE to that window itself, wherever it is
+                return "closed " + cmd[6:]
             if cmd in ("max", "min", "close"):
                 window_cmd(cmd)
         elif kind == "volume":
@@ -15350,6 +15628,11 @@ class Tracker:
                 digits = re.search(r"\d+", v_low)
                 presses = int(digits[0]) if digits else 5
                 pyautogui.press("volumeup" if "up" in v_low else "volumedown", presses=presses)
+            elif (n := re.fullmatch(r"(?:set |to )*(\d{1,3}) ?(?:%|percent)?", v_low)) or v_low in ("max", "full", "min"):
+                pyautogui.press("volumedown", presses=50)  # Windows moves it 2 a press: all the way down, then up to there
+                pyautogui.press("volumeup", presses=round(min(100, int(n[1]) if n else 0 if v_low == "min" else 100) / 2))
+            else:
+                return f"no volume like '{v}'"
         elif kind == "media" and v in ("playpause", "nexttrack", "prevtrack"):
             pyautogui.press(v)
         elif kind == "powershell":
@@ -24277,7 +24560,7 @@ GOLDEN_PLANS = json.loads(r"""[
     ["{'say': 'Hi', 'do': []}", ["Sorry, I couldn't work that one out.", [], true]],
     ["{\"do\": [{\"press\": \"enter\"}]}", ["", [{"press": "enter"}], true]],
     ["{\"say\": \"She said \\\"hi\\\" twice.\", \"do\": [{\"type\": \"line one\\nline two\"}], \"done\": true}", ["She said \"hi\" twice.", [{"type": "line one\nline two"}], true]],
-    ["{\"say\": \"I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. \", \"do\": []}", ["I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I ope", [], true]],
+    ["{\"say\": \"I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. \", \"do\": []}", ["I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it. I opened it.", [], true]],
     ["say: Opening Notepad.\ndo: open_app Notepad\ndone: yes", ["Opening Notepad.", [{"open_app": "Notepad"}], true]],
     ["SAY: Typing it.\nDO: type hello\nDONE: not yet", ["Typing it.", [{"type": "hello"}], false]],
     ["SAY: Saving.\nDO: press ctrl+s\nDO: fill_id 2: Aarav\nDONE: yes", ["Saving.", [{"press": "ctrl+s"}, {"fill_id": "2: Aarav"}], true]],
@@ -24287,7 +24570,7 @@ GOLDEN_PLANS = json.loads(r"""[
     ["<think>the user wants paint</think>\nSAY: Drawing.\nDO: draw circle 800 450 200\nDONE: yes", ["Drawing.", [{"draw": "circle 800 450 200"}], true]],
     ["SAY: Hi there. DO: open app Spotify DO: wait 2 DONE: no", ["Hi there.", [{"open_app": "Spotify"}, {"wait": "2"}], false]],
     ["SAY: Hi {\"do\": []}", ["Hi {\"do\": []}", [], true]],
-    ["The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. ", ["The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lim", [], true]],
+    ["The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. ", ["The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima. The capital of Peru is Lima.", [], true]],
     ["", ["", [], true]],
     ["<think>\nlong thought, never closed", ["", [], true]],
     ["{\"say\": \"Clicking.\", \"do\": [{\"click_id\": \"4\"}, {\"fill_form\": \"Name=Bob | Email: b@c.com\"}, {\"extract\": \"csv\"}]}", ["Clicking.", [{"click_id": "4"}, {"fill_form": "Name=Bob | Email: b@c.com"}, {"extract": "csv"}], true]]
@@ -24895,7 +25178,11 @@ def selftest():
         ht._agent("make the robot red and give it two big eyes")
         assert did[4:] == [("blender", "make the robot red and give it two big eyes")], did  # never Blender's keys
         script2 = iter(['{"say": "Here you go", "do": [{"open_app": "Notepad"}, {"type": "Silver moon"}], "done": true}'])
-        ht._agent("open notepad and write a short poem about the moon")  # Notepad never came up: nothing typed
+        real_lw, globals()["list_windows"] = list_windows, lambda: []  # never your own Notepad
+        try:
+            ht._agent("open notepad and write a short poem about the moon")  # Notepad never came up: nothing typed
+        finally:
+            globals()["list_windows"] = real_lw
         assert did[5:] == [("open_app", "Notepad")] and "window_text" in globals(), did  # (not into this window)
         real_wt, ht._blender_live = window_text, lambda: {"stem": "a-robot-0400"}
         ht._blender, globals()["window_text"] = (lambda what: f"changed it in Blender: {what}"), lambda h: "a-robot-0400 - Blender"

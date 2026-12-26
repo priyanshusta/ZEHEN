@@ -33,6 +33,7 @@ def test_it_never_claims_what_it_did_not_do():
     assert said('{"do": [], "say": "Paris."}', "what is the capital of france") == "Paris."
     assert said('{"do": [], "say": "You\'re welcome."}', "thanks a lot") == "You're welcome."
     assert said('{"do": [], "say": "The play "Hamlet" was written by Shakespeare."}', "who wrote hamlet") == "The play 'Hamlet' was written by Shakespeare."
+    assert said('{"do": [], "say": "Why? "Because" it is.", "say": "A joke."}', "tell me a joke") in ("Why? 'Because' it is.", "A joke.")
     assert z.parse_plan('{"do": ["open_app", "Paint"], "say": "Opening Paint."}')[1] == [{"open_app": "Paint"}]
     assert z.parse_plan(z.small_honest('{"do": [{"open_app": "Paint"}], "say": "Opened."}', [{}, {"content": "open paint"}]))[1]
 

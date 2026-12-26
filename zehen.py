@@ -958,6 +958,7 @@ def type_text(text):
     (edit_insert); anything else gets it as Unicode keys in one SendInput burst, which browsers, Electron and
     Windows' own XAML boxes take whole (449 characters of Hindi, accents and symbols, not one lost)."""
     if sys.platform == "win32":
+        aim_ok()
         tries = 30 if process_exe(u32.GetForegroundWindow()) == "notepad.exe" else 1
         while not edit_insert(text):  # a Notepad just opened gives its page the focus a moment later: keys sent
             tries -= 1  # before then come out repeated ('Waves hhhhhhh'), so it waits for the page (up to 3 s)
@@ -1059,8 +1060,28 @@ def _inputs(events):
                                      for _, dx, dy, d, fl in events))  # a wheel turned down is a negative DWORD
 
 
+class LostWindow(Exception):
+    """The window her keys were meant for is no longer in front, or you stopped her: nothing more is sent."""
+
+
+_AIM = threading.local()  # .at: (window, your stop) while this thread writes into one window (see aim_ok)
+
+
+def aim_ok():
+    """While she writes into one window (an AI app, a chat), asked just before every key, click and text: is it still
+    in front, and are you still letting her? You may click into your own chat at any moment, and what she was writing
+    must never land there."""
+    at = getattr(_AIM, "at", None)
+    if at:
+        h, stop = at
+        fg = u32.GetForegroundWindow()
+        if (stop is not None and stop.is_set()) or (fg != h and u32.GetAncestor(fg, 3) != h):  # 3: a pop-up of its own
+            raise LostWindow()
+
+
 def _send(events):
     """Where every key and click of hers leaves: one SendInput call, which Windows queues whole, never split."""
+    aim_ok()
     if events:
         arr = _inputs(events)
         (u32.SendInput if events[0][0] else _send_mouse)(len(arr), arr, ctypes.sizeof(arr._type_))
@@ -1994,30 +2015,63 @@ DANGLING_WORDS = {"open", "close", "play", "search", "for", "type", "click", "on
 HALLUCINATIONS = {"thank you for watching", "thanks for watching", "please subscribe",
                   "subscribe to my channel", "like and subscribe", "subtitles by", "amara.org",
                   "translated by", "mbc news", "bye bye"}
-# a key's prefix says which free service it's from; any OpenAI-compatible endpoint also works via "llm" in the config.
-# Free tiers change (Groq dropped Llama 3.3 from its free plan in 2026): override "model" in the config if one goes
+# Every AI service a key can be from: its address and the model she thinks with there. Models come and go: one that
+# is gone is replaced by another from the service's own live list (see _other_model), and "model" in the config wins.
 PROVIDER_DEFAULTS = {"Groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
-                     "Gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-flash-latest"),
-                     "OpenRouter": ("https://openrouter.ai/api/v1", "openrouter/free"),
+                     "Gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite"),
+                     "OpenRouter": ("https://openrouter.ai/api/v1", "google/gemma-4-31b-it:free"),
                      "NVIDIA": ("https://integrate.api.nvidia.com/v1", "nvidia/nemotron-3.5-lightning-30b-a3b"),
-                     "Ollama": ("http://localhost:11434/v1", ""),  # on this PC: the model is whichever you pulled
-                     "OpenAI": ("https://api.openai.com/v1", "gpt-4o-mini")}
-KEY_PREFIXES = [("gsk_", "Groq"), ("AIza", "Gemini"), ("sk-or-", "OpenRouter"), ("nvapi-", "NVIDIA"),
-                ("sk-", "OpenAI")]  # longest first
+                     "Ollama": ("http://127.0.0.1:11434/v1", ""),  # on this PC: the model is whichever you pulled
+                     "LM Studio": ("http://127.0.0.1:1234/v1", ""),  # on this PC too: the one you loaded there
+                     "OpenAI": ("https://api.openai.com/v1", "gpt-6-luna"),
+                     "Claude": ("https://api.anthropic.com/v1", "claude-haiku-5-5"),
+                     "DeepSeek": ("https://api.deepseek.com", "deepseek-flash"),
+                     "Grok": ("https://api.x.ai/v1", "grok-4.20-0309-non-reasoning"),
+                     "Mistral": ("https://api.mistral.ai/v1", "mistral-5-nano"),
+                     "Cerebras": ("https://api.cerebras.ai/v1", "qwen-3.8-27b"),
+                     "Together": ("https://api.together.xyz/v1", "MiniMaxAI/MiniMax-M3.1-Flash"),
+                     "Hugging Face": ("https://router.huggingface.co/v1", "MiniMaxAI/MiniMax-M3.1-Flash")}
+# the same free key, more models: each has a daily limit of its own, so one that ran out isn't the end of the day
+MORE_MODELS = {"Groq": ("openai/gpt-oss-20b", "qwen/qwen3.8-27b"), "Gemini": ("gemini-3.1-flash-lite",),
+               "OpenRouter": ("nvidia/nemotron-3.5-super-vl:free", "openrouter/free")}
+ON_PC = {"Ollama", "LM Studio"}  # no key and no internet: an AI on this PC
+PAID = {"OpenAI", "Claude", "DeepSeek", "Grok", "Mistral", "Cerebras", "Together", "Hugging Face"}  # never switched to by itself
+LEARNS = {"Gemini", "NVIDIA"}  # their free plans may use what is sent to improve their products: your screen only if you say so
+# How a key begins says whose it is, and nothing is sent anywhere to find out. A bare "sk-" is shared (OpenAI's old
+# keys, DeepSeek and others), so then she asks you: a key must never go to the wrong company.
+KEY_PREFIXES = [("sk-ant-", "Claude"), ("sk-or-", "OpenRouter"), ("sk-proj-", "OpenAI"), ("sk-svcacct-", "OpenAI"),
+                ("gsk_", "Groq"), ("AIza", "Gemini"), ("AQ.", "Gemini"), ("nvapi-", "NVIDIA"), ("xai-", "Grok"),
+                ("csk-", "Cerebras"), ("tgp_v1_", "Together"), ("hf_", "Hugging Face")]
+KEY_NO = [("sk-ant-admin", "That's a Claude admin key, which can't answer questions. Make a normal API key there."),
+          ("sk-admin-", "That's an OpenAI admin key, which can't answer questions. Make a normal API key there."),
+          ("pplx-", "Perplexity is retiring this kind of access, so ZEHEN can't use its key. A free Groq or Gemini key works."),
+          ("github_pat_", "GitHub closed its AI models in July 2026, so this key can't help. A free Groq or Gemini key works."),
+          ("ghp_", "GitHub closed its AI models in July 2026, so this key can't help. A free Groq or Gemini key works.")]
 PROVIDER_NAMES = ["Auto-detect", *PROVIDER_DEFAULTS, "Custom"]  # Custom: any OpenAI-compatible service
 # where to get each brain, and the honest catch (checked against each service's own pages, December 2026)
 PROVIDER_INFO = {
-    "Groq": ("https://console.groq.com/keys", "Free, no card, very fast. Also gives ZEHEN its sharpest hearing."),
+    "Groq": ("https://console.groq.com/keys", "Free, no card, very fast, a limited number of requests a day. It refuses "
+             "most VPNs."),
     "Gemini": ("https://aistudio.google.com/apikey",
-               "Free tier, no card, and it can see your screen. Google may use free-tier chats to improve its products."),
-    "OpenRouter": ("https://openrouter.ai/settings/keys", "Free models, a limited number of requests a day."),
+               "Free tier, no card, 18 or older, and it can see your screen if you allow it. Google may use free-tier "
+               "chats to improve its products."),
+    "OpenRouter": ("https://openrouter.ai/settings/keys", "Free models, about 50 requests a day."),
     "NVIDIA": ("https://build.nvidia.com/settings/api-keys",
-               "Free to try, about 40 requests a minute. Needs a phone number. Meant for trying, not business use."),
+               "Free to try. Needs a phone number. Meant for trying, not business use, and what you send is recorded."),
     "Ollama": ("https://ollama.com/download",
-               "Open source, runs on this PC: free forever, private, no key. Install it, then run: ollama pull qwen3:4b"),
+               "Open source, runs on this PC: free forever, private, no key. Install it, then run: ollama pull "
+               "gemma4:e2b-it-qat (16 GB of memory) or ollama pull qwen3.5:2b-q4_K_M (8 GB)"),
+    "LM Studio": ("https://lmstudio.ai", "Runs on this PC: free, private, no key. Load a model there and start its local server."),
     "OpenAI": ("https://platform.openai.com/api-keys", "Paid by use. Can see your screen."),
+    "Claude": ("https://platform.claude.com/settings/keys", "Paid by use (a Claude plan isn't an API key). Can see your screen."),
+    "DeepSeek": ("https://platform.deepseek.com/api_keys", "Paid by use, low prices."),
+    "Grok": ("https://console.x.ai", "Paid by use. Can see your screen."),
+    "Mistral": ("https://console.mistral.ai/api-keys", "Paid by use."),
+    "Cerebras": ("https://cloud.cerebras.ai", "Very fast. A small trial credit that needs a card, then paid."),
+    "Together": ("https://api.together.ai/settings/api-keys", "Paid by use."),
+    "Hugging Face": ("https://huggingface.co/settings/tokens", "Paid by use, except a little with a PRO account."),
     "Custom": ("", "Any OpenAI-compatible service: enter its address and model below."),
-    "Auto-detect": ("", "ZEHEN tells the service from the key. Pick one above to see where to get a free key.")}
+    "Auto-detect": ("", "ZEHEN tells the service from how the key begins. Pick one above to see where to get a free key.")}
 KEY_PAGE = PROVIDER_INFO["Groq"][0]
 ASK_SYSTEM = """You are नूर, the voice assistant inside ZEHEN that runs this Windows PC for its owner, and you also just talk with them.
 Your name is नूर: when you say it, always write it exactly as नूर (the voice reads it right). The app is called ZEHEN.
@@ -2206,13 +2260,14 @@ def _unload_when_idle():
 
 # The offline brain's own process (BrainProcess): llama.cpp and the model load there, never in ZEHEN. One JSON
 # request a line on stdin, one reply a line on stdout; it ends when ZEHEN closes its stdin (or ZEHEN itself ends).
+SMALL_ROOM = 4096  # tokens the offline brain can hold: her instructions, the request and its answer
 BRAIN_SERVER = r"""
 import json, sys
 rx, tx = sys.stdin.buffer, sys.stdout.buffer
 sys.stdout = sys.stderr  # whatever else prints goes nowhere near the replies
 try:
     from llama_cpp import Llama
-    llm = Llama(model_path=sys.argv[1], n_ctx=2048, n_batch=256, n_threads=int(sys.argv[2]), verbose=False)
+    llm = Llama(model_path=sys.argv[1], n_ctx=4096, n_batch=256, n_threads=int(sys.argv[2]), verbose=False)
     tx.write(b'{"ready": true}\n')
 except Exception as e:
     tx.write(json.dumps({"error": f"{type(e).__name__}: {e}"}).encode() + b"\n")
@@ -2334,10 +2389,10 @@ def local_llm(note=lambda s, frac=None: None, load=True):
         if not load:
             return None
         note("Waking the offline brain…")
-        threads = max(2, (os.cpu_count() or 4) // 2)  # 2048 tokens: plenty for one request, half the memory of 4096
+        threads = max(2, (os.cpu_count() or 4) // 2)
         if frozen:
             from llama_cpp import Llama
-            _local = Llama(model_path=str(LOCAL_FILE), n_ctx=2048, n_batch=256, n_threads=threads, verbose=False)
+            _local = Llama(model_path=str(LOCAL_FILE), n_ctx=SMALL_ROOM, n_batch=256, n_threads=threads, verbose=False)
         else:
             _local = BrainProcess(LOCAL_FILE, threads)
         threading.Thread(target=_unload_when_idle, daemon=True).start()
@@ -2962,7 +3017,7 @@ def name_heard(heard, spotted=False):
 def sample_says(phrase, heard):
     """Is a learning sample really your wake phrase? What the quick ear (Vosk) heard must sound near it and be no
     more than it: "hey jervis" is "Hey Jarvis"; "open notepad" or "Jarvis, open notepad" isn't."""
-    words = [w.replace("'", "") for w in (heard or "").lower().split()]
+    words = [w.replace("'", "") for w in re.findall(r"[\w']+", (heard or "").lower())]
     while len(words) > 1 and words[0] in GREET_LIKE | {"the", "so", "and", "uh", "um", "oh"}:
         words.pop(0)
     core = wake_core(phrase)
@@ -3295,6 +3350,7 @@ def tts_phonemes(tts, text):
 
 
 _NET_POOL, _NET_LOCK, _NET_BLOCKED = {}, threading.Lock(), {}  # host -> [(idle connection, since)]; host -> until
+_NET_DOWN = {}  # host -> until: it couldn't be reached at all a moment ago (no internet, or it is down)
 NET_BLOCKED_MSG = "the AI service turns this network away (a VPN, or a region it doesn't serve)"
 
 
@@ -3303,6 +3359,11 @@ def net_blocked(url):
     VPN, or a region it doesn't serve): her own ear and brain answer at once, instead of asking it again and waiting
     to be refused."""
     return _NET_BLOCKED.get(urllib.parse.urlsplit(url).netloc, 0) > time.monotonic()
+
+
+def net_down(url):
+    """True for half a minute after the service couldn't be reached: the next brain, or the PC's own, answers at once."""
+    return _NET_DOWN.get(urllib.parse.urlsplit(url).netloc, 0) > time.monotonic()
 
 
 def _net_conn(u, timeout):
@@ -3330,7 +3391,16 @@ def http_post(url, body, headers, timeout):
                 else:
                     c.close()  # (an idle minute: the service has likely let it go)
         kept = conn is not None
-        conn = conn or _net_conn(u, timeout)
+        if conn is None:  # reaching it takes 4 s at most, whatever the answer may take: Wi-Fi without internet shows here
+            another = any(t > time.monotonic() for t in _NET_DOWN.values())  # one was just out of reach: likely all are
+            conn = _net_conn(u, min(1.5 if another else 4, timeout))
+            try:
+                conn.connect()
+                _NET_DOWN.pop(u.netloc, None)
+            except OSError as e:
+                conn.close()
+                _NET_DOWN[u.netloc] = time.monotonic() + 30
+                raise urllib.error.URLError(e) from e
         try:
             if conn.sock is not None:
                 conn.sock.settimeout(timeout)
@@ -3427,23 +3497,29 @@ def _selftest_net():
 
 
 def llm_endpoint(cfg):
-    """(base_url, model, key) from the config or env, or None: then the offline model answers."""
+    """(base_url, model, key) from the config or env, or None: then the offline model answers. A key whose service she
+    can't tell goes nowhere: it once went to whoever was first in the list."""
     c = cfg.get("llm", {})
     key = c.get("api_key") or os.environ.get("ZEHEN_API_KEY", "")
     if not key:
         return None
-    url, model = PROVIDER_DEFAULTS.get(provider_of(key, c), PROVIDER_DEFAULTS["Groq"])
-    return c.get("base_url") or url, c.get("model") or model, key
+    url, model = PROVIDER_DEFAULTS.get(provider_of(key, c), ("", ""))
+    url, model = c.get("base_url") or url, c.get("model") or model
+    return (url, _MODEL_NOW.get((url, model), model), key) if url else None
 
 
 def provider_of(key, llm=None):
-    """Which service a key belongs to: the one you picked, else its prefix, else None."""
+    """Which service a key belongs to: the one you picked, else how it begins, else None."""
     chosen = (llm or {}).get("provider", "")
-    return chosen if chosen in PROVIDER_DEFAULTS else next((n for p, n in KEY_PREFIXES if key.startswith(p)), None)
+    if chosen in PROVIDER_DEFAULTS:
+        return chosen
+    if key.startswith("sk-") and "T3BlbkFJ" in key:
+        return "OpenAI"  # the mark in every OpenAI key, old ones too
+    return next((n for p, n in KEY_PREFIXES if key.startswith(p)), None)
 
 
 NOT_CHAT = re.compile(r"whisper|embed|tts|guard|moderation|audio|image|dall-?e|transcri|rerank|clip|playai|orpheus|"
-                      r"imagen|veo|aqa|lyria|search-preview|realtime|computer-use|babbage|davinci|-instruct\b", re.I)
+                      r"imagen|veo|aqa|lyria|search-preview|realtime|computer-use|babbage|davinci|gpt-3\.5-turbo-instruct\b", re.I)
 
 
 def list_models(url, key):
@@ -3463,46 +3539,53 @@ def list_models(url, key):
 
 
 def verify_key(key, provider="Auto-detect", base_url="", model=""):
-    """Ask the service one tiny question with this key. {ok, message, provider, base_url, model}: never raises."""
+    """Ask the service one tiny question with this key, in the same form as a real request. {ok, message, provider,
+    base_url, model}: never raises. A key is only ever sent to the service it belongs to."""
+    if provider == "Auto-detect" and (no := next((why for p, why in KEY_NO if key.startswith(p)), None)):
+        return {"ok": False, "provider": "Custom", "base_url": "", "model": "", "message": no}
     name = provider if provider in PROVIDER_DEFAULTS else (provider_of(key) if provider == "Auto-detect" else None)
     url, mdl = PROVIDER_DEFAULTS.get(name, ("", ""))
     url, mdl = (base_url or url).strip(), (model or mdl).strip()
     label = name or "this service"
     out = {"ok": False, "provider": name or "Custom", "base_url": url, "model": mdl}
-    if name == "Ollama" and not mdl:  # the model on this PC: the first one you pulled
-        try:
-            with urllib.request.urlopen(url.rstrip("/") + "/models", timeout=5) as r:
-                mdl = out["model"] = next((m["id"] for m in json.load(r).get("data", [])), "")
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError):
-            out["message"] = ("Ollama isn't running on this PC. Install it from ollama.com/download, "
-                              "then run: ollama pull qwen3:4b")
+    whose = provider_of(key)
+    if whose and name and whose != name and not base_url:
+        out["message"] = f"That looks like a {whose} key, so I didn't send it to {name}. Pick {whose} instead."
+        return out
+    if name in ON_PC and not mdl:  # the model on this PC: the first one that can chat
+        get = "Install it from ollama.com/download, then run: ollama pull gemma4:e2b-it-qat" if name == "Ollama" else (
+            "Get it from lmstudio.ai, load a model and start its local server.")
+        found = list_models(url, key)
+        if not found:
+            up = pc_ai_up(url)
+            out["message"] = (f"{name} is running but has no chat model yet. " + get.split(", then ")[-1].capitalize() if up
+                              else f"{name} isn't running on this PC. " + get)
             return out
-        if not mdl:
-            out["message"] = "Ollama is running but has no model yet. Run: ollama pull qwen3:4b"
-            return out
+        mdl = out["model"] = found[0]
     if not url or not mdl:
         out["message"] = ("Couldn't tell which service that key is for. Pick one from the list, or choose Custom and "
                           "enter its address and model.")
         return out
+    ask = [{"role": "system", "content": "Reply with one JSON object and nothing else."},
+           {"role": "user", "content": 'Reply with exactly {"say": "OK"}'}]
     try:
-        json.loads(http_post(url.rstrip("/") + "/chat/completions", json.dumps(
-            {"model": mdl, "max_tokens": 8, "messages": [{"role": "user", "content": "Reply with the single word OK"}]}
-        ).encode(), {"Content-Type": "application/json", "Authorization": "Bearer " + key, "User-Agent": "ZEHEN"},
-            25))["choices"][0]
+        _ask_brain(name, url, mdl, key, ask, 60)
         out.update(ok=True, message=f"Verified: {label} answered with {mdl}.")
-    except urllib.error.HTTPError as e:
-        out["message"] = {401: f"{label} rejected this key.", 403: f"{label} turns this network away (a VPN, or a "
-                          "region it doesn't serve). The key may be fine." if net_blocked(url) else
-                          f"{label} rejected this key.",
+    except BrainOut as e:
+        out["message"] = {401: f"{label} rejected this key." + (
+                              " A new key can need a minute: try again. An old one may need to be allowed for the Gemini "
+                              "API in AI Studio, or make a new key." if name == "Gemini" else ""),
+                          402: f"The key may be fine, but {label} wants a payment or credit first.",
+                          403: f"{label} turns this network away (a VPN, or a region it doesn't serve). The key may be "
+                               "fine: turn the VPN off and try again." if net_blocked(url) else f"{label} rejected this key.",
                           404: f"The key may be fine, but {label} has no model called '{mdl}'. Set another.",
                           410: f"The key may be fine, but {label} retired the model '{mdl}'. Set another.",
-                          429: ""}.get(e.code, f"{label} replied with error {e.code}.")
+                          429: ""}.get(e.code, f"{label}: {e}." if e.code else
+                                       "Couldn't reach the service. Check your connection and the address.")
         if e.code == 429:  # a valid key that is out of free requests for now
             out.update(ok=True, message=f"Verified: {label} knows this key (free limit reached for the moment).")
-    except (urllib.error.URLError, TimeoutError, OSError):
-        out["message"] = "Couldn't reach the service. Check your connection and the address."
-    except (KeyError, ValueError, IndexError):
-        out["message"] = f"{label} answered, but not in the OpenAI format. Is the address right?"
+        if e.code == 200:
+            out["message"] = f"{label} answered, but not in a way ZEHEN can use. Is the address right?"
     return out
 
 
@@ -3530,6 +3613,8 @@ def parse_plan(text):
     wrap JSON in <think> tags or write {"open_app", "x"} for {"open_app": "x"}: both are repaired, and raw model
     text is never shown or spoken."""
     text = re.sub(r"<think>.*?(?:</think>|$)", "", text, flags=re.S).strip()
+    text = re.sub(r'"do"\s*:\s*\[\s*"(\w+)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\]',  # "do": ["open_app", "Paint"]
+                  lambda m: '"do": [{"%s": "%s"}]' % m.groups() if m[1] in ACTIONS else m[0], text)
     if re.search(r"(?i)\b(?:SAY|D[O0])\s*:", text) and "{" not in text[:20]:  # Antigravity's reply arrives as one line
         text = re.sub(r"\s+(?=(?:SAY|D[O0]|DONE)\s*:)", "\n", text)
     if re.search(r"(?mi)^\W*(?:SAY|D[O0]|DONE)\s*[:\-]", text):
@@ -4870,83 +4955,411 @@ def quick_command(text, apps, guides=None):
     return steps[0][0] + ", then " + steps[-1][0].lower(), acts
 
 
+# The offline brain is small: her full instructions (1,650 tokens) left it no room to answer, and it can't follow them.
+# These, with the action before the words and a few examples, took it from 3 to 26 of 30 everyday requests
+# (tests/exam_offline.py, English, Hindi and Hinglish), 17 of 20 it had never seen, in about 1.6 s each.
+ASK_SMALL = """You control a Windows PC by voice. Turn each request into actions. Requests may be in English, Hindi or Hinglish, and may have mistakes.
+Reply with one JSON object only: {"do": [ACTIONS], "say": "..."}
+ACTIONS, pick 1 to 3 that carry out the request, in order:
+{"open_app": "NAME"} open or start an app
+{"open_url": "https://SITE"} open a website
+{"search_web": "WORDS"} search Google
+{"play": "SONG OR VIDEO"} play music or a video
+{"type": "TEXT"} write text
+{"press": "ctrl+s"} press keys
+{"window": "close"} or "max" or "min": this window
+{"volume": "up"} or "down"
+{"media": "playpause"} or "nexttrack" or "prevtrack"
+{"open_folder": "downloads"} or "desktop", "documents", "pictures"
+{"powershell": "COMMAND"} anything else on the PC: files, folders, settings
+If it is a question, a joke or chat, use "do": [] and put the answer in "say".
+"say" is one short English sentence."""
+SMALL_SHOTS = [{"role": r, "content": c} for ask, answer in (
+    ("open paint", '{"do": [{"open_app": "Paint"}], "say": "Opening Paint."}'),
+    ("what is the capital of japan", '{"do": [], "say": "The capital of Japan is Tokyo."}'),
+    ("telegram kholo", '{"do": [{"open_app": "Telegram"}], "say": "Opening Telegram."}'),
+    ("awaaz kam karo", '{"do": [{"volume": "down"}], "say": "Volume down."}'),
+    ("yeh window band karo", '{"do": [{"window": "close"}], "say": "Closing it."}'),
+    ("open notepad and write good morning", '{"do": [{"open_app": "Notepad"}, {"type": "good morning"}], "say": "Writing it in Notepad."}'),
+    ("select everything", '{"do": [{"press": "ctrl+a"}], "say": "Selected."}'),
+    ("france ki rajdhani kya hai", '{"do": [], "say": "The capital of France is Paris."}'),
+    ("make a folder called photos in documents",
+     '{"do": [{"powershell": "New-Item -ItemType Directory \\"$env:USERPROFILE\\\\Documents\\\\photos\\""}], "say": "Making the photos folder."}'))
+    for r, c in (("user", ask + " /no_think"), ("assistant", answer))]
+# words that claim something was done: without an action, that is made up
+SMALL_CLAIM = re.compile(r"^(?:(?:i(?:'ve| have)?|your|the|this|it(?:'s| is| has)?|file|window|computer|undo|music|text)\s+)*(?:\w+\s+)?(?:has been |have been |is being |is |was )?"
+                         r"(?:saved|saving|locked|locking|closed|closing|opened|opening|copied|copying|deleted|deleting|moved|moving|created|creating|"
+                         r"muted|muting|paused|pausing|taken|taking|sent|sending|turned|turning|undone|undo|playing|played|minimi[sz]ed|maximi[sz]ed|"
+                         r"started|starting|stopped|stopping|set|added|installed|installing|renamed|written|typed)\b", re.I)
+ASKING = re.compile(r"^(?:what|who|whose|when|where|why|which|how|is|are|was|were|do|does|did|can|could|will|would|should|tell|explain|say|"
+                    r"kya|kaun|kab|kahan|kyun|kaise|kitn\w*)\b|\?\s*$|\b(?:kya|kaun|kab|kahan|kyun|kitn\w*) (?:hai|hain|tha|the)\b|क्या|कौन|कब|कहाँ|क्यों|कैसे|कितन", re.I)
+HELLO = re.compile(r"^(?:hi|hello|hey|good (?:morning|afternoon|evening|night)|thanks?|thank you|bye|namaste|shukriya|dhanyavaad)\b", re.I)
+ASKED = "Request (from speech recognition): "
+SMALL_NO = ("Sorry, I need a brain for that one. Add a free key in my panel, or say: get the offline brain. "
+            "It's a 1.1 gigabyte download.")
+
+
+def _tokens(text):
+    """About how many tokens a text is for the offline brain (Hindi letters cost far more than English ones)."""
+    wide = sum(ch > "\u02ff" for ch in text)
+    return int((len(text) - wide) / 3.4 + wide * 1.1) + 4
+
+
+def small_messages(messages, room=SMALL_ROOM - 340):
+    """A request cut down to what the offline brain can hold and follow: her short instructions for the long ones, and
+    the request alone, with only what it refers to in front (your screen, what you told her to remember, the last
+    exchange). Lists of apps and windows only confuse it (26 of 30 right without, 19 with), and she matches names
+    herself. Then the newest part of the talk; the request itself is always whole."""
+    msgs = [{"role": m["role"], "content": m["content"]} for m in _text_only(messages)]
+    if msgs[0]["role"] == "system" and msgs[0]["content"] == ASK_SYSTEM:
+        msgs[0]["content"] = ASK_SMALL
+        for m, was in zip(msgs[1:], messages[1:]):
+            if m["role"] == "user" and (at := m["content"].rfind(ASKED)) >= 0:
+                lines, ask = m["content"][:at].splitlines(), m["content"][at + len(ASKED):]
+                told = [x for x in lines if x.startswith("The user told you to remember:")]
+                before = [x for x in lines if x.startswith("Earlier: ")][-1:] if re.search(
+                    r"\b(?:that|it|this|same|again|those|them|usko|isko|wahi|phir)\b", ask, re.I) else []
+                m["content"] = "\n".join(x for x in (was.get("screen") or "", *told, *before, ask) if x)
+        room -= sum(_tokens(m["content"]) for m in SMALL_SHOTS)
+    size = lambda: sum(_tokens(m["content"]) for m in msgs)
+    first = 2 if msgs[0]["role"] == "system" else 1  # the instructions and the request
+    while size() > room and len(msgs) > first + 1:
+        del msgs[first]  # the oldest round goes first
+    if (over := size() - room) > 0:  # one long text: its middle goes, never its end, where the request is
+        long = max(msgs[1:] or msgs, key=lambda m: len(m["content"]))
+        text = long["content"]
+        cut = min(len(text) - 400, int(over * len(text) / max(1, _tokens(text))) + 80)
+        if cut > 0:
+            long["content"] = text[:150] + "\n[...]\n" + text[150 + cut:]
+    return [msgs[0], *SMALL_SHOTS, *msgs[1:]] if msgs[0]["content"] == ASK_SMALL else msgs
+
+
+def small_honest(reply, messages):
+    """Its reply, unless it only claims to have done something ("File saved.", "Volume up.", with no action): then she
+    says she can't, rather than let you believe it. Quotes it left loose inside "say" are put right first."""
+    try:
+        json.loads(reply)
+    except ValueError:
+        reply = re.sub(r'("say"\s*:\s*")(.*)("\s*(?:,\s*"(?:do|done|think)"|\}\s*$))',
+                       lambda m: m[1] + re.sub(r'(?<!\\)"', "'", m[2]) + m[3], reply.strip(), flags=re.S)
+    say, acts, _ = parse_plan(reply)
+    ask = str(messages[-1]["content"]).replace("/no_think", "").strip().splitlines()[-1]
+    if acts or ASKING.search(ask) or HELLO.search(ask) or not (SMALL_CLAIM.search(say) or len(say.split()) < 5):
+        return reply
+    return json.dumps({"say": "Sorry, that one is too much for my offline brain. A free key would do it.", "do": [], "done": True})
+
+
+_brain_job = None  # the thread fetching the offline brain in the background, if any
+BRAIN_DL = [""]    # how far it is, for the pill and for what she says meanwhile
+
+
+def get_offline_brain(note=lambda s, frac=None: None):
+    """Fetch the offline brain (1.1 GB, once) in the background, never on the thread that listens to you. True when
+    it has just been started."""
+    global _brain_job
+    if _brain_job is not None and _brain_job.is_alive():
+        return False
+
+    def work():
+        def told(s, frac=None):
+            BRAIN_DL[0] = f" It's {int(100 * frac)} percent there." if frac else ""
+            note(s, frac)
+        try:
+            local_llm(told, load=False)
+            note("My offline brain is ready")
+        except Exception as e:
+            print("offline brain:", repr(e), file=sys.stderr or open(os.devnull, "w"))
+            note(f"The offline brain didn't download: {str(e)[:60]}. Say it again to go on.")
+        finally:
+            BRAIN_DL[0] = ""
+    _brain_job = threading.Thread(target=work, daemon=True)
+    _brain_job.start()
+    return True
+
+
 def _chat_local(messages, note):
-    last = {**messages[-1], "content": messages[-1]["content"] + " /no_think"}  # Qwen3: skip the long thinking
-    with _local_lock:
-        out = local_llm(note).create_chat_completion(  # json_object: the decoder can only write valid JSON
-            messages=messages[:-1] + [last], max_tokens=300, temperature=0.1, response_format={"type": "json_object"})
+    """The offline brain's answer. When it isn't on this PC she says so at once: a 1.1 GB download is never started
+    in the middle of a request, nor without your yes."""
+    if not (LOCAL_FILE.exists() and _llama_ready()):
+        if _brain_job is not None and _brain_job.is_alive():
+            raise RuntimeError(f"Sorry, I'm still getting my offline brain.{BRAIN_DL[0]} Ask me again in a few minutes, or add a free key.")
+        raise RuntimeError(SMALL_NO)
+    msgs = small_messages(messages)
+    msgs[-1] = {**msgs[-1], "content": msgs[-1]["content"] + " /no_think"}  # Qwen3: skip the long thinking
+    with _local_lock:  # no JSON-only setting: with it this model answers "{}"; parse_plan reads its loose JSON
+        out = local_llm(note).create_chat_completion(messages=msgs, max_tokens=300, temperature=0.1)
     global _local_used
     _local_used = time.monotonic()  # the quiet three minutes start when she finishes, not when she started
-    return out["choices"][0]["message"]["content"]
+    text = out["choices"][0]["message"]["content"]
+    return small_honest(text, msgs) if msgs[0]["content"] == ASK_SMALL and len(messages) == 2 else text
 
 
-_NO_EFFORT = set()  # services that turned down "reasoning_effort": asked once, then never again this run
+def warm_local():
+    """Load the offline brain and let it read her instructions while you are still talking: its first word then comes
+    in under a second, not after four."""
+    if LOCAL_FILE.exists() and _llama_ready() and _local_lock.acquire(blocking=False):
+        try:
+            local_llm().create_chat_completion(messages=[
+                {"role": "system", "content": ASK_SMALL}, *SMALL_SHOTS, {"role": "user", "content": "."}], max_tokens=1)
+        except Exception as e:
+            trace("warming the offline brain:", repr(e)[:100])
+        finally:
+            _local_lock.release()
+
+
+class BrainOut(RuntimeError):
+    """A brain that didn't answer: why (said to you), its HTTP code (0: not reached), how long it rests before it is
+    asked again, and whether all its models rest or just this one."""
+
+    def __init__(self, why, code=0, rest=60.0, whole=True):
+        super().__init__(why)
+        self.code, self.rest, self.whole = code, rest, whole
+
+
+_QUIRKS = {}     # (address, model) -> what it turned down, asked right from then on: {"drop": {...}, "swap", "blind"}
+_RESTING = {}    # (address, model, or None for the whole service) -> (until, why)
+_MODEL_NOW = {}  # (address, a model that is gone) -> the one from its live list used instead
+BRAIN_NOW = {"name": "", "why": ""}  # who gave the last answer, and why it wasn't your first choice ("" when it was)
+SEES = {"Gemini", "OpenAI", "Claude", "Grok", "OpenRouter"}  # can look at a picture of the screen
+MODEL_LIKE = {"Groq": r"gpt-oss|qwen", "Gemini": r"flash-lite|flash", "OpenRouter": r":free$", "NVIDIA": r"nemotron.*(?:lightning|nano)|gpt-oss",
+              "OpenAI": r"^gpt-[\w.]+-(?:luna|nano|mini)$", "Claude": r"haiku", "DeepSeek": r"flash|chat", "Grok": r"non-reasoning|fast",
+              "Mistral": r"nano|small", "Cerebras": r"qwen|gpt-oss", "Together": r"flash|gpt-oss", "Hugging Face": r"flash|gpt-oss"}
+
+
+def _said(e):
+    """What a service wrote with its error, lowercase ('' when it said nothing)."""
+    try:
+        return e.read(4000).decode("utf-8", "replace").lower()
+    except Exception:
+        return ""
+
+
+def _retry_after(e):
+    try:
+        return max(0.0, float(e.headers.get("retry-after") or 30))
+    except (TypeError, ValueError, AttributeError):
+        return 30.0
+
+
+def _other_model(name, url, key, gone):
+    """A model the service offers today, for one that is gone: the kind she'd have picked, newest name first."""
+    ids = [i for i in list_models(url, key) if i != gone]
+    like = [i for i in ids if re.search(MODEL_LIKE.get(name, "."), i, re.I)]
+    return next(iter(sorted(like, reverse=True) or ids), "")
+
+
+def _brain_error(e, name, url, max_tokens):
+    """The BrainOut for a service's refusal."""
+    said, code = _said(e), e.code
+    if code == 403 and net_blocked(url):
+        return BrainOut(NET_BLOCKED_MSG, 403, 300)
+    if code == 402 or re.search(r"insufficient[_ ](?:quota|balance|credit)|credit[_ ]balance|exceeded your current quota.*billing", said):
+        return BrainOut(f"{name or 'the AI'} has no credit left", 402, 3600)
+    if code in (401, 403) or code == 400 and re.search(r"api[_ ]key(?: not valid|.{0,20}invalid)|invalid auth", said):
+        return BrainOut("key rejected: paste a new one", 401, 600)
+    if code in (404, 410):
+        return BrainOut("that model is gone", code, 3600, whole=False)
+    if code == 429:
+        return BrainOut("free limit reached" if name not in PAID else "limit reached", 429,
+                        min(6 * 3600, max(20.0, _retry_after(e))), whole=False)
+    return BrainOut(f"AI error {code}", code, 30)
+
+
+def _ask_brain(name, url, model, key, messages, max_tokens=1200, note=lambda s, frac=None: None, alone=True):
+    """One request to one brain, in the form its service takes: its answer, or BrainOut. A setting it turns down is
+    left out and remembered; a model that is gone is replaced from its live list; a short limit is waited out.
+    alone: no other brain could answer, so a longer limit is waited out too."""
+    messages = [{"role": m["role"], "content": m["content"]} for m in messages]
+    q, waited = _QUIRKS.setdefault((url, model), {"drop": set()}), 0
+    for _ in range(10):  # each round leaves out one setting it turned down, or waits out a short limit
+        words = messages if name in SEES and not q.get("blind") else _text_only(messages)
+        if name == "Claude":
+            where, body, headers = _claude_request(url, model, key, words, max_tokens)
+        elif name == "Ollama":
+            where, body, headers = _ollama_request(url, model, words, max_tokens)
+        else:
+            where, headers = url.rstrip("/") + "/chat/completions", {"Authorization": "Bearer " + key}
+            body = {"model": model, "messages": words, "temperature": 0.1, "reasoning_effort": "low",
+                    "max_completion_tokens" if (name == "OpenAI") != bool(q.get("swap")) else "max_tokens": max_tokens}
+            if name == "OpenAI":  # its GPT-6 family thinks unless told not to, and takes no temperature then
+                body.update(reasoning_effort="none")
+                body.pop("temperature")
+            elif model == VISION_MODELS.get(name):
+                body["reasoning_effort"] = "none"
+        for f in q["drop"]:
+            body.pop(f, None)
+        try:
+            data = json.loads(http_post(where, json.dumps(body).encode(), {
+                "Content-Type": "application/json", "User-Agent": "ZEHEN", **headers},
+                120 if max_tokens > 1200 or name in ON_PC else 30))
+            text = ("".join(b.get("text", "") for b in data["content"] if b.get("type") == "text") if name == "Claude" else
+                    data["message"]["content"] if name == "Ollama" else data["choices"][0]["message"].get("content")) or ""
+            text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+            if not text.strip():
+                raise BrainOut("the AI sent back an empty answer", 200, 0)
+            return text
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 422):
+                said = _said(e)
+                e.read = lambda *a, s=said: s.encode()  # read once: _brain_error looks at it too
+                has_pic = _has_image(words)
+                named = next((f for f in ("temperature", "reasoning_effort", "thinking", "think", "keep_alive") if f in body and f in said), None)
+                if "max_completion_tokens" in said and "max_tokens" in body or "max_tokens" in said and "max_completion_tokens" in body:
+                    q["swap"] = not q.get("swap")
+                elif named:
+                    q["drop"].add(named)
+                elif re.search(r"api[_ ]key|credit|billing|invalid auth", said):
+                    raise _brain_error(e, name, url, max_tokens) from None
+                elif "reasoning_effort" in body:  # it doesn't know the setting: plain request
+                    q["drop"].add("reasoning_effort")
+                elif has_pic:  # it can't take pictures
+                    q["blind"] = True
+                elif "temperature" in body:
+                    q["drop"].add("temperature")
+                else:
+                    break
+                continue
+            wait = _retry_after(e) if e.code == 429 else None
+            if wait is not None and wait <= ((60 if max_tokens > 1200 else 8) if alone else 2.5) and waited < 2:
+                said = _said(e)
+                e.read = lambda *a, s=said: s.encode()
+                if not re.search(r"insufficient[_ ]quota|credit|billing", said):
+                    if wait > 2.5:
+                        note("Waiting a moment for the free AI limit")
+                    time.sleep(wait + 0.3)
+                    waited += 1
+                    continue
+            if e.code in (404, 410) and (new := _other_model(name, url, key, model)):
+                trace(f"{name}: {model} is gone, using {new}")
+                _MODEL_NOW[(url, model)] = new
+                return _ask_brain(name, url, new, key, messages, max_tokens, note, alone)
+            raise _brain_error(e, name, url, max_tokens) from None
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            where = "" if name not in ON_PC else f"{name} isn't answering on this PC"
+            raise BrainOut(where or "couldn't reach the AI", 0, 30) from e
+        except (KeyError, ValueError, IndexError, TypeError, AttributeError) as e:
+            raise BrainOut("couldn't read the AI's answer", 200, 0) from e
+    raise BrainOut("the AI turned the request down", 400, 0)
+
+
+def _claude_request(url, model, key, messages, max_tokens):
+    """Anthropic's own format: the rules apart (and kept ready there between requests), pictures as their bytes, no
+    long thinking."""
+    def part(p):
+        if p.get("type") != "image_url":
+            return {"type": "text", "text": p.get("text", "")}
+        kind, _, data = p["image_url"]["url"].removeprefix("data:").partition(";base64,")
+        return {"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}}
+    rules = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+    talk = [{"role": m["role"], "content": [part(p) for p in m["content"]] if isinstance(m["content"], list) else m["content"]}
+            for m in messages if m["role"] != "system"]
+    body = {"model": model, "max_tokens": max_tokens, "messages": talk, "thinking": {"type": "disabled"}}
+    if rules:
+        body["system"] = [{"type": "text", "text": rules, "cache_control": {"type": "ephemeral"}}]
+    return url.rstrip("/") + "/messages", body, {"x-api-key": key, "anthropic-version": "2023-06-01"}
+
+
+def _ollama_request(url, model, messages, max_tokens):
+    """Ollama's own address: the one that looks like OpenAI's can't set how much it remembers (4,096 tokens on most
+    laptops), and a long job then loses the request itself without a word."""
+    root = url.rstrip("/").removesuffix("/v1").replace("//localhost", "//127.0.0.1")  # "localhost" costs 2 s a call
+    return root + "/api/chat", {"model": model, "messages": messages, "stream": False, "think": False, "keep_alive": "30m",
+                                "options": {"num_ctx": 8192, "temperature": 0.1, "num_predict": max_tokens}}, {}
+
+
+def pc_ai_up(url):
+    """Is an AI program on this PC (Ollama, LM Studio) listening at this address?"""
+    u = urllib.parse.urlsplit(url)
+    with contextlib.suppress(OSError):
+        import socket
+        socket.create_connection((u.hostname, u.port or 80), 1).close()
+        return True
+    return False
+
+
+def brains(cfg):
+    """Every brain she may think with now, in order: [(service, address, model, key, may it see your screen)]. First
+    the key and model you picked, then that key's other free models, then the other keys you saved (paid ones only when
+    "paid_backup" is on). "switch_brains": false keeps to your pick. None picked: none, and the offline brain answers."""
+    llm, out = cfg.get("llm", {}), []
+
+    def add(saved, first):
+        ep = llm_endpoint({"llm": saved})
+        if not ep:
+            return
+        url, model, key = ep
+        name = provider_of(key, saved) or ""
+        sees = saved.get("screen", first or name not in LEARNS)
+        for m in dict.fromkeys((model, *(() if saved.get("base_url") else MORE_MODELS.get(name, ())))):
+            if m and (url, m) not in {(b[1], b[2]) for b in out}:
+                out.append((name, url, m, key, sees))
+    add(llm, True)
+    if out and cfg.get("switch_brains", True):
+        order = {n: i for i, n in enumerate(PROVIDER_DEFAULTS)}
+        for name, saved in sorted(cfg.get("llm_keys", {}).items(), key=lambda kv: order.get(kv[0], 99)):
+            if saved.get("api_key") and (name not in PAID or cfg.get("paid_backup")):
+                add(saved, False)
+    elif out:
+        out = out[:1]
+    return out
+
+
+def resting(url, model):
+    """Why this brain isn't asked right now (it just said no), or ''."""
+    if net_blocked(url):
+        return NET_BLOCKED_MSG
+    if net_down(url):
+        return "couldn't reach the AI"
+    now = time.monotonic()
+    return next((why for k in ((url, None), (url, model)) for until, why in [_RESTING.get(k, (0, ""))] if until > now), "")
 
 
 def chat(cfg, messages, note=lambda s, frac=None: None, max_tokens=1200):
-    """One model call: the free cloud key if there is one, else the offline model. A key that is missing, rejected,
-    out of free requests or offline never leaves her speechless: she falls back to the offline brain.
-    Works with any OpenAI-compatible service: thinking models are asked to think briefly (Groq's gpt-oss answers in
-    0.6 s instead of 1.4 s); a service that refuses that, or refuses a screenshot, gets one plain retry instead.
-    max_tokens: more room (and time) for a long answer, a whole script."""
-    ep = llm_endpoint(cfg)
-    if not ep:
+    """One model call: the brain you picked; when it can't answer (its limit, a VPN it refuses, a wrong key, no
+    internet), the next one you have; else the offline model. A key that is missing, rejected, out of free requests
+    or offline never leaves her speechless. A brain that said no rests a while, so the next request doesn't wait for
+    it again. max_tokens: more room (and time) for a long answer, a whole script."""
+    chain, why, tried, away = brains(cfg), "", 0, set()
+    if not chain:
         return _chat_local(messages, note)
-    url, model, key = ep
-    seer = VISION_MODELS.get(provider_of(key, cfg.get("llm", {})))
-    if seer and seer != model and _has_image(messages) and not net_blocked(url):  # a screenshot: the model that
-        try:  # can see it reads it
-            text = re.sub(r"<think>.*?</think>", "", json.loads(http_post(url.rstrip("/") + "/chat/completions", json.dumps(
-                {"model": seer, "temperature": 0.1, "max_tokens": 1200, "reasoning_effort": "none",
-                 "messages": messages}).encode(),
-                {"Content-Type": "application/json", "Authorization": "Bearer " + key, "User-Agent": "ZEHEN"},
-                30))["choices"][0]["message"].get("content") or "", flags=re.S).strip()
-            if text:
-                return text
-        except Exception:
-            pass  # busy (a free minute holds about 8 screenshots), or retired: the words still go to the main model
-        messages = _text_only(messages)
-    body = {"model": model, "temperature": 0.1, "max_tokens": max_tokens, "messages": messages}
-    if url not in _NO_EFFORT:
-        body["reasoning_effort"] = "low"
+    for i, (name, url, model, key, sees) in enumerate(chain):
+        if len(away) > 1 and name not in ON_PC:
+            continue  # two services out of reach: there is no internet, so the rest aren't waited for
+        if rest := resting(url, model):
+            why = why or rest
+            if net_down(url) and name not in ON_PC:
+                away.add(url)
+            continue
+        mine = messages if sees else [
+            {**m, "content": (_text_only([m])[0]["content"].replace(m.get("screen") or "\0", ""))} if m.get("screen") or _has_image([m]) else m
+            for m in messages]
+        others = [b for b in chain[i + 1:] if not resting(b[1], b[2])]
+        try:
+            if tried:
+                note(f"{why[:1].upper() + why[1:]}. Using {name or 'another brain'}.")
+            text, seer = "", VISION_MODELS.get(name)
+            if seer and seer != model and _has_image(mine) and not resting(url, seer):  # a screenshot: the model that
+                with contextlib.suppress(BrainOut):  # can see it reads it (busy or retired: the words still go on)
+                    text = _ask_brain(name, url, seer, key, mine, 1200)
+            text = text or _ask_brain(name, url, model, key, mine, max_tokens, note, alone=not others)
+            BRAIN_NOW.update(name=name or "Custom", why=why if i else "")
+            return text
+        except BrainOut as e:
+            why, tried = why or str(e), tried + 1
+            if not e.code and name not in ON_PC:
+                away.add(url)
+            trace("brain", name, model, "didn't answer:", e, e.code)
+            if e.rest:
+                _RESTING[(url, None if e.whole else model)] = (time.monotonic() + e.rest, str(e))
+    note(f"{why}. Using my offline brain.")
     try:
-        try:
-            if net_blocked(url):
-                raise RuntimeError(NET_BLOCKED_MSG)  # refused a moment ago: not asked again for five minutes
-            for attempt in range(3):
-                try:
-                    text = json.loads(http_post(url.rstrip("/") + "/chat/completions", json.dumps(body).encode(), {
-                        "Content-Type": "application/json", "Authorization": "Bearer " + key,
-                        "User-Agent": "ZEHEN"}, 30 if max_tokens <= 1200 else 120))["choices"][0]["message"].get("content") or ""
-                    if not text.strip():
-                        raise RuntimeError("the AI sent back an empty answer")
-                    return text
-                except urllib.error.HTTPError as e:
-                    wait = e.code == 429 and max_tokens > 1200 and attempt < 2 and float(e.headers.get("retry-after") or 30)
-                    if wait and wait <= 60:  # a long job (a whole script) waits out the free minute: no point
-                        note("Waiting a moment for the free AI limit")  # in handing it to the small offline brain
-                        time.sleep(wait + 0.5)
-                    elif e.code == 400 and "reasoning_effort" in body:  # it doesn't know the setting: plain request
-                        _NO_EFFORT.add(url)
-                        del body["reasoning_effort"]
-                    elif e.code == 400 and body["messages"] != _text_only(body["messages"]):  # it can't take pictures
-                        body["messages"] = _text_only(body["messages"])
-                    elif e.code == 403 and net_blocked(url):
-                        raise RuntimeError(NET_BLOCKED_MSG)
-                    else:
-                        raise RuntimeError({401: "key rejected: paste a new one", 403: "key rejected: paste a new one",
-                                            404: "that model is gone: set another in .zehen.json",
-                                            410: "that model was retired: set another in .zehen.json",
-                                            429: "free limit reached"}.get(e.code, f"AI error {e.code}"))
-            raise RuntimeError("the AI turned the request down")
-        except (urllib.error.URLError, TimeoutError, KeyError, ValueError, IndexError, TypeError):
-            raise RuntimeError("couldn't reach the AI")
-    except RuntimeError as cloud_error:
-        note(f"{cloud_error}. Using my offline brain.")
-        try:
-            return _chat_local(_text_only(messages), note)
-        except Exception:  # no offline brain either (missing, or it failed to load or crashed): say what went wrong
-            raise cloud_error  # with the key
+        text = _chat_local(_text_only(messages), note)
+        BRAIN_NOW.update(name="Offline", why=why)
+        return text
+    except Exception as e:  # no offline brain either (missing, still coming, or it crashed): say what went wrong with
+        more = str(e)[7:] if str(e).startswith("Sorry, I'm still") else (  # the key, and what would help
+            "Say: get the offline brain, and I can carry on without one." if str(e) == SMALL_NO else "")
+        raise RuntimeError(f"Sorry, {why}. {more}".strip()) from None
 
 
 def run_powershell(cmd, timeout=30):
@@ -5975,12 +6388,12 @@ VISION_MODELS = {"Groq": "qwen/qwen3.8-27b"}  # the service's own picture model,
 
 
 def vision_ok(cfg):
-    """True when the saved key's service can look at pictures: Gemini and OpenAI, and Groq through its picture model."""
+    """True when the saved key's service can look at pictures: Gemini, OpenAI, Claude..., and Groq through its picture model."""
     ep = llm_endpoint(cfg)
     if not ep or not cfg.get("vision", True):
         return False
     who = provider_of(ep[2], cfg.get("llm", {}))
-    return cfg.get("llm", {}).get("vision", who in ("Gemini", "OpenAI") or who in VISION_MODELS)
+    return cfg.get("llm", {}).get("vision", who in SEES or who in VISION_MODELS)
 
 
 def _has_image(messages):
@@ -7618,6 +8031,21 @@ def image_change(a, b):
     return float(np.abs(small(a) - small(b)).mean())
 
 
+def same_look(a, b):
+    """Is this window as she left it: the same chat, and nothing typed in its box since? Two pictures of it, without
+    the chat list on the left: a few small spots may differ in the chat ("2 min ago"), and at the bottom, where the
+    message box is, nothing wider than a blinking cursor. Not sure (another size, minimised, never seen) is no: she
+    then starts a chat of her own."""
+    if a is None or b is None or a.size != b.size:
+        return False
+    w, ht = a.size
+    x0, y1 = int(w * 0.22), int(ht * 0.7)
+    d = np.abs(np.subtract(*(np.asarray(im.convert("L"), np.int16)[:, x0:] for im in (a, b)))) > 40
+    top = d[:y1 // 16 * 16, :d.shape[1] // 16 * 16]
+    spots = top.reshape(top.shape[0] // 16, 16, top.shape[1] // 16, 16).any((1, 3)).sum()  # 16 x 16 pixel tiles
+    return int(spots) <= 4 and int(d[y1:].any(0).sum()) <= 8
+
+
 def _ag_controls(h):
     """Antigravity's chat, read through UI Automation: [(kind, name, control)] in reading order."""
     import uiautomation as auto
@@ -7699,13 +8127,12 @@ HEAVY_ASK = ("\n\nReply right here in this chat with the whole script in one ```
 
 
 def heavy_brain(route, have):
-    """Who writes a long piece of code (a 3D script): the AI you picked in AI apps if it's here; in Hybrid the coding
-    app (Antigravity, else Claude, else a connected browser AI); None for ZEHEN only, or when none is here."""
-    if route == "zehen":
-        return None
-    if route in BRAIN_APPS:
-        return route if route in have else None
-    return next((k for k in ("antigravity", "claude", "chatgpt", "gemini") if k in have), None)
+    """Who writes a long piece of code (a 3D script): ChatGPT or Gemini in the browser, if you picked it or, in Hybrid,
+    if one is connected; else None (your key). Not the Claude and Antigravity windows: their answer is read off the
+    window as one line, and a script without its lines never runs."""
+    if route == "hybrid":
+        return next((k for k in WEB_AI if k in have), None)
+    return route if route in WEB_AI and route in have else None
 WAIT_LINES = ("Working it out…", "Still on it…", "Checking the details…", "Putting it together…")
 MODEL_MODES = (("auto", "Auto"), ("fast", "Low"), ("best", "High"))  # which of the app's models: by job / quickest / strongest
 BRAIN_MODES = (("off", "Off"), ("asked", "Asked"), ("always", "Always"))  # who plans PC tasks: never / "ask Claude to..." / all
@@ -9271,16 +9698,19 @@ def _flat(t):
 
 
 def _echo(text, sent):
-    """Is this text just what she sent (or a piece of it), shown back? Exact pieces, or a long text nearly all of
-    whose words are hers."""
+    """Is this text just what she sent (or a piece of it), shown back? Exact pieces, or a long text most of whose runs
+    of four words are hers. A short answer that restates your question ("The capital of Australia is Canberra.") or
+    names what was on your screen is an answer."""
     if not sent:
         return False
     if _flat(text) in _flat(sent):
         return True
     if len(parse_draw(text)) >= 3:  # a drawing script reuses her shape words and your words: it's the answer
         return False
-    words, mine = re.findall(r"[a-z0-9]+", text.lower()), set(re.findall(r"[a-z0-9]+", sent.lower()))
-    return len(words) >= 6 and sum(w in mine for w in words) >= 0.8 * len(words)
+    toks = lambda t: re.findall(r"[a-z0-9]+", t.lower())
+    runs = lambda w: [tuple(w[i:i + 4]) for i in range(len(w) - 3)]
+    words, mine = toks(text), set(runs(toks(re.sub(r'""".*?"""', " ", sent, flags=re.S))))  # not your screen's text
+    return len(words) >= 12 and sum(r in mine for r in runs(words)) >= 0.8 * len(runs(words))
 
 
 def _find_sent_idx(items, box, sent):
@@ -9380,7 +9810,8 @@ def ag_reply(h, sent, whole="", out_step=None):
 
 NO_CREDITS = "\x00no credits"  # what ag_reply returns when the app has no credits left for it
 AG_NO_CREDITS = re.compile(r"credits? balance is too low|insufficient (?:ai )?credits|out of (?:ai )?credits|"
-                           r"credits? (?:exhausted|ran out)|quota (?:exceeded|exhausted)", re.I)
+                           r"credits? (?:exhausted|ran out)|quota (?:limit )?(?:exceeded|exhausted|reached)|"
+                           r"(?:reached|hit) (?:the|your) quota limit", re.I)
 AG_LABEL = re.compile(r"just now|\d+\s*(?:s|m|h|d|min|mins|hours?|days?) ago|agent said|agent working|working|"
                       r"thinking(?: for .+)?|[•·]|copy|worked for .+|thought for .+|user cancelled agent execution\.?", re.I)
 AG_STEP_LABEL = re.compile(r"(?:thinking|exploring|searching|running|reading|working|editing|planning|analy[sz]ing|"
@@ -9390,7 +9821,7 @@ AG_STEP = re.compile(r"^(?:running|reading|searching|editing|writing|creating|an
                      r"browsing|viewing|listing|checking|exploring)\b", re.I)
 
 
-GHOST = {}  # app window -> (ex_style, was_visible, cr_key, alpha, lwa_flags) while ZEHEN keeps it invisible
+GHOST = {}  # app window -> (ex_style, was_visible, cr_key, alpha, lwa_flags, was_minimised) while ZEHEN keeps it invisible
 
 
 def ghost(h, on, bottom=True):
@@ -9404,13 +9835,15 @@ def ghost(h, on, bottom=True):
         cr, al, fl = wintypes.COLORREF(), ctypes.c_byte(255), wintypes.DWORD(0)
         if ex & 0x80000:
             u.GetLayeredWindowAttributes(h, ctypes.byref(cr), ctypes.byref(al), ctypes.byref(fl))
-        GHOST[h] = (ex, was_vis, cr.value, al.value & 0xFF if fl.value else 255, fl.value or 2)
+        GHOST[h] = (ex, was_vis, cr.value, al.value & 0xFF if fl.value else 255, fl.value or 2, bool(u32.IsIconic(h)))
         # a window you already had open keeps its taskbar button: only a tray/new window is taken off the taskbar
         u.SetWindowLongW(h, -20, ex | 0x80000 | 0x20 | (0 if was_vis else 0x80))  # LAYERED | TRANSPARENT (| TOOLWINDOW)
         u.SetLayeredWindowAttributes(h, 0, 0, 2)  # LWA_ALPHA = 0 (100% invisible)
     elif not on and h in GHOST:
-        ex, was_vis, cr_v, al_v, fl_v = GHOST.pop(h)
-        if bottom and not was_vis:
+        ex, was_vis, cr_v, al_v, fl_v, was_min = GHOST.pop(h)
+        if was_min:
+            u.ShowWindow(h, 7)  # SW_SHOWMINNOACTIVE: on your taskbar, as you left it, never on top of your work
+        elif bottom and not was_vis:
             u.ShowWindow(h, 0)  # SW_HIDE: came from system tray, return silently to system tray
         elif bottom:
             u.SetWindowPos(h, 1, 0, 0, 0, 0, 0x13)  # HWND_BOTTOM behind your windows first
@@ -9446,6 +9879,17 @@ AI_TELEMETRY = {}  # live per-user status: {"claude": {user, plan, model, quota,
 _probe_lock = threading.Lock()
 
 
+def reset_passed(reset, since):
+    """Has a limit's reset time ("3 PM", "4:10 PM") come since it was read (time.time())? Its window keeps showing the
+    old line until it's used again. A weekday, or nothing readable, is never "passed"."""
+    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(AM|PM)", (reset or "").strip(), re.I)
+    if not m or not since:
+        return False
+    t = time.localtime(since)
+    at = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, int(m[1]) % 12 + 12 * (m[3].upper() == "PM"), int(m[2] or 0), 0, 0, 0, -1))
+    return time.time() >= (at if at > since else at + 86400)
+
+
 def parse_claude_telemetry(lines):
     """Extract the signed-in user, plan tier, active model, and live rate-limit/reset status from Claude OCR lines."""
     info = {"user": "", "plan": "", "model": "", "quota": "Quota active", "limited": False, "reset": ""}
@@ -9465,9 +9909,10 @@ def parse_claude_telemetry(lines):
     if not re.search(r"\b(?:Low|Medium|High|Extra)$", info["model"], re.I):
         if m := re.search(r"\b(Opus|Sonnet|Haiku)\s*(\d+(?:\.\d+)?)(?:[\s\n]+|\s*[·•-]\s*)(Low|Medium|High|Extra)\b", joined, re.I):
             info["model"] = f"{m[1].title()} {m[2]} {m[3].title()}"
-    if m := re.search(r"((?:\d+-hour|weekly|daily|session|message|usage)\s+limit\s+reached)", joined, re.I):
+    if m := re.search(r"((?:\d+-hour|weekly|daily|session|message|usage)\s+limit\s+reached)|"
+                      r"you['\u2019]?ve (?:hit|reached) your (?:[\w-]+ )?limit", joined, re.I):
         info["limited"] = True
-        kind = m[1].lower().replace("5-hour", "5-hr").replace("limit reached", "limit").strip().capitalize()
+        kind = (m[1] or "usage limit").lower().replace("5-hour", "5-hr").replace("limit reached", "limit").strip().capitalize()
         rst = re.search(r"resets?\s*(?:at\s*)?(\d{1,2}(?::\d{2})?\s*(?:AM|PM)|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w*[^•\n]{0,14})",
                         joined, re.I)
         if rst:
@@ -9716,8 +10161,13 @@ def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None
                    target_h=None, job=None, chat_title=None):
     """Put the request in the app's chat box and send it, 100% out of sight (hide): never opens a claude:// link,
     wakes hidden tray windows directly at alpha=0, never flashes on the taskbar, and returns focus immediately to your
-    active window. '' when sent, else why not."""
+    active window. '' when sent, else why not.
+    Every key goes to that window or nowhere: click into your own window, or press Esc, while she writes, and she stops
+    (see aim_ok). What you had half typed there is never sent, joined or deleted: Antigravity's box is read first, and
+    Claude's window must look as she left it, else she starts a chat of her own."""
     app = AI_APPS[key]
+    stop = job.get("cancel") if job is not None else None
+    gone = lambda: stop is not None and stop.is_set()
     prev = u32.GetForegroundWindow()
     h = (target_h if (target_h and u32.IsWindow(int(target_h)) and process_exe(target_h) == app["exe"])
          else app_any_window(app["exe"]))
@@ -9749,6 +10199,10 @@ def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None
         return f"{app['name']} isn't installed on this PC."
     t0 = time.monotonic()
     while True:  # wait for it to be in front: a cold start catches the HWND within 10 ms at alpha=0
+        if gone():  # you stopped her while it opened: it's yours again, and nothing goes in
+            if h:
+                ghost(h, False)
+            return "stopped"
         if not (h and u32.IsWindow(int(h)) and process_exe(h) == app["exe"]):
             h = app_any_window(app["exe"])
         if h and do_ghost:
@@ -9767,11 +10221,17 @@ def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None
     r = wintypes.RECT()
     ctypes.windll.user32.GetWindowRect(wintypes.HWND(h), ctypes.byref(r))
     old = clipboard_text()
+    box, hers = None, False  # hers: what's in Antigravity's box now is her own text
+    _AIM.at = (h, stop)
     try:
         if key == "antigravity":
             box = ag_send_box(h, new_chat, chat_title=chat_title)
             if box is None:
                 return "I couldn't find Antigravity's message box."
+            if ag_box_text(box):  # something of yours: never deleted, never sent
+                if job is not None:
+                    job["say"] = "You have a message half typed in Antigravity. Send it or clear it, then ask me again."
+                return "a draft of yours is in its box"
             if model:
                 try:
                     ag_pick_model(h, model)
@@ -9785,7 +10245,14 @@ def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None
                 if not hide:
                     quiet_click(box)
             ag_clear(h, box)  # an earlier message (or picture) that never left: not mixed into this one
+            hers = True
         else:  # Claude: start a new session with Ctrl+N inside the alpha=0 window (never open a claude:// link!)
+            if not new_chat and job is not None and not same_look(window_image(h), job.get("look")):
+                if job.get("fresh") is None:  # half way through a task: a new chat wouldn't know what it is about
+                    job["say"] = "Claude's window changed while I was working, so I stopped."
+                    return "its window isn't as she left it"
+                new_chat, prompt = True, prompt + job["fresh"]  # another chat is open, or your draft: hers is a new one
+                job["sent"] = prompt
             if new_chat:
                 time.sleep(0.35)
                 pyautogui.hotkey("ctrl", "n")
@@ -9847,14 +10314,29 @@ def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None
             pyautogui.press("enter")
         note("Thinking")
         return ""
+    except LostWindow:  # you went to another window, or stopped her: not one more key
+        if hers:
+            with contextlib.suppress(Exception):
+                box.GetValuePattern().SetValue("")  # her half-written text comes out without a key
+        if gone():
+            return "stopped"
+        if job is not None:
+            job["say"] = (f"You went to another window while I was writing to {app['name']}, so I stopped. "
+                          "I didn't send it. Ask me again.")
+        return "another window came to the front"
     finally:
+        _AIM.at = None
         time.sleep(0.25)
         if old:  # ponytail: text only; a picture you had copied isn't put back
             set_clipboard_text(old)
         elif sys.platform == "win32" and u32.OpenClipboard(None):
             u32.EmptyClipboard()
             u32.CloseClipboard()
-        if do_ghost:
+        still = u32.GetForegroundWindow() == h  # else you chose a window yourself: you stay there
+        if do_ghost and not still:
+            if h in GHOST and u32.IsWindowVisible(h):
+                ctypes.windll.user32.SetWindowPos(int(h), 0, 0, 0, 0, 0, 0x13)  # keeps rendering, unseen
+        elif do_ghost:
             back = prev if (prev and prev != h and u32.IsWindow(prev) and prev not in GHOST) else None
             if not back:
                 back = next((hw for hw, _ in list_windows() if hw != h and hw not in GHOST), None)
@@ -9865,8 +10347,10 @@ def send_to_ai_app(key, prompt, new_chat=False, app_id=None, note=lambda s: None
                 ghost(h, False, bottom=False)
             elif h in GHOST:
                 ctypes.windll.user32.SetWindowPos(int(h), 0, 0, 0, 0, 0, 0x13)  # alpha=0 on top so Chromium keeps rendering
-        elif prev and prev != h and u32.IsWindow(prev):
+        elif still and prev and prev != h and u32.IsWindow(prev):
             focus_window(prev)  # the app stays open as you had it; you go back to what you were doing
+        if gone() and h in GHOST:  # stopped: never left invisible
+            ghost(h, False, bottom=not job.get("was_front", False))
 
 
 def dpi_scale():
@@ -10318,19 +10802,33 @@ r"asked by voice through zehen|be fast: the answer first|answered, but i couldn'
 CLAUDE_STEP_TAIL = re.compile(r"\b\d+s\s*[>›]?\s*$")  # "Checking computer status 6s >": a tool step still running
 
 
+CLAUDE_SIGN_IN = re.compile(r"continue with (?:google|email|apple|sso)|(?:log|sign) in to claude|enter your (?:personal or work )?email", re.I)
+
+
+def _claude_lines(img, found):
+    """The chat's own lines from a picture of the Claude window: [(text, box)], without the sidebar and the edges."""
+    w, h = img.size
+    return [(re.sub(r"^\(\w\)\s*[•·]?\s*", "", t), b) for t, b, _ in (found if found is not None else ocr(img))
+            if b[0] > w * 0.15 and h * 0.06 < b[1] < h * 0.86]
+
+
+def claude_sent_at(img, request, sent="", found=None):
+    """How far down her own message reaches in the Claude window: 0 when it isn't there (a sign-in or start page)."""
+    lines = _claude_lines(img, found)
+    first = [x for x in fold(request).split() if len(x) > 2][:4]
+    below = max((b[3] for t, b in lines if first and sum(x in fold(t) for x in first) >= min(3, len(first))), default=0)
+    mine = _flat(sent)
+    return max([below] + [b[3] for t, b in lines if len(_flat(t)) >= 20 and _flat(t) in mine])  # her message, shown back
+
+
 def claude_reply(img, request, sent="", found=None):
     """The answer's text from a picture of the Claude window (it shows Windows nothing else): OCR, keeping what's
     below your message and above the chat box, without the sidebar or the app's own labels. Her message is found
     by its words and by any line of it shown back (her brief, the memory before it), so an unmatched request
     never makes the whole chat the answer. ponytail: only what's on screen; a long answer is read from where the
     app scrolled to, which is fine for a spoken gist."""
-    w, h = img.size
-    lines = [(re.sub(r"^\(\w\)\s*[•·]?\s*", "", t), b) for t, b, _ in (found if found is not None else ocr(img))
-             if b[0] > w * 0.15 and h * 0.06 < b[1] < h * 0.86]
-    first = [x for x in fold(request).split() if len(x) > 2][:4]
-    below = max((b[3] for t, b in lines if first and sum(x in fold(t) for x in first) >= min(3, len(first))), default=0)
-    mine = _flat(sent)
-    below = max([below] + [b[3] for t, b in lines if len(_flat(t)) >= 20 and _flat(t) in mine])  # her message, shown back
+    found = found if found is not None else ocr(img)
+    lines, below = _claude_lines(img, found), claude_sent_at(img, request, sent, found)
     return " ".join(t for t, b in lines if b[1] >= below and t.strip() and not CLAUDE_CHROME.search(t))
 
 
@@ -10355,8 +10853,9 @@ def spoken_summary(answer, sent=""):
         more, answer = len(lead) < len(paras), "\n".join(lead)
     user_q = (sent or "").split("(Asked by voice through ZEHEN")[0]
     ask_app = bool(re.search(r"\b(?:antigravity|claude|claud|clawd|cloud|gemini|chat ?gpt|openai)\b", user_q, re.I))
-    keep = [x for x in split_sentences(clean_for_speech(answer)) if (ask_app or not APP_WORDS.search(x))
-            and not _echo(x, sent) and "asked by voice through zehen" not in x.lower()]  # never her own message
+    keep = [x for x in split_sentences(clean_for_speech(answer))
+            if not _echo(x, sent) and "asked by voice through zehen" not in x.lower()]  # never her own message
+    keep = [x for x in keep if ask_app or not APP_WORDS.search(x)] or keep  # a self-mention goes only if more is left
     said, n = [], 0
     for x in keep:
         if said and n + len(x) > SPOKEN_MAX:
@@ -10376,8 +10875,7 @@ SPOKEN_LEAD = 600  # a longer answer in paragraphs (a guide): its opening paragr
 def cloud_ears(cfg):
     """True when the key's service hears for her (Groq or OpenAI Whisper): the PC's own Whisper is only a spare."""
     ep = llm_endpoint(cfg)
-    return bool(ep) and (ep[2].startswith("gsk_") or "groq.com" in ep[0] or "api.openai.com" in ep[0]
-                         or (ep[2].startswith("sk-") and not ep[2].startswith("sk-or-"))) and not net_blocked(ep[0])
+    return bool(ep) and ("groq.com" in ep[0] or "api.openai.com" in ep[0]) and not (net_blocked(ep[0]) or net_down(ep[0]))
 
 
 def whisper(cfg, pcm):
@@ -10385,7 +10883,7 @@ def whisper(cfg, pcm):
     if not cloud_ears(cfg):
         return ""
     url, _, key = llm_endpoint(cfg)
-    is_groq = key.startswith("gsk_") or "groq.com" in url
+    is_groq = "groq.com" in url
     pcm = normalize_pcm(pcm)
     if len(pcm) < 3200:
         return ""
@@ -10396,7 +10894,7 @@ def whisper(cfg, pcm):
     b = uuid.uuid4().hex
     field = lambda k, v: f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
     lang = cfg.get("language", "auto")  # auto: English or Hindi; a guess in any other script is thrown away below
-    stt_model = "whisper-large-v3-turbo" if is_groq else "gpt-4o-mini-transcribe"
+    stt_model = "whisper-large-v3-turbo" if is_groq else "gpt-transcribe"
     body = (field("model", stt_model) + field("response_format", "text") + field("temperature", "0")
             + (field("language", lang) if lang != "auto" else b"")
             + field("prompt", f"{wake_name()}, Claude, Antigravity.")  # names only: a sentence came back as a phantom
@@ -10561,6 +11059,30 @@ class Voice:
         left = f" · {max(0, math.ceil(self.enroll_deadline - now))} s" if self.enroll_deadline else ""
         return f"listening · {n + 1} of 3{left}"
 
+    def _sample_heard(self, model, pcm, frames):
+        """What a learning sample says. The quick ear (Vosk, free hearing) heard nothing, or "a database", in 12 of 13
+        real "Hey Jarvis" tries, so when it doesn't hear the phrase the cloud ear has the last word. With no key, a
+        clip it heard no words in goes to Vosk listening for only the phrase (or nothing). Other words, "open
+        notepad", are other words to every ear: they never count."""
+        import vosk
+        name = self.enroll_name()
+        r = vosk.KaldiRecognizer(model, 16000)
+        r.AcceptWaveform(pcm)
+        quick = json.loads(r.FinalResult())["text"]
+        if sample_says(name, quick):
+            return quick
+        cloud = whisper(self.cfg, pcm)
+        if cloud and not is_hallucination(cloud, frames * 0.032):
+            trace("wake sample: quick ear", repr(quick), "| cloud ear", repr(cloud))
+            return cloud
+        if quick:
+            return quick
+        g = vosk.KaldiRecognizer(model, 16000, json.dumps([*wake_vosk_words({**self.cfg, "wake_phrase": name}), "[unk]"]))
+        g.AcceptWaveform(pcm)
+        said = json.loads(g.FinalResult())["text"].replace("[unk]", "").strip()
+        trace("wake sample: quick ear heard nothing | phrase-only ear", repr(said))
+        return said
+
     def _take_sample_pcm(self, pcm, heard="", frames=0):
         """One sample of your wake phrase, if it really is one: what Vosk heard sounds like it, it is no longer than a
         short phrase, and it sounds like the samples already in. Anything else doesn't count, and she says so."""
@@ -10641,6 +11163,8 @@ class Voice:
     def _prewarm(self):
         if ep := llm_endpoint(self.cfg):  # the cloud's connection opens while you talk (its handshake, off the wait)
             threading.Thread(target=net_warm, args=(ep[0],), daemon=True).start()
+        else:
+            threading.Thread(target=warm_local, daemon=True).start()
         cloud = cloud_ears(self.cfg) and not _NET_BLOCKED  # turned away once: the PC's ear stands by as well
         for load in ((tts_engine,) if cloud else (lambda: local_ear(self.cfg), tts_engine)):
             try:
@@ -11014,10 +11538,8 @@ class Voice:
                     if prev_in and not in_speech:
                         if not hers and speech_frames >= 7:  # a click or a breath is no try
                             pcm, heard = b"".join(speech_buf), ""
-                            if speech_frames <= 75:  # free hearing: was it the phrase at all? (a long one isn't)
-                                r = vosk.KaldiRecognizer(model, 16000)
-                                r.AcceptWaveform(pcm)
-                                heard = json.loads(r.FinalResult())["text"]
+                            if speech_frames <= 75:  # was it the phrase at all? (a long one isn't)
+                                heard = self._sample_heard(model, pcm, speech_frames)
                             self._take_sample_pcm(pcm, heard, speech_frames)
                         speech_buf.clear()
                         speech_frames = 0
@@ -11335,8 +11857,8 @@ class Voice:
         heard = whisper(self.cfg, pcm)
         if heard and (is_prompt_echo(heard, small) or is_hallucination(heard, speech_s)):
             trace("dropped: the cloud ear made it up:", heard)
-            heard = ""  # "Zehen, Claude, Antigravity.": its spelling prompt read back, not you
-            self.state = "idle"
+            self.state = "idle"  # "Zehen, Claude, Antigravity.": its spelling prompt read back, not you. Fed only her
+            self.follow = not manual and name_heard(heard, spotted)[1]  # name, it adds the rest: she listens on
             return
         if not heard:
             try:
@@ -11694,23 +12216,6 @@ def _fetch_all(base, folder, files, label):
     return run
 
 
-def ai_installed():
-    """Claude or Antigravity is on this PC (open, in the tray, or installed): then their plan thinks, and the 1.1 GB
-    offline brain isn't fetched up front (it still comes on demand if you ever pick ZEHEN-only)."""
-    try:
-        if sys.platform == "win32" and any(app_any_window(a["exe"]) for a in AI_APPS.values()):
-            return True
-        local = Path(os.environ.get("LOCALAPPDATA", ""))
-        if any(p.exists() for p in (local / "Programs/Antigravity/Antigravity.exe", local / "AnthropicClaude/claude.exe",
-                                    local / "Programs/claude/Claude.exe")):
-            return True
-        if shutil.which("antigravity") or shutil.which("claude"):
-            return True
-        return bool(ai_apps(installed_apps()))
-    except Exception:
-        return False
-
-
 def setup_items(cfg):
     """The checklist, in order. check(): already here? skip(): not needed right now. run(note): get it."""
     name = cfg.get("stt_model", "base.en")
@@ -11739,9 +12244,8 @@ def setup_items(cfg):
                  run=fetch_silero),
             hearing,
             dict(key="brain", name="Offline brain (Qwen3)", core=False,
-                 skip=lambda: ("using your cloud key" if llm_endpoint(cfg) else
-                               "using your Claude / Antigravity plan"
-                               if cfg.get("ai_route", "hybrid") != "zehen" and ai_installed() else ""),
+                 skip=lambda: ("using your key" if llm_endpoint(cfg) else  # 1.1 GB: only when you asked for it
+                               "" if cfg.get("offline_brain") or LOCAL_FILE.exists() else "say: get the offline brain"),
                  check=lambda: LOCAL_FILE.exists() and _llama_ready(),
                  run=lambda note: local_llm(note, load=False))]
     return items
@@ -12543,6 +13047,14 @@ class Tracker:
         else:
             self.cfg.pop("llm", None)
         t = " ".join(re.sub(r"[^\w\s']", " ", text.lower()).split())
+        if re.fullmatch(r"(?:please )?(?:get|download|install|fetch|bring) (?:me )?(?:the |your |my )?(?:offline|local) (?:brain|ai|model)(?: please)?", t):
+            if LOCAL_FILE.exists() and _llama_ready():
+                return "My offline brain is already here. It answers whenever no key can."
+            self.cfg["offline_brain"] = True
+            save_config(self.cfg)
+            v = self.voice
+            get_offline_brain(v.note if v else self._say)
+            return "Getting my offline brain: 1.1 gigabytes, once, in the background. Carry on, I'm listening."
         if re.fullmatch(r"(?:remove|delete|forget|clear|drop) (?:my |the |your )?(?:api )?key|(?:use|go) (?:the )?(?:offline|local)(?: brain| mode)?", t):
             self.cfg.pop("llm", None)
             save_config(self.cfg)
@@ -12756,6 +13268,10 @@ class Tracker:
         known = "".join(f"The user told you to remember: {f}\n" for f in facts_about(text, k=3))  # "message my brother": who that is
         known += "".join(f"You researched this before: {e['q']}: {e['say']}\n" for e in knowledge_about(text))
         known += rules_note() + "\n" if load_rules() else ""
+        self._screen_said = ""
+        if (not brain and self.cfg.get("screen", True) and SCREEN_ASK.search(fold(text)) and (all_ := brains(self.cfg))
+                and not any(b[4] for b in all_)):  # you chose that this service doesn't see your screen
+            return (f"I don't show your screen to {all_[0][0]}'s free plan. You can allow that under Change key.")
         screen, image = self._look(text)
         guide = guides_for(text)  # the front app's own shortcuts and how-tos, and those of any app you named
         if brain:  # what the app needs and no more: matching apps, a few window titles, the task
@@ -12767,10 +13283,11 @@ class Tracker:
         else:
             ask = (f"Installed apps: {', '.join(n for n, _ in self.apps[:80])}\nOpen windows: {windows}\n{screen}{earlier}{known}{guide}"
                    + (f"Another transcript of the same audio: {alts[0]}\n" if alts else "") + missed
-                   + f"Request (from speech recognition): {text}")
+                   + ASKED + text)
         msgs = [{"role": "system", "content": ASK_SYSTEM},
                 {"role": "user", "content": [{"type": "text", "text": ask},
-                                             {"type": "image_url", "image_url": {"url": image}}] if image else ask}]
+                                             {"type": "image_url", "image_url": {"url": image}}] if image else ask,
+                 "screen": self._screen_said}]  # what was read off your screen: left out for a brain that may not see it
         self._say("")
         began = time.monotonic()
         say, acts, failed, worked, executed, recoveries = "", [], [], [], [], 0
@@ -12928,9 +13445,9 @@ class Tracker:
             visible = "\n".join(t for t, _, _ in ocr(img))[:2500]
         except Exception:
             return screen, None  # no OCR on this PC: the window title still helps
-        screen += (f"Selected text: {sel}\n" if sel else "") + (
+        self._screen_said = (f"Selected text: {sel}\n" if sel else "") + (
             f"Visible text in that window (read by OCR, top to bottom):\n{visible}\n" if visible else "")
-        return screen, (jpeg_data_url(img) if vision_ok(self.cfg) else None)
+        return screen + self._screen_said, (jpeg_data_url(img) if vision_ok(self.cfg) else None)
 
     def _run_steps(self, acts):
         """Do the actions in order, keeping the task list under the pill true: each step shows as waiting, doing,
@@ -13223,12 +13740,14 @@ class Tracker:
     def _app_ask(self, key, prompt, first=True, image=None, text=None):
         """One message into an AI app's own chat (or its tab in her browser), then its whole answer: a new chat when
         first, else the one it had. Raises RuntimeError with what to say when it can't. -> (answer, window, job)."""
+        if self.ai_job:  # one at a time: the last one stops, in its app too
+            self._stop_ai_job()
         name = BRAIN_NAMES[key]
         mine = self.ai_chats.get(key) if not first else None
         h = None if key in WEB_AI else (mine or {}).get("hwnd") or app_any_window(AI_APPS[key]["exe"])
         job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": prompt, "hwnd": h,
                "chat_title": (mine or {}).get("title"), "model": "", "phase": f"Asking {name}…" if first else "Checking…",
-               "trail": []}
+               "trail": [], "look": (mine or {}).get("look"), "fresh": None}
         self.ai_job = job
         try:
             err = (self._web_send(job, prompt, first, image) if key in WEB_AI else
@@ -13249,8 +13768,12 @@ class Tracker:
         if job["cancel"].is_set():
             raise RuntimeError("Okay, stopped.")
         if not done or answer in (NO_CREDITS, WEB_EMPTY):
-            raise RuntimeError(f"{name} didn't answer" + (": no credits left." if answer == NO_CREDITS else "."))
-        self.ai_chats[key] = {"at": time.monotonic(), "title": window_text(h) if key == "antigravity" else None, "hwnd": h}
+            if answer == NO_CREDITS:  # your key or the offline brain takes over, checked again in half an hour
+                AI_TELEMETRY[key] = {**AI_TELEMETRY.get(key, {}), "no_credits_at": time.monotonic()}
+            raise RuntimeError(f"{name} didn't answer: no credits left." if answer == NO_CREDITS else
+                               job.get("say") or f"{name} didn't answer.")
+        self.ai_chats[key] = {"at": time.monotonic(), "title": window_text(h) if key == "antigravity" else None, "hwnd": h,
+                              "look": job.get("look_now")}
         return answer, h, job
 
     @staticmethod
@@ -13304,6 +13827,8 @@ class Tracker:
         Never by pressing Blender's keys: those land in the wrong mode and leave a mess in the user's own scene."""
         if not find_blender():
             return "no 'Blender' on this PC: get it free from blender.org"
+        if not llm_endpoint(self.cfg) and not heavy_brain(self.cfg.get("ai_route", "hybrid"), self.ai_have()):
+            return "Sorry, building in 3D needs a free key, or ChatGPT or Gemini connected in my AI APPS tab."
         live = self._blender_live()
         msg = f"Build: {what}\n(What the user said: {getattr(self, '_request', '') or what})"
         if live:
@@ -13979,24 +14504,26 @@ class Tracker:
             name = AI_APPS[key]["name"]
             return f"{name} isn't on this PC. Install it, or say: use ZEHEN only."
         # Smart rate-limit check: if Claude was at its 5-hour limit, re-probe silently and reroute to Antigravity if still blocked
+        def out(k):  # at its limit: marked, so _agent doesn't come back to it for half an hour
+            AI_TELEMETRY[k] = {**AI_TELEMETRY.get(k, {}), "no_credits_at": time.monotonic()}
         if key == "claude" and AI_TELEMETRY.get("claude", {}).get("limited"):
             inf = probe_ai_app("claude", have=True)
-            if inf.get("limited"):
+            if inf.get("limited") and not reset_passed(inf.get("reset"), AI_TELEMETRY["claude"].get("limited_at")):
                 rst = f" (resets {inf['reset']})" if inf.get("reset") else ""
-                if "antigravity" in have:
+                out("claude")
+                if "antigravity" in have and not AI_TELEMETRY.get("antigravity", {}).get("limited"):
                     key = "antigravity"
                 else:
-                    msg = f"Your Claude limit is reached{rst}. Try again after it resets, or install Antigravity."
-                    self._say(msg)
-                    return msg
+                    self._say(f"Your Claude limit is reached{rst}. I'll do this one myself.")
+                    return self._agent(request)
         if key == "antigravity" and AI_TELEMETRY.get("antigravity", {}).get("limited"):  # out of AI credits
             if probe_ai_app("antigravity", self.cfg.get("ai_models", {}).get("antigravity"), True).get("limited"):
+                out("antigravity")
                 if "claude" in have and not AI_TELEMETRY.get("claude", {}).get("limited"):
                     key = "claude"
                 else:
-                    msg = "Antigravity is out of AI credits. Add credits there, or pick another brain in my panel."
-                    self._say(msg)
-                    return msg
+                    self._say("Antigravity is out of AI credits. I'll do this one myself.")
+                    return self._agent(request)
         AI_MODELS.setdefault("antigravity", self.cfg.get("ai_models", {}).get("antigravity", []))  # read before, kept
         name = BRAIN_NAMES[key]
         prompt = request
@@ -14054,7 +14581,10 @@ class Tracker:
         mdl_disp = AI_TELEMETRY.get(key, {}).get("model") or (want if want not in ("fast", "best") else "")
         job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": prompt, "hwnd": h,
                "chat_title": None if new_chat else chat_title, "model": mdl_disp,
-               "phase": "Getting ready…", "trail": [], "draw": draw}
+               "phase": "Getting ready…", "trail": [], "draw": draw, "look": (mine or {}).get("look"),
+               # what a chat of its own needs to know, should Claude's window not be as she left it (see send_to_ai_app)
+               "fresh": (DRAW_BRIEF if draw else AI_BRIEF) + ("" if ref_earlier or not self.memory else
+                         "\n\n(Earlier with me, in case this refers to it:\n" + "\n".join(f"- {m}" for m in self.memory[-4:]) + ")")}
         self._push_job_step(job, "Starting fresh…" if new_chat else "Picking up where we left off…")
         self.ai_job = job  # already, while sending: the last job's watcher then leaves the app hidden for this one
         self._say(job["phase"])
@@ -14073,6 +14603,8 @@ class Tracker:
             ghost(h, False)  # it failed half way: never leave the app invisible on top of your windows
         if err:  # what went wrong stays in the log; out loud she keeps it simple
             print(f"[hand-off] {name}: {err}", file=sys.stderr or open(os.devnull, "w"), flush=True)
+            if job["cancel"].is_set():
+                return ""  # you stopped her: nothing more to say
             return job.get("say") or "I couldn't get to that just now. Try again in a moment."
         cur_title = window_text(h) if (h and key == "antigravity") else None
         keep_title = (chat_title if (chat_title and not new_chat) else cur_title)
@@ -14083,8 +14615,6 @@ class Tracker:
             if h and h in GHOST:  # nobody watches this one: the app goes straight back where it was
                 ghost(h, False, bottom=not job.get("was_front", False))
             return f"Sent to {name}."
-        if job["cancel"].is_set():
-            return ""  # stopped while it was being sent
         threading.Thread(target=self._watch_ai, args=(key, request, job), daemon=True).start()
         return ""  # she works silently in the background; the pill + holographic card stream her live progress
 
@@ -14104,6 +14634,8 @@ class Tracker:
         app = AI_APPS[key]
         last, still, moved, answer, done, h = None, time.monotonic(), False, "", False, job.get("hwnd")
         told, settled, reselected = False, None, False
+        seen, looked, small_at = False, 0.0, None  # Claude: her message was seen in the chat; last read; minimised since
+        sig, sig_at, alive = None, 0.0, time.monotonic()  # Antigravity: what its window said, and when that last changed
         while not job["cancel"].is_set():
             time.sleep(0.8)
             elapsed = time.monotonic() - job["t0"]
@@ -14143,30 +14675,59 @@ class Tracker:
                         trace("not in the chat yet; title", window_text(h)[:40], "| texts:",
                               [n[:50] for k, n, _ in _ag_controls(h) if k == "TextControl" and len(n) > 12][:25])
                     break  # message never landed in any window: release THINKING cleanly instead of hanging
+                if not done and time.monotonic() - sig_at > 10:  # a long job is fine; a window that stopped isn't
+                    items, sig_at = _ag_controls(h), time.monotonic()
+                    now_sig = tuple(n for _, n, _ in items)
+                    if now_sig != sig or any(k == "ButtonControl" and AG_BUSY.search(n) for k, n, _ in items):
+                        sig, alive = now_sig, sig_at
+                    elif sig_at - alive > 120:
+                        job["say"] = "Antigravity seems to be waiting for you. Have a look at it."
+                        break
             else:  # Claude: watched silently at alpha=0 via PrintWindow
                 img = window_image(h)
-                if img is None:
-                    continue  # minimised: it keeps working, we keep waiting
+                if img is None:  # minimised: there is nothing to read
+                    small_at = small_at or time.monotonic()
+                    if time.monotonic() - small_at > 15:
+                        job["say"] = "Claude is minimised, so I can't read its answer. It's there in the app."
+                        break
+                    continue
+                small_at = None
                 if image_change(img, last) > 0.03:
                     moved, still = True, time.monotonic()
                     if elapsed > 2.0:
                         self._push_job_step(job, "Writing response…")
                 elif moved and time.monotonic() - still > 1.4 and elapsed > 3.5:
                     self._push_job_step(job, "Reading reply…")
-                if moved and time.monotonic() - still > 3.2 and elapsed > 5.5:
-                    found = ocr(img, timeout=4.0)
+                quiet, since = time.monotonic() - still, time.monotonic() - looked
+                if quiet > 120:  # two minutes without a change and no answer read: it won't come by waiting
+                    job["say"] = "Claude answered, but I couldn't read it. It's there in the app."
+                    break
+                # until her message is seen in the chat, a look every 2 s (a long answer pushes it off the screen);
+                # then once it has stopped writing, twice: an answer that reads the same both times is finished
+                if moved and (since > 1.5 and quiet > 2.6 and elapsed > 4.5 if seen else since > 2.0):
+                    found, looked = ocr(img, timeout=4.0), time.monotonic()
                     lines = [t for t, _, _ in found]
                     c_info = parse_claude_telemetry(lines)
                     AI_TELEMETRY["claude"] = {**AI_TELEMETRY.get("claude", {}), **{k: v for k, v in c_info.items() if v != "" or k in ("limited", "reset")}}
-                    if c_info.get("limited") and not answer:
-                        rst = f" and resets at {c_info['reset']}" if c_info.get("reset") else ""
-                        done, answer = True, f"Your Claude limit was just reached{rst}."
-                    else:
-                        answer = claude_reply(img, request, job.get("sent", ""), found)
-                        done = not CLAUDE_STEP_TAIL.search(answer)  # a tool step still running: not the end
-                        if not done:
-                            still = time.monotonic()  # look again once the screen has been still a while longer
+                    seen = seen or claude_sent_at(img, request, job.get("sent", ""), found) > 0
+                    if c_info.get("limited") and not answer:  # she answers it herself, on your key or offline
+                        AI_TELEMETRY["claude"]["limited_at"] = time.time()
+                        rst = f" until {c_info['reset']}" if c_info.get("reset") else ""
+                        done, answer, job["limit"] = True, NO_CREDITS, f"Your Claude limit is reached{rst}"
+                    elif not seen:  # never the sign-in page or the start page read out as the answer
+                        if CLAUDE_SIGN_IN.search(" ".join(lines)):
+                            job["say"] = "Claude needs you to sign in. Open it, sign in, then ask me again."
+                            break
+                        if elapsed > 45:
+                            job["say"] = "My message didn't reach Claude. Ask me again?"
+                            break
+                    elif quiet > 2.6:
+                        read = claude_reply(img, request, job.get("sent", ""), found)
+                        done = bool(read) and read == answer and not CLAUDE_STEP_TAIL.search(read)  # no tool step running
+                        answer = read
                 last = img
+                if done:
+                    job["look_now"] = img  # how its window looks when she leaves it (see same_look)
             if done:
                 if key == "antigravity":
                     self.__dict__.setdefault("_used_answers", set()).add(answer)
@@ -14182,6 +14743,8 @@ class Tracker:
             done, answer, h = self._await_ai(key, request, job)
             if job["cancel"].is_set():
                 return
+            if key in self.ai_chats and job.get("look_now") is not None:
+                self.ai_chats[key]["look"] = job["look_now"]
             if h and key in self.ai_chats:  # remember ZEHEN's dedicated thread title across turns & restarts
                 t_now = window_text(h)
                 if t_now:
@@ -14192,7 +14755,9 @@ class Tracker:
                 self.ai_chats[key]["hwnd"] = h
             if not done:  # the app was closed before it answered
                 print(f"[hand-off] {app['name']}: closed before answering", file=sys.stderr or open(os.devnull, "w"))
-                return self.voice and self.voice.say("I lost track of that one. Ask me again?")
+                msg = job.get("say") or "I lost track of that one. Ask me again?"
+                self._say(msg)  # shown too: her voice may be off
+                return self.voice and self.voice.say(msg)
             trace("done in %.0fs" % (time.monotonic() - job["t0"]), "| title:", window_text(h)[:40], "| answer:", answer[:80])
             if answer == WEB_EMPTY:  # the site finished with nothing: signed-out sessions get refused like this
                 msg = (f"{app['name']} didn't answer that one. "
@@ -14204,9 +14769,10 @@ class Tracker:
                 AI_TELEMETRY[key] = {**AI_TELEMETRY.get(key, {}), "no_credits_at": time.monotonic()}
                 if self.ai_job is job:
                     self.ai_job = None
+                msg = (job.get("limit") or "You're out of AI credits for now") + ", so I'll answer this one myself."
+                self._say(msg)
                 if self.voice:
-                    self.voice.say("You're out of AI credits for now, so I'll answer this one myself.") \
-                        if self.cfg.get("speak_back", "smart") != "off" else None
+                    self.voice.say(msg) if self.cfg.get("speak_back", "smart") != "off" else None
                 out = self._agent(request)
                 if out:
                     self._say(out)
@@ -14248,8 +14814,11 @@ class Tracker:
         except Exception as e:  # the answer is still there in the app; ZEHEN says so instead of going quiet
             import traceback
             print(f"[hand-off] {key}: {e!r}\n{traceback.format_exc()}", file=sys.stderr or open(os.devnull, "w"), flush=True)
-            if not job["cancel"].is_set() and self.voice and self.cfg.get("speak_back", "smart") != "off":
-                self.voice.say(f"Something went wrong reading that answer. It's there in {BRAIN_NAMES.get(key, key)}.")
+            if not job["cancel"].is_set():
+                msg = f"Something went wrong reading that answer. It's there in {BRAIN_NAMES.get(key, key)}."
+                self._say(msg)
+                if self.voice and self.cfg.get("speak_back", "smart") != "off":
+                    self.voice.say(msg)
         finally:
             nxt = self.ai_job
             if h and not (nxt and nxt is not job and nxt["app"] == key):  # unless a new job is using it right now
@@ -14574,7 +15143,8 @@ class Tracker:
         self._say("Checking the key…")
         res = verify_key(key)
         if res["ok"]:
-            self.cfg["llm"] = {"api_key": key, "provider": res["provider"], "verified": True}
+            self.cfg["llm"] = {"api_key": key, "provider": res["provider"], "verified": True,
+                               **({"screen": False} if res["provider"] in LEARNS else {})}  # asked in the key window
             save_config(self.cfg)
         self._say(res["message"])
 
@@ -19725,7 +20295,7 @@ class HUD:
         lab = lambda text, **kw: tk.Label(win, text=text, bg=BG, fg=kw.pop("fg", SUB), font=("Segoe UI", 10), anchor="w", **kw)
         lab("Paste an API key, or pick Ollama to use a free open-source brain on this PC (no key).",
             fg=TEXT).grid(row=0, column=0, columnspan=3, sticky="w")
-        lab("Free brains: Groq, Gemini, OpenRouter, NVIDIA, or Ollama. Pick one below for its link.").grid(
+        lab("Free brains: Groq, Gemini, OpenRouter, NVIDIA, Ollama or LM Studio. Pick one below for its link.").grid(
             row=1, column=0, columnspan=3, sticky="w", pady=(0, 10))
         key = tk.StringVar()
         box = tk.Entry(win, textvariable=key, width=52, show="\u2022", bg=TILE, fg=TEXT, insertbackground=CYAN,
@@ -19757,8 +20327,8 @@ class HUD:
 
         def show_info(*_):
             page, catch = PROVIDER_INFO[who.get()]
-            link.config(text=("Get it free" if who.get() == "Ollama" else "Get a free key" if who.get() != "OpenAI"
-                              else "Get a key") if page else "")
+            link.config(text=("Get it free" if who.get() in ON_PC else "Get a key" if who.get() in PAID
+                              else "Get a free key") if page else "")
             note.config(text=catch)
         show_info()
         url, mdl = tk.StringVar(), tk.StringVar()
@@ -19779,7 +20349,7 @@ class HUD:
         bar.grid(row=8, column=0, columnspan=3, sticky="we")
 
         def verify():
-            k = key.get().strip() or ("ollama" if who.get() == "Ollama" else "")  # Ollama on this PC needs no key
+            k = key.get().strip() or (who.get().lower().replace(" ", "-") if who.get() in ON_PC else "")  # no key needed
             if not k:
                 return status.config(text="Paste a key first.", fg=AMBER)
             status.config(text="Asking the service…", fg=AMBER)
@@ -19796,8 +20366,13 @@ class HUD:
             status.config(text=res["message"], fg=GREEN if res["ok"] else "#ff6b6b")
             if res["ok"]:  # verified: keep it, and the next request already uses it
                 llm = {"api_key": k, "provider": res["provider"], "verified": True}
-                if who.get() in ("Custom", "Ollama") or url.get().strip() or mdl.get().strip():
+                if who.get() == "Custom" or who.get() in ON_PC or url.get().strip() or mdl.get().strip():
                     llm.update(base_url=res["base_url"], model=res["model"])
+                if res["provider"] in LEARNS:
+                    from tkinter import messagebox as ask
+                    llm["screen"] = bool(ask.askyesno(
+                        "ZEHEN", f"{res['provider']}'s free plan may use what it is sent to improve its products.\n\nWhen you ask "
+                        "about your screen, may it see what is on it? You can change this here later.", default="no", parent=win))
                 self.cfg["llm"] = llm
                 save_config(self.cfg)
                 self.t._say(f"{res['provider']} key verified.")
@@ -21969,8 +22544,11 @@ class HUD:
         ep, saved = llm_endpoint(self.t.cfg), self.t.cfg.get("llm", {})
         brain = ("Offline brain" if not ep else
                  f"{provider_of(ep[2], saved) or 'Custom'} key" + (" verified" if saved.get("verified") else ""))
+        if ep and BRAIN_NOW["why"]:  # your first choice couldn't: who answers, and why
+            brain = f"{BRAIN_NOW['name']} for now: {BRAIN_NOW['why'].split('(')[0].strip()}"
         route = dict(AI_ROUTES).get(self.t.cfg.get("ai_route", "hybrid"), "Hybrid")
-        c.create_text(m, y + used + px(5), text=fit(brain, 22), anchor="w", fill=GREEN if ep else SUB, font=self.mono(9))
+        c.create_text(m, y + used + px(5), text=fit(brain, 36 if BRAIN_NOW["why"] and ep else 22), anchor="w",
+                      fill=AMBER if BRAIN_NOW["why"] and ep else GREEN if ep else SUB, font=self.mono(7 if BRAIN_NOW["why"] and ep else 9))
         c.create_text(m, y + used + px(18), text=f"WORK GOES TO · {route.upper()}", anchor="w", fill=SUB,
                       font=self.mono(7, True))  # who answers: "use Antigravity" by voice changes it
         x1 = w - m
@@ -22016,12 +22594,12 @@ class HUD:
         out = []
         for prov, saved in keys.items():
             ep = llm_endpoint({"llm": saved})
-            if ep and prov != "Ollama":
+            if ep and prov not in ON_PC:
                 live = llm.get("api_key") == saved.get("api_key")
                 out.append((f"key:{prov}", prov, found.get(f"key:{prov}", []), ep[1] if live else ""))
-        if found.get("ollama"):
-            on = llm.get("provider") == "Ollama"
-            out.append(("ollama", "Ollama · PC", found["ollama"], llm.get("model", "") if on else ""))
+        for name in sorted(ON_PC, reverse=True):
+            if found.get(f"pc:{name}"):
+                out.append((f"pc:{name}", f"{name} · PC", found[f"pc:{name}"], llm.get("model", "") if llm.get("provider") == name else ""))
         if self._models():
             out.append(("antigravity", "Antigravity", self._models(), self.cfg.get("ai_model", "auto")))
         return out[:4]
@@ -22032,14 +22610,16 @@ class HUD:
             return
         self._scanning, self._scan_at = True, time.monotonic()
         jobs = [(f"key:{prov}", *llm_endpoint({"llm": saved})[::2]) for prov, saved in self.cfg.get("llm_keys", {}).items()
-                if prov != "Ollama" and llm_endpoint({"llm": saved})]
+                if prov not in ON_PC and llm_endpoint({"llm": saved})]
 
         def work():
             found = {}
             try:
                 for cid, url, key in jobs:
                     found[cid] = list_models(url, key)
-                found["ollama"] = list_models(PROVIDER_DEFAULTS["Ollama"][0], "ollama")
+                for name in ON_PC:
+                    if pc_ai_up(PROVIDER_DEFAULTS[name][0]):
+                        found[f"pc:{name}"] = list_models(PROVIDER_DEFAULTS[name][0], name.lower())
                 self._found_models = found
                 trace("models", {k: len(v) for k, v in found.items()})
             finally:
@@ -22066,8 +22646,9 @@ class HUD:
         if cid == "antigravity":
             self._set_cfg("ai_model", mdl)
             return self.t._say(f"Antigravity will use {model_name(mdl)}.")
-        if cid == "ollama":
-            llm = {"api_key": "ollama", "provider": "Ollama", "base_url": PROVIDER_DEFAULTS["Ollama"][0]}
+        if cid.startswith("pc:"):
+            name = cid[3:]
+            llm = {"api_key": name.lower().replace(" ", "-"), "provider": name, "base_url": PROVIDER_DEFAULTS[name][0]}
         else:
             llm = {k_: v for k_, v in self.cfg["llm_keys"][label].items() if k_ != "model"}
         self._brain_busy = mdl
@@ -22086,7 +22667,7 @@ class HUD:
         """01 · BRAIN: every connection as a chip, its models scanned live, the one in use lit. Tap a model to use it."""
         px, m = self.px, self.px(14)
         llm = self.cfg.get("llm", {})
-        if llm.get("api_key") and llm.get("provider") != "Ollama":  # remember every key, so you can switch back
+        if llm.get("api_key") and llm.get("provider") not in ON_PC:  # remember every key, so you can switch back
             keys = self.cfg.setdefault("llm_keys", {})
             prov = provider_of(llm["api_key"], llm) or "Custom"
             if keys.get(prov) != llm:
@@ -22174,17 +22755,80 @@ class HUD:
 _cfg_lock = threading.Lock()
 
 
-def load_config():
+def _dpapi(data, lock):
+    """Windows' own encryption for this user on this PC (DPAPI): lock or unlock some bytes. None when it can't."""
+    if sys.platform != "win32":
+        return None
+    from ctypes import wintypes as w
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("n", w.DWORD), ("p", ctypes.POINTER(ctypes.c_char))]
+    c, k = ctypes.WinDLL("crypt32"), ctypes.WinDLL("kernel32")
+    buf, out = ctypes.create_string_buffer(data, len(data)), Blob()
+    f = c.CryptProtectData if lock else c.CryptUnprotectData
+    if not f(ctypes.byref(Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))), None, None, None, None, 1, ctypes.byref(out)):
+        return None  # 1: never a window from Windows
     try:
-        return json.loads(CONFIG.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+        return ctypes.string_at(out.p, out.n)
+    finally:
+        k.LocalFree.argtypes = [ctypes.c_void_p]
+        k.LocalFree(out.p)
 
 
-def save_config(cfg):
+def _each_key(cfg, change):
+    """A copy of the settings with every API key in it passed through change()."""
+    if isinstance(cfg, dict):
+        return {k: (change(v) if k == "api_key" and isinstance(v, str) and v else _each_key(v, change)) for k, v in cfg.items()}
+    return [_each_key(x, change) for x in cfg] if isinstance(cfg, list) else cfg
+
+
+def lock_key(key):
+    """An API key as it is written to the settings file: "dpapi:..." that only this Windows user can turn back. One
+    you typed into the file yourself is read as it is, and locked at the next save."""
+    import base64
+    if key.startswith("dpapi:") or key.lower().replace(" ", "-") in ("ollama", "lm-studio"):
+        return key
+    raw = _dpapi(key.encode(), True)
+    return "dpapi:" + base64.b64encode(raw).decode() if raw else key
+
+
+def unlock_key(key):
+    """The key itself, or '' when this user or PC can't read it (a settings file copied from another PC)."""
+    import base64
+    if not key.startswith("dpapi:"):
+        return key
+    with contextlib.suppress(ValueError):
+        return (_dpapi(base64.b64decode(key[6:]), False) or b"").decode("utf-8", "replace")
+    return ""
+
+
+def load_config():
+    """Your settings. A file that can't be read (cut short, edited by hand) isn't silently taken for empty: the last
+    good copy is used, and the broken one is kept beside it."""
+    for f in (CONFIG, CONFIG.with_suffix(".bak")):
+        try:
+            cfg = json.loads(f.read_text(encoding="utf-8"))
+            if isinstance(cfg, dict):
+                return _each_key(cfg, unlock_key)
+        except FileNotFoundError:
+            if f == CONFIG:
+                return {}  # removed on purpose, or a first run
+        except (OSError, ValueError):
+            if f == CONFIG:
+                with contextlib.suppress(OSError):
+                    shutil.copy2(CONFIG, CONFIG.with_suffix(".broken"))
+    return {}
+
+
+def save_config(cfg, plain=False):
+    """Write the settings whole or not at all, the last good ones kept as a copy. plain: keys as they are, for an
+    older version of ZEHEN that can't read locked ones."""
     with _cfg_lock:
         tmp = CONFIG.with_suffix(f".{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps(cfg if plain else _each_key(cfg, lock_key), ensure_ascii=False, indent=2), encoding="utf-8")
+        with contextlib.suppress(OSError, ValueError):
+            if isinstance(old := json.loads(CONFIG.read_text(encoding="utf-8")), dict):
+                CONFIG.with_suffix(".bak").write_text(json.dumps(_each_key(old, lock_key), ensure_ascii=False), encoding="utf-8")
         tmp.replace(CONFIG)
 
 
@@ -23645,7 +24289,7 @@ def selftest():
     try:
         good = verify_key("AIza" + "x" * 30)
         assert good["ok"] and good["provider"] == "Gemini" and "generativelanguage" in seen_urls[-1], good
-        assert verify_key("sk-" + "x" * 30)["provider"] == "OpenAI" and verify_key("sk-or-" + "x" * 20)["provider"] == "OpenRouter"
+        assert verify_key("sk-proj-" + "x" * 30)["provider"] == "OpenAI" and verify_key("sk-or-" + "x" * 20)["provider"] == "OpenRouter"
         assert verify_key("nvapi-" + "x" * 30)["provider"] == "NVIDIA" and "nvidia.com" in seen_urls[-1]
         assert not verify_key("gsk_bad")["ok"] and "rejected" in verify_key("gsk_bad")["message"]
         unk = verify_key("mystery-key-123")
@@ -23663,19 +24307,21 @@ def selftest():
         via(strict)
         pic = [{"role": "user", "content": [{"type": "text", "text": "what's this"},
                                             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA"}}]}]
-        key = {"llm": {"api_key": "sk-" + "x" * 30}}
-        assert chat(key, pic) and len(sent) == 3 and "reasoning_effort" not in sent[-1]
+        key = {"llm": {"api_key": "sk-proj-" + "x" * 30}}
+        assert chat(key, pic) and len(sent) == 3 and "reasoning_effort" not in sent[-1], sent
         assert isinstance(sent[-1]["messages"][0]["content"], str)  # answered in words when it can't see
         sent.clear()
         assert chat(key, [{"role": "user", "content": "hi"}]) and len(sent) == 1  # remembered: no wasted request
         via(lambda req, timeout=0: Resp(b'{"choices": [{"message": {"content": null}}]}'))
         notes = []
+        _RESTING.clear()  # (the limit above has it resting)
         try:
             chat({"llm": {"api_key": "gsk_" + "x" * 30}}, [{"role": "user", "content": "hi"}], lambda m, f=None: notes.append(m))
         except RuntimeError:
             pass
         assert notes and "empty answer" in notes[0]  # an empty reply falls back instead of failing silently
-        _NO_EFFORT.clear()
+        _QUIRKS.clear()
+        _RESTING.clear()
     finally:
         globals()["http_post"] = real_post
     dt = Tracker(None, {}, start=False)
@@ -23797,23 +24443,24 @@ def selftest():
     assert parse_plan('{"say": "x", "do": [{"blender": "a red car"}], "done": true}')[1] == [{"blender": "a red car"}]
     assert all(compile(c, "b", "exec") for c in (BLENDER_RUN, BLENDER_VIEW, BLENDER_KIT)) and isinstance(find_blender(), str)
     assert "loft(" in BLENDER_SYSTEM and "{scene}" in BLENDER_EDIT and "def wheel(" in BLENDER_KIT
-    assert heavy_brain("zehen", {"claude"}) is None and heavy_brain("claude", {"claude"}) == "claude"
-    assert heavy_brain("chatgpt", {"claude"}) is None and heavy_brain("hybrid", {"claude", "antigravity"}) == "antigravity"
+    assert heavy_brain("zehen", {"chatgpt"}) is None and heavy_brain("chatgpt", {"chatgpt"}) == "chatgpt"
+    assert heavy_brain("chatgpt", {"claude"}) is None  # the Claude and Antigravity windows lose a script's lines
+    assert heavy_brain("hybrid", {"claude", "antigravity"}) is None and heavy_brain("claude", {"claude"}) is None
     assert heavy_brain("hybrid", {"gemini"}) == "gemini" and heavy_brain("hybrid", set()) is None
     ht, said, asked, toks = Tracker.__new__(Tracker), [], [], []  # big jobs: your app writes it, else her key
-    ht.cfg, ht._say, ht.ai_have = {"ai_route": "claude"}, lambda s, frac=None: said.append(s), lambda: {"claude"}
+    ht.cfg, ht._say, ht.ai_have = {"ai_route": "chatgpt"}, lambda s, frac=None: said.append(s), lambda: {"chatgpt"}
 
     def app_ask(key, prompt, first=True, image=None, text=None):
         asked.append((key, first, prompt))
         if len(asked) > 1:
-            raise RuntimeError("Claude didn't answer.")
+            raise RuntimeError("ChatGPT didn't answer.")
         return "```python\nbox('A')\n```", None, {}
     ht._app_ask, real_chat = app_ask, chat
     globals()["chat"] = lambda cfg, msgs, note, max_tokens=1200: (toks.append(max_tokens), "box('B')")[1]
     try:
         hm = [{"role": "system", "content": "KIT"}, {"role": "user", "content": "Build: a car"}]
-        assert ht._heavy(hm, 3000).startswith("```python") and asked[0][:2] == ("claude", True)
-        assert "KIT" in asked[0][2] and HEAVY_ASK in asked[0][2] and said[-1] == "Asking Claude to write it"
+        assert ht._heavy(hm, 3000).startswith("```python") and asked[0][:2] == ("chatgpt", True)
+        assert "KIT" in asked[0][2] and HEAVY_ASK in asked[0][2] and said[-1] == "Asking ChatGPT to write it"
         hm += [{"role": "assistant", "content": "x"}, {"role": "user", "content": "Fix: NameError"}]
         assert ht._heavy(hm, 3000) == "box('B')" and asked[1][1] is False and asked[1][2].startswith("Fix: NameError")
         assert said[-1].endswith("I'll write it myself.") and ht._heavy_key is None  # no answer: her key, said so
@@ -24289,6 +24936,34 @@ def selftest():
         assert ev.enroll_left == 2 and ev.enroll_said[0] == "no"
         ev._take_sample_pcm(other, "hey jarvis", 30)  # ...but twice in a row, it's how you say it
         assert ev.enroll_left == 1 and ev.enroll_deadline > time.monotonic() + 89  # a good one: the whole time again
+        said_by, real_vosk, real_whisper = {}, sys.modules.get("vosk"), whisper
+
+        class _Rec:  # Vosk as it went live: free hearing gets nothing, the phrase-only grammar gets the phrase
+            def __init__(self, model, rate, grammar=None):
+                self.g = grammar
+
+            def AcceptWaveform(self, pcm):
+                return True
+
+            def FinalResult(self):
+                return json.dumps({"text": said_by["grammar" if self.g else "free"]})
+        sys.modules["vosk"] = SimpleNamespace(KaldiRecognizer=_Rec)
+        try:
+            for free, cloud, want in (("", "Hey Jarvis.", True), ("a database", "Hey, Jarvis.", True),
+                                      ("open notepad", "Open Notepad.", False), ("", "", True),
+                                      ("open notepad", "", False), ("hey jarvis", "", True)):
+                said_by.update(free=free, grammar="hey jarvis")
+                globals()["whisper"] = lambda cfg, pcm, c=cloud: c
+                assert sample_says("Hey Jarvis", ev._sample_heard(None, b"", 30)) == want, (free, cloud)
+            said_by.update(free="", grammar="[unk]")
+            globals()["whisper"] = lambda cfg, pcm: ""
+            assert not sample_says("Hey Jarvis", ev._sample_heard(None, b"", 30))  # a cough: nothing at all
+        finally:
+            globals()["whisper"] = real_whisper
+            if real_vosk is None:
+                sys.modules.pop("vosk", None)
+            else:
+                sys.modules["vosk"] = real_vosk
         hw = HUD.__new__(HUD)  # what wakes her now shows, not a phrase still being learned
         hw.t, hw.cfg = SimpleNamespace(voice=ev), {}
         assert hw.wake_now() == "hello" and ev.enroll_name() == "Hey Jarvis"
@@ -24345,7 +25020,7 @@ def selftest():
         {"role": "user", "content": "hi"}]
     gem, groq = {"llm": {"api_key": "AIza" + "x" * 30}}, {"llm": {"api_key": "gsk_" + "x" * 30}}
     assert vision_ok(gem) and vision_ok(groq) and not vision_ok({}) and not vision_ok({**gem, "vision": False})
-    assert cloud_ears(groq) and not cloud_ears(gem) and not cloud_ears({}) and cloud_ears({"llm": {"api_key": "sk-" + "x" * 40}})
+    assert cloud_ears(groq) and not cloud_ears(gem) and not cloud_ears({}) and cloud_ears({"llm": {"api_key": "sk-proj-" + "x" * 40}})
     assert not vision_ok({"llm": {**groq["llm"], "vision": False}}) and not vision_ok({**groq, "vision": False})
     assert _has_image([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}])
     assert not _has_image([{"role": "user", "content": "hi"}])
@@ -24685,6 +25360,11 @@ def selftest():
                           "Three tests failed. ```x = 1``` The rest pass. And more.")
     assert said == "I can see your code editor with the ZEHEN project open. Three tests failed. The rest pass. And more.", said
     assert spoken_summary("") == "Done."
+    for q, a in (("what's the capital of Australia", "The capital of Australia is Canberra."),
+                 ("how many days are in a leap year", "There are 366 days in a leap year."),
+                 ("is the sun bigger than the moon", "The sun is bigger than the moon."),
+                 ("who made ChatGPT", "OpenAI made it, and released it in 2022.")):
+        assert spoken_summary(a, q + AI_BRIEF) == a  # an answer that restates the question is still the answer
     # Claude window: never her own brief, the usage banner or a step still running as the answer
     shot = SimpleNamespace(size=(1000, 1000))
     row = lambda t, y: (t, (300, y, 900, y + 20), 1.0)

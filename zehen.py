@@ -2225,7 +2225,7 @@ WAKE_WORDS = ["zane", "zain", "zayn", "zen", "hey zane", "hey zain", "hey zayn",
 # her name, written so the voice says it right (in Hindi script); the English spelling stays out of the source
 HER_NAME = "नूर"
 HER_NAME_EN = "Noor"  # in English letters: an AI app's open MCP card says "Claude × Noor"
-GREETINGS = ["Good {part}. It's " + HER_NAME + ", running on electricity and mild sarcasm. Say Zehen, and I'll handle the rest.",
+GREETINGS = ["Good {part}. I'm " + HER_NAME + ", running on electricity and mild sarcasm. Say Zehen, and I'll handle the rest.",
              "Good {part}. Systems nominal, ego slightly inflated. I'm " + HER_NAME + ". Say Zehen whenever you need me.",
              "Good {part}. I'm " + HER_NAME + ". I do the clicking, you take the credit. Just say Zehen.",
              "Good {part}. This is " + HER_NAME + ", reporting for duty. No coffee break required. Say Zehen.",
@@ -3622,7 +3622,9 @@ HINDI_VOICE = "hf_alpha"  # one of the Hindi voices that come with hers: Whisper
 
 
 def in_hindi(s):
-    """Is this sentence Hindi (more Devanagari letters than English ones)? Then a Hindi voice reads it."""
+    """Is this sentence Hindi (more Devanagari letters than English ones)? Then a Hindi voice reads it. Her own name doesn't count:
+    "I'm ..." with it was read by the other voice, alone among her sentences."""
+    s = s.replace(HER_NAME, "")
     return len(re.findall(r"[\u0900-\u097f]", s)) > len(re.findall(r"[A-Za-z]", s))
 
 
@@ -3651,6 +3653,18 @@ def split_sentences(text):
         else:
             out.append(chunk)
     return [c for c in out if c]
+
+
+def speech_pieces(text):
+    """What her voice is given, one piece after another. A piece of two or three words comes out clipped and flat when it is
+    spoken alone ("I'm" and her name): it goes with its neighbour. The first stays short, so she starts at once."""
+    out = []
+    for s in split_sentences(text):
+        if out and (len(s) < 24 or len(out[-1]) < 24) and len(out[-1]) + len(s) < (140 if len(out) > 1 else 90) and in_hindi(s) == in_hindi(out[-1]):
+            out[-1] += " " + s
+        else:
+            out.append(s)
+    return out
 
 
 def hear_local(cfg, pcm, hints=(), rough=None):
@@ -3902,7 +3916,7 @@ def tts_phonemes(tts, text):
     """Phonemes for the voice: Devanagari runs (and our names, swapped to Devanagari) are read as Hindi, the rest
     as English, so a Hindi name comes out the way it is said at home, not spelled out in English sounds."""
     text = say_numbers(text)
-    if hindi := in_hindi(text.replace(HER_NAME, "")):  # "5 to 6 rupees" inside a Hindi sentence: the numbers in Hindi too
+    if hindi := in_hindi(text):  # "5 to 6 rupees" inside a Hindi sentence: the numbers in Hindi too
         for rx, word in HINDI_SAYS:
             text = re.sub(rx, word, text)
     for en, hi in NAMES.items():
@@ -14498,7 +14512,7 @@ class Voice:
     def speak(self, text):
         """Say it out loud via pipelined sentence-streaming Kokoro TTS (or Windows SAPI5 if Kokoro isn't installed).
         Streams chunk-by-chunk for low latency, drives real lip-sync levels, and halts cleanly on barge-in."""
-        chunks = split_sentences(text)
+        chunks = speech_pieces(text)
         if not chunks:
             return
         import queue
@@ -29062,6 +29076,11 @@ def selftest():
     assert "**" not in cleaned_say and "https://" not in cleaned_say and "50 percent and more" in cleaned_say, cleaned_say
     sents = split_sentences("Dr. Smith arrived at 3.5 p.m. Then we opened Spotify! Ready?")
     assert len(sents) == 3 and "Dr. Smith arrived at 3.5 p.m." in sents[0], sents
+    assert speech_pieces(" ".join(sents)) == ["Dr. Smith arrived at 3.5 p.m. Then we opened Spotify! Ready?"]
+    for g in (*GREETINGS, *SECRET_REPLIES):  # her name: in her own voice, never a piece of its own
+        said = speech_pieces(g.format(part="morning"))
+        assert not any(in_hindi(x) for x in said) and all(len(x) > 20 for x in said), said
+    assert speech_pieces("Okay. " + "This sentence is long enough to be said by itself, all of it. " * 2)[0].startswith("Okay. This") and in_hindi("मैं नूर हूँ")
     # Skyvern-inspired agent superpowers: SoM rendering/formatting, form parsing, extraction formatting, workflows
     from PIL import Image
     som_elems = [{"id": 1, "kind": "button", "name": "Send", "rect": (10, 10, 90, 40), "cx": 50, "cy": 25},

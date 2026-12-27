@@ -1,15 +1,15 @@
 """A developer's work by voice: "make a folder called shop and start a website project". The folder and every file are made,
 it is run, an error goes back to be fixed, and what came out is shown and said. The AI is a pretend one; the programs,
 the folder and the runs are real."""
-import re
 import subprocess
-import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 from fake_desktop import Desk, Win, install, z
 
+READY, HIDDEN = z.agy_ready, z.run_hidden
 HOME = Path(tempfile.mkdtemp(prefix="zehen-home-"))
 SHOWN, CONSOLES = [], []
 
@@ -52,7 +52,6 @@ def test_a_python_project():
     assert "ran without errors" in said and "prime 0" in said and "prime-finder" in said, said
     assert CONSOLES and CONSOLES[0][1] == str(at) and "main.py" in CONSOLES[0][0][-1]  # you see it run
     assert [s["state"] for s in t.steps] == ["done"] * len(t.steps)
-    assert SHOWN[0] == str(at)  # its folder is open in front of you from the start
     assert "prime 2" in t._agent("what is the output") and "prime 1" in t._agent("run it again")
     t._agent("open the folder")
     assert SHOWN[-1] == str(at)
@@ -75,8 +74,8 @@ def test_a_website_and_its_changes():
     at = HOME / "ZEHEN-Projects/bakery"
     if z.web_profile()[0]:  # a browser is here to check it with
         assert len(t.asked) == 2 and "TypeError" in t.asked[1], t.asked  # its script error was seen before you saw it
-    assert "open in your browser" in said and SHOWN == [str(at), (at / "index.html").as_uri()], (said, SHOWN)
-    said = t._agent("add a contact page")
+    assert "open in your browser" in said and SHOWN == [(at / "index.html").as_uri()], (said, SHOWN)  # the result, and nothing else
+    t._agent("add a contact page")
     assert (at / "contact.html").exists() and (at / "index.html").exists() and "=== FILE: index.html ===" in t.asked[2]
 
 
@@ -149,7 +148,7 @@ def test_an_ai_app_builds_it_in_the_folder():
     assert "score 5" in said and "A score board" in said and calls[0][2] == at and not t.asked, (said, calls)
     assert "NameError" in calls[1][0] and calls[1][1] == "chat-7"  # the error went back into the same chat
     assert "Building it" in [s["text"] for s in t.steps]
-    assert SHOWN[:2] == [z.antigravity_link(at, ""), str(at)] and "prompt=My%20project" in SHOWN[0], SHOWN  # the app, and the folder
+    assert not SHOWN and len(CONSOLES) == 1, (SHOWN, CONSOLES)  # Antigravity worked unseen: what you see is the program
     assert "score 9" in t._agent("make the score nine") and "score nine" in calls[2][0] and calls[2][1] == "chat-7"
 
 
@@ -180,6 +179,82 @@ def test_is_it_ready():
     said = t._agent("what do you need?")
     assert "Still needed" in said and "blender.org" in said and "Gemini or ChatGPT" in said and "WhatsApp" in said, said
     assert t._agent("is Blender ready?").startswith("Not yet: 3D needs Blender")
+
+
+def test_the_project_you_choose():
+    """Any project of yours: by its name, or from the AI APPS tab; changed there, and a change taken back whole."""
+    shop = HOME / "Documents/Cake-Shop"
+    shop.mkdir(parents=True)
+    (shop / "index.html").write_text("<title>Cakes</title><h1>Old</h1>", encoding="utf-8")
+    (shop / "notes.txt").write_text("mine", encoding="utf-8")
+    t = her(project("index.html", {"index.html": "<title>Cakes</title><h1>New</h1>", "login.html": "<h1>Login</h1>"}, "x"))
+    assert "Cake-Shop is the project now" in t._agent("switch to my cake shop project") and t._project_live()["run"] == "index.html"
+    assert "can't find a project called zebra" in t._agent("open the zebra project")
+    said = t._agent("add a login page")
+    assert (shop / "login.html").exists() and "New" in (shop / "index.html").read_text(encoding="utf-8") and "open in your browser" in said, said
+    (shop / "later.txt").write_text("yours, made after", encoding="utf-8")
+    assert "as it was before" in t._agent("undo that")
+    assert not (shop / "login.html").exists() and "Old" in (shop / "index.html").read_text(encoding="utf-8")
+    assert (shop / "later.txt").exists() and (shop / "notes.txt").read_text(encoding="utf-8") == "mine"  # yours stay
+    assert "We're on Cake-Shop" in t._agent("what are my projects")
+    for name, run in (("package.json", "npm run dev"), ("main.py", "python main.py")):
+        d = HOME / ("p-" + name[:4])
+        d.mkdir()
+        (d / name).write_text('{"scripts": {"dev": "vite"}}' if name.endswith("json") else "print(1)", encoding="utf-8")
+        assert z.project_run(d) == run
+
+
+def test_a_check_under_way_is_waited_for():
+    """Asked twice at once: the second was told "not ready" and typed into the app's window."""
+    z.agy_ready, z.agy_exe = READY, lambda: "agy.exe"
+    z._AGY.update(at=-1e9, ok=False)
+    z.run_hidden = lambda *a, **k: (time.sleep(0.6), (0, '{"status": "SUCCESS", "command": {"data": {"groups": []}}}', ""))[1]
+    got = []
+    ts = [threading.Thread(target=lambda: got.append(z.agy_ready())) for _ in range(3)]
+    for x in ts:
+        x.start()
+        time.sleep(0.1)
+    for x in ts:
+        x.join(5)
+    assert got == [True] * 3, got
+    z.agy_exe, z.run_hidden = lambda: "", HIDDEN
+
+
+def test_the_way_people_ask():
+    """From the log: "in Jarvis folder make a game" was taken for a question, and its files went where nobody looks."""
+    mine = HOME / "Desktop/Jarvis"
+    mine.mkdir(parents=True)
+    t = her(project("python main.py", {"main.py": "print('monkey')"}, "monkey"), project("python main.py", {"main.py": "print('chess')"}, "chess"))
+    assert "monkey" in t._agent("Jarvis, in Jarvis folder make a game name monkey on the table type of game") and (mine / "main.py").exists()  # that empty folder
+    assert "chess" in t._agent("in my Jarvis folder build a chess game") and (mine / "chess/main.py").exists() and "monkey" in (mine / "main.py").read_text(encoding="utf-8")
+    t.voice.alts = ["open that file"]
+    n = len(CONSOLES)
+    t._agent("Luke opened that file.")  # what one ear wrote; the other had it right
+    assert len(CONSOLES) == n + 1
+
+
+def test_stopped_and_done_again():
+    """Stopped half way: nothing goes on turning, the pill says so, and "do it again" is that whole job, in the same folder."""
+    t = her(project("python main.py", {"main.py": "print('jump')"}, "monkey"))
+    t.ai_have, z.agy_ready, t.apps = lambda: {"antigravity"}, lambda fresh=False: True, []
+
+    def stopped(*a, **k):
+        t.escape()
+        return "", ""
+    z.agy_ask = stopped
+    t._agent("I want to make a new folder in my Explorer name it Monkey Land and make a small game of a monkey jumping on the table")
+    assert not [s for s in t.steps if s["state"] in ("doing", "todo")] and t.outcome[0] == "STOPPED", (t.steps, t.outcome)
+    z.agy_ready = lambda fresh=False: False
+    assert "jump" in t._agent("What I said to build, do that") and (HOME / "ZEHEN-Projects/monkey-land/main.py").exists()
+    assert not (HOME / "ZEHEN-Projects/monkey-land-2").exists() and t.outcome is None
+    t = her()
+    assert "nothing to do again" in t._agent("do it again")
+    did = []
+    t._do = lambda kind, v, **k: (did.append((kind, v)), setattr(t, "_worked", True))[0] and None
+    t.apps = [("Calculator", "c")]
+    t._agent("open calculator")
+    t._agent("do it again")
+    assert did == [("open_app", "Calculator")] * 2, did
 
 
 def test_an_answer_that_is_no_project():

@@ -3894,10 +3894,12 @@ def tts_phonemes(tts, text):
             text = re.sub(rx, word, text)
     for en, hi in NAMES.items():
         text = re.sub(rf"\b{en}\b", hi, text, flags=re.I)
+    if not hindi:  # her name in an English sentence is a word of that sentence: no break before it, no long Hindi vowel
+        text = text.replace(HER_NAME, HER_NAME_EN)
+    short = lambda p, said: re.sub(r"n([ˈˌ]?)ɔːɹ", r"n\1ʊɹ", said) if HER_NAME_EN in p else said  # (else it is read as "nor")
     with _espeak_lock:  # a reply you talked over can still be finishing its sentence on another thread
-        return " ".join("nˈʊɹ" if p.strip() == HER_NAME and not hindi else  # short, as it is said: read as Hindi the vowel went on and on
-                        tts.tokenizer.phonemize(p, "hi" if "\u0900" <= p.strip()[0] <= "\u097f" or
-                                                hindi and re.search(r"\d", p) and not re.search(r"[A-Za-z]", p) else "en-us")
+        return " ".join(short(p, tts.tokenizer.phonemize(p, "hi" if "\u0900" <= p.strip()[0] <= "\u097f" or
+                                                hindi and re.search(r"\d", p) and not re.search(r"[A-Za-z]", p) else "en-us"))
                         for p in re.findall(r"[\u0900-\u097f]+|[^\u0900-\u097f]+", text) if p.strip())
 
 
@@ -7331,7 +7333,7 @@ AI_ROUTES = (("hybrid", "Hybrid"), ("claude", "Claude"), ("antigravity", "Antigr
 # --- Antigravity's own command tool, agy: Google's official way to give Antigravity a whole job. No window is touched,
 # nothing is typed, the answer comes back exactly as written, and it runs on your own sign-in and plan ---
 AGY_DIR = DATA / "agy"  # an empty folder of its own to work in: never your files
-_AGY = {"at": -1e9, "ok": False, "quota": ""}
+_AGY, _AGY_LOCK = {"at": -1e9, "ok": False, "quota": ""}, threading.Lock()
 
 
 def agy_exe():
@@ -7361,14 +7363,21 @@ def agy_ready(fresh=False):
     """Is agy here and signed in? Asked with its usage command, which spends nothing, at most every ten minutes."""
     if not (exe := agy_exe()):
         return False
-    if fresh or time.monotonic() - _AGY["at"] > 600:
-        _AGY.update(at=time.monotonic(), ok=False)
+    if _AGY["ok"] and not fresh and 600 < time.monotonic() - _AGY["at"] < 6000:  # it was: still so, and looked at meanwhile
+        if not _AGY_LOCK.locked():
+            threading.Thread(target=agy_ready, args=(True,), daemon=True).start()
+        return True
+    with _AGY_LOCK:  # (it takes eight seconds: a request that came meanwhile was told "no", and went to the app's window)
+        if not fresh and time.monotonic() - _AGY["at"] < 600:
+            return _AGY["ok"]
+        ok = False
         with contextlib.suppress(Exception):
             _, out, _ = run_hidden([exe, "usage", "--json"], 25)
             d = json.loads(out)
             left = [b for g in d["command"]["data"]["groups"][:1] for b in g["buckets"]]  # its own models come first
-            _AGY.update(ok=d.get("status") == "SUCCESS", quota=", ".join(
-                f"{round(100 * b['remaining_fraction'])}% of the {'week' if b['window'] == 'weekly' else 'five hours'} left" for b in left))
+            ok, _AGY["quota"] = d.get("status") == "SUCCESS", ", ".join(
+                f"{round(100 * b['remaining_fraction'])}% of the {'week' if b['window'] == 'weekly' else 'five hours'} left" for b in left)
+        _AGY.update(at=time.monotonic(), ok=ok)
     return _AGY["ok"]
 
 
@@ -8653,7 +8662,8 @@ def _web_wait(h, cancel, step, timeout):
     read = (f"__z.read({json.dumps(site['reply'])}, {json.dumps(site['text'])}, {int(h['before'])}, "
             f"{json.dumps(h['probe'])})")
     last, same, busy_seen, fails, t_end = "", 0, False, 0, time.monotonic() + timeout
-    silent_until = time.monotonic() + (90 if h.get("long") else 45)  # a reply that shows no words for this long has hung
+    # a reply that shows no words for this long has hung (they come in about five seconds; asked again at once, it often does)
+    silent_until = time.monotonic() + (90 if h.get("long") else 16 if h.get("soon") else 25)
     empty_since = None  # the page marked its reply finished, with no words in it: the site failed this one
     while time.monotonic() < t_end:
         if cancel is not None and cancel.wait(0.7):
@@ -9234,16 +9244,20 @@ HEAVY_ASK = ("\n\nReply right here in this chat with the whole script in one ```
 # ZEHEN-Projects, runs it, gives an error back to be fixed, and shows what came out ---
 PROJECT_RULES = """You are a senior software engineer. Build what is asked as a complete, working project on Windows that looks and feels
 professional: thought through, with real content, and nothing left out.
-- Choose what runs with nothing to install, unless another tool or language is asked for: a website, web app or browser game is
-  index.html with style.css and script.js (modern, responsive, polished design; no build step, no outside links needed to work); anything
-  else is Python 3 with only its standard library (a window: tkinter).
-- Whole files, ready to run: no placeholders, no TODO, no "rest of the code here". Handle errors. Two to eight files, with a short README.md.
+- Choose what runs with nothing to install, unless another tool or language is asked for. A game, a tool or a one-page site is ONE file,
+  index.html, with its CSS and JavaScript inside; a website of several pages is index.html, the other pages, style.css and script.js
+  (modern, responsive, polished design; no build step, no outside links needed to work). Anything else is Python 3 with only its standard
+  library (a window: tkinter).
+- Someone is waiting: this first version is compact, about 250 to 350 lines in all, yet complete, good-looking and fun or useful as it is.
+  They ask for more afterwards. A README.md only when there are more than three files.
+- Whole files, ready to run: no placeholders, no TODO, no "rest of the code here". Handle errors.
 - It is run once to check it, with nobody typing: started without arguments a program shows what it does with example data, prints a clear
   result and ends (a window, a game or a server may keep running). Never wait for input().
 - Never delete or change files outside its own folder. No ``` inside any file: a README shows commands indented by four spaces.
 """
 PROJECT_AGENT = """This folder is the project's: work only in it, and write every file here yourself. Don't run anything and don't ask anything:
-it is run for you afterwards, and what goes wrong comes back to you. When the files are written, reply with only these lines:
+it is run for you afterwards, and what goes wrong comes back to you. When there are several files, write
+them all in one go. When the files are written, reply with only these lines:
 RUN: the one command that starts it, inside this folder (python main.py), or the page to open (index.html)
 INSTALL: the command that gets what it needs (pip install flask); leave this line out when nothing is needed
 SAYS: one short sentence on what it is and does, to be said aloud"""
@@ -9265,10 +9279,10 @@ PROJECT_JOB = re.compile(
 PROJECT_NOT = re.compile(r"\b(?:blender|3d|animation in|paint|draw|picture|image|photo|song|playlist|video|email|mail|message|reminder|meeting|event|"
                          r"alarm|timer|presentation|slides?|essay|story|poem|letter|document|word file|spreadsheet|excel|full ?screen|bigger|smaller|"
                          r"louder|startup|clock app|plan|notes|report|ideas?|diagram|logo|poster|banner)\b")
-PROJECT_RUN = re.compile(r"(?:please )?(?:run|start|launch|execute|test|try|open|show)(?: me)? (?:it|that|this|(?:the|my|our) (?:project|app|website|web ?site|page|game|program|script|code))"
+PROJECT_RUN = re.compile(r"(?:please |look |now |and )*(?:run|start|launch|execute|test|try|open|show|play)(?: me)? (?:it|that|this|(?:that|this|the|my|our) (?:file|result|project|app|website|web ?site|page|game|program|script|code))"
                          r"(?: again| now| once more)*|(?:run|try) again|(?:show me |what (?:is|was|s) |tell me |read )?(?:the |its )?output(?: please| again)?|"
                          r"what (?:did it|does it|came|comes?)(?: out| print| say| show| output)*")
-PROJECT_OPEN = re.compile(r"(?:open|show)(?: me)? (?:the |my |our |its |this |that )?(?:project |code )?(?:folder|files?|code|source|project folder)(?: (?:in|with) (?:vs ?code|visual studio code|code))?")
+PROJECT_OPEN = re.compile(r"(?:open|show)(?: me)? (?:the |my |our |its |this |that )?(?:project |code )?(?:folder|files|code|source|project folder)(?: (?:in|with) (?:vs ?code|visual studio code|code))?")
 
 
 READY_JOBS = {"blender": r"blender|3 ?d", "painting": r"paint|picture|image|draw", "projects": r"project|cod(?:e|ing)|developer|programming|website|app\b",
@@ -9279,11 +9293,63 @@ READY_ALL = re.compile(r"what (?:else )?(?:do you|does zehen) (?:still )?need|wh
                        r"are you ready|(?:list|tell me|show me) (?:everything|all|what)(?: that)?(?: is| you)? (?:needed?|missing|ready)(?: .*)?")
 
 
+_WHAT = r"(?:it|that|this|the same|the same thing|that thing|the last one|the last thing|what i (?:just )?(?:said|asked|told you|wanted)(?: you)?(?: to (?:do|build|make|create))?)"
+REDO = re.compile(  # "do it again", "now try that once more", "what I said to build, do that", "go on": the last job, from the start
+    rf"(?:(?:now|please|ok|okay|so|then|and|just|hey|can you|could you|no)\s+)*(?:(?:do|try|make|build|create|draw|paint|start|finish|complete|continue|repeat|redo)\s+{_WHAT}"
+    rf"(?:\s+(?:again|once more|one more time|now|please|then))*|(?:try|start|do|once|one)\s+(?:again|over|more|more time)(?:\s+(?:now|please|again))*|"
+    rf"what i (?:just )?(?:said|asked|told you|wanted)(?: you)?(?: to (?:do|build|make|create))? (?:do|make|build|create|start|finish) (?:it|that|this)(?: again| now)*|"
+    rf"continue|carry on|go on(?: with (?:it|that))?|keep going|redo|repeat|again|same again|resume (?:it|that))")
+DIDNT = re.compile(r"(?:sorry\b|that didn t work|that didn't work|i couldn't|i can't|i couldn t|blender isn't on|no '|.*\bstill stops with an error\b|.*\bdidn't (?:answer|come back|get)\b)", re.I)
+
+
+PROJECT_PICK = re.compile(r"(?:open|select|choose|pick|use|load|set|switch to|go to|go back to|change to|work on|continue(?: with| on)?)\s+(?:the |my |our |to )*"
+                          r"(?:project\s+(?:called |named |to )?(?P<a>[\w .-]{2,40})|(?P<b>[\w .-]{2,40}?)\s+project)(?:\s+(?:again|now|please|folder))*")
+PROJECT_LIST = re.compile(r"(?:(?:what|which|show(?: me)?|list|tell me)\s+)?(?:are |all |of )*(?:my |the )?projects(?: do i have| have i got| are there| i have)?")
+_SKIP = {".venv", "venv", "node_modules", ".git", "__pycache__", "dist", "build", ".next", "target"}  # never read, kept or sent
+
+
+def project_places():
+    """Where projects live on this PC: hers, your desktop and documents, and the usual developers' folders."""
+    home = Path.home()
+    spots = [home / "ZEHEN-Projects", home / "Desktop", home / "Documents", home / "Downloads", *(home / n for n in ("projects", "source/repos", "code", "dev", "repos", "GitHub", "Documents/GitHub"))]
+    if sys.platform == "win32" and home == Path(os.path.expanduser("~")):
+        spots += [Path(f"{d}:/{n}") for d in "CDEFG" for n in ("projects", "dev", "code", "repos", "work")]
+    return [p for p in dict.fromkeys(spots) if p.is_dir()]
+
+
+def find_project(name):
+    """The project folder with this name, however the ear wrote it ("sweet bakery" is sweet-bakery); None."""
+    plain = lambda s: re.sub(r"[^a-z0-9]", "", fold(s))
+    want, best = plain(name), (0.0, 0.0, None)
+    for spot in project_places():
+        with contextlib.suppress(OSError):
+            for d in spot.iterdir():
+                if d.is_dir() and not d.name.startswith(".") and d.name not in _SKIP:
+                    alike = difflib.SequenceMatcher(None, want, plain(d.name)).ratio()
+                    best = max(best, (round(alike, 2), d.stat().st_mtime, d), key=lambda x: x[:2])
+    return best[2] if best[0] >= 0.75 else None
+
+
+def project_run(folder):
+    """How a project that is there already starts."""
+    folder = Path(folder)
+    with contextlib.suppress(OSError, ValueError):
+        scripts = json.loads((folder / "package.json").read_text(encoding="utf-8")).get("scripts", {})
+        if name := next((k for k in ("start", "dev") if k in scripts), None):
+            return "npm start" if name == "start" else "npm run dev"
+    for f, run in (("index.html", "index.html"), ("main.py", "python main.py"), ("app.py", "python app.py"), ("index.js", "node index.js"), ("server.js", "node server.js")):
+        if (folder / f).is_file():
+            return run
+    return next((f"python {f.name}" for f in sorted(folder.glob("*.py"))), "") if folder.is_dir() else ""
+
+
 def project_ask(text):
     """Is this a project to build ("make a folder called shop and start a website project", "build a snake game")? Not a
     question about code, a 3D scene, a picture or a document."""
     t = re.sub(ASK_LEAD, "", fold(text))
-    return (bool(PROJECT_JOB.match(t) or re.match(r"(?:make|create) (?:a |the |new )*folder\b.*\b" + PROJECT_KIND + r"\b", t)) and not PROJECT_NOT.search(t)
+    # ("in Jarvis folder make a game", "look, build me an app": wherever the verb stands)
+    return (bool(PROJECT_JOB.search(t)) and not PROJECT_NOT.search(t)
+            and not re.match(r"(?:how|what|why|which|where|when|who|is|are|does|do i|did|should|tell|explain|teach|show me how|find|search|open|play|close|read)\b", t)
             and not re.match(r"(?:start|open|launch) (?:the |my )?\w+(?: app| game)?$", t))
 
 
@@ -9339,13 +9405,6 @@ def project_command(run, folder):
     else:
         return None
     return a
-
-
-def antigravity_link(folder, run):
-    """Google's own link that opens the Antigravity app with a message filled in and not sent (it can't carry a folder, so
-    the message names it): you go on with the project there by adding a word and pressing Enter."""
-    return "antigravity://open?prompt=" + urllib.parse.quote(f"My project is in the folder {folder}" + (f" (it starts with: {run})" if run else "")
-                                                             + ". Read it first, and work only in that folder. Next: ")
 
 
 def run_project(cmd, folder, wait=12.0, stop=None):
@@ -14326,7 +14385,7 @@ class Voice:
                 self.note(reply)  # shown as well: your sound may be off
                 self.say(reply)
             elif reply:  # done in silence: the pill shows what happened
-                self.note("✓ " + reply)
+                self.note(done_note(reply))
                 reply = ""
             started = time.monotonic() + 1.5
             while reply and not self.muted and time.monotonic() < started:
@@ -14825,6 +14884,14 @@ class Setup:
         total = len(self.items)
         return (sum(i["state"] in ("found", "skipped", "done", "failed") for i in self.items), total,
                 next((i for i in self.items if i["state"] == "working"), None))
+
+
+_REQUEST = threading.local()  # .on while a request of yours is being done on this thread
+
+
+def done_note(reply):
+    """What the pill shows for a job done in silence: a tick, unless it was stopped or didn't work."""
+    return reply if re.match(r"(?:okay, )?stopped", reply, re.I) or DIDNT.match(reply) else "✓ " + reply
 
 
 class Tracker:
@@ -15424,6 +15491,8 @@ class Tracker:
     def undo_last(self):
         """"Undo that", within two minutes of something she did: put back what can be put back, or say it can't. None when
         there is nothing of hers to undo: then it is your own Ctrl+Z."""
+        if said := self._project_undo():
+            return said
         acts, h, at = getattr(self, "_did", (None, 0, -1e9))
         acts = [a for a in acts or [] if next(iter(a)) not in ("wait", "ui_map", "ui_list", "read_screen", "look")]
         if not acts or time.monotonic() - at > 120:
@@ -15517,7 +15586,7 @@ class Tracker:
             self._say(reply)  # shown as well: your sound may be off
             v.say(reply)
         elif reply:
-            self._say("✓ " + reply)
+            self._say(done_note(reply))
 
     def _rules(self, t, text):
         """"From now on...", "never...", "what are my rules", "forget rule 2": your standing rules. None when t is
@@ -15568,8 +15637,7 @@ class Tracker:
                f"{guides_for(task + ' ' + title)}{rules_note()}\nTeach me: {task}")
         self._say("Working out the steps")
         try:
-            steps = teach_steps(chat(self.cfg, [{"role": "system", "content": TEACH_SYSTEM},
-                                                {"role": "user", "content": ask}], self._say))
+            steps = teach_steps(self._chat([{"role": "system", "content": TEACH_SYSTEM}, {"role": "user", "content": ask}]))
         except Exception:
             steps = []
         if not steps:
@@ -15615,8 +15683,7 @@ class Tracker:
         ask = f"Question: {q}\n\n" + "\n\n".join(f"[{i}] {s['title']} ({source_name(s['url'])})\n{s['text'][:1500]}"
                                                   for i, s in enumerate(srcs, 1))
         try:
-            reply = chat(self.cfg, [{"role": "system", "content": RESEARCH_SYSTEM}, {"role": "user", "content": ask}],
-                         self._say)
+            reply = self._chat([{"role": "system", "content": RESEARCH_SYSTEM}, {"role": "user", "content": ask}])
         except Exception:
             reply = ""
         d = json_reply(reply)
@@ -15694,6 +15761,44 @@ class Tracker:
         return ""
 
     def _agent(self, text):
+        """One request from your words to her answer. "Do it again" is the last job, whole. However it ends (done, stopped by you,
+        gone wrong) its steps end with it, and the pill says so for a while: a stopped one stayed on "Building it" for ever."""
+        if getattr(_REQUEST, "on", False):  # a request she gives herself, inside yours
+            return self._agent_run(text)
+        t = " ".join(re.sub(r"[^\w\s']", " ", fold(text)).split())
+        waits = getattr(self, "pending_action", None) or getattr(self, "vid_choice", None) or getattr(self, "asking", None)
+        if REDO.fullmatch(t) and not waits and not self.dictating():
+            if not (last := getattr(self, "_last_job", "") or getattr(self, "_last_ask", "")):
+                return "There's nothing to do again yet. Tell me what to do."
+            trace("again:", last)
+            text = last
+        _REQUEST.on, self._worked, self.outcome, self._asked_at, reply = True, False, None, time.monotonic(), ""
+        try:
+            reply = self._agent_run(text)
+            return reply
+        finally:
+            _REQUEST.on = False
+            if self._worked:
+                self._last_job = text
+            elif len(t.split()) > 2:
+                self._last_ask = text
+            self._ended(reply)
+
+    def _ended(self, reply=""):
+        """A job is over: no step goes on turning, and one you stopped or one that failed says so on the pill, with what to say next."""
+        stopped = self.stop_now.is_set()
+        went = [s for s in getattr(self, "steps", []) if s["state"] == "doing"]
+        bad = bool(DIDNT.match(reply or "")) or any(s["state"] == "fail" for s in getattr(self, "steps", [])[-1:])
+        for s in went:
+            s["state"] = "fail" if stopped or bad else "done"
+        if went or any(s["state"] == "todo" for s in getattr(self, "steps", [])):
+            self.steps, self.steps_at = [s for s in self.steps if s["state"] != "todo"], time.monotonic()
+        if stopped and (self._worked or went):
+            self.outcome = ("STOPPED", 'say "do it again" to go on', time.monotonic() + 9)
+        elif bad and self._worked:
+            self.outcome = ("DIDN'T WORK", 'say "try again"', time.monotonic() + 9)
+
+    def _agent_run(self, text):
         """Voice: ask the model, do what it says, show it the output, repeat until done. Runs on the voice thread.
         Pausing (fist or ⏸) stops it between steps. Returns what to say back."""
         if self._take_answer(text):  # an AI app asked you something (ask_user): this is your answer
@@ -15887,6 +15992,7 @@ class Tracker:
         if (m := SHOW_WHERE.fullmatch(t)) and (said := self._show_where(m["x"])):
             return said
         if said := self._comm(text):  # mail, meetings, WhatsApp, reminders, contacts
+            self._worked = True
             return said
         if switch := ai_switch(text):  # "use Antigravity": from now on it does the work, not just opens
             return self._switch_route(switch)
@@ -16238,6 +16344,8 @@ class Tracker:
             self.voice.shush(drop=True)
         if busy:
             self._say("Stopped.")
+            self._worked = True
+            self._ended()
 
     def mcp_active(self, now):
         """An AI app is using her through MCP: busy on a job, or thinking between two (MCP_LINGER)."""
@@ -16590,8 +16698,14 @@ class Tracker:
                "trail": [], "look": (mine or {}).get("look"), "fresh": None}
         self.ai_job = job
         try:
-            if text is None and (key == "antigravity" and agy_ready() or key == "claude" and claude_exe()):  # a whole job (a
-                # script), not a plan: the official way
+            if key == "antigravity" and agy_exe() and not agy_ready():
+                raise RuntimeError("Antigravity isn't signed in. Open it once and sign in.")
+            if key == "antigravity" and agy_ready() or text is None and key == "claude" and claude_exe():  # the official way: no window
+                if image is not None:
+                    with contextlib.suppress(Exception):
+                        AGY_DIR.mkdir(parents=True, exist_ok=True)
+                        image.convert("RGB").save(AGY_DIR / "screen.jpg", quality=85)
+                        prompt += "\n\n(A picture of my screen right now: screen.jpg in this folder.)"
                 job["agy"], job["hwnd"] = {"who": key, "prompt": prompt, "chat": "" if first else (mine or {}).get("agy", ""),
                                            "best": False}, None  # (medium took two minutes over a 3D script)
             err = "" if job.get("agy") else (self._web_send(job, prompt, first, image) if key in WEB_AI else
@@ -16663,10 +16777,28 @@ class Tracker:
         return (time.monotonic() < getattr(self, "_app_rest", {}).get(key, 0)
                 or time.monotonic() - AI_TELEMETRY.get(key, {}).get("no_credits_at", -1e9) < 1800)
 
+    def _quick_brain(self):
+        """The quick brain you picked (ChatGPT or Gemini in her browser), if it can answer now; else None."""
+        pick = self.cfg.get("ai_route", "hybrid")
+        return pick if pick in WEB_AI and pick in self.ai_have() and not self._resting(pick) else None
+
+    def _chat(self, msgs, max_tokens=1200):
+        """One answer from the brain you picked; your key, or the offline brain, only when it can't."""
+        if (key := self._quick_brain()) and not self.ai_job:
+            try:
+                return self._app_ask(key, "\n\n".join(m["content"] for m in msgs))[0]
+            except RuntimeError as e:
+                if self.stop_now.is_set() or str(e) == "Okay, stopped.":
+                    raise
+                self.__dict__.setdefault("_app_rest", {})[key] = time.monotonic() + 90
+                trace(BRAIN_NAMES[key], "can't:", e, "| the next brain does it")
+        return chat(self.cfg, msgs, self._say, max_tokens=max_tokens)
+
     def _spare_brain(self):
-        """Who plans a PC task when no key of yours can (none at all, or its service turns you away): the AI you picked,
-        else ChatGPT or Gemini in her browser. Stronger than the offline brain, and for most people the only one they
-        have. None while a key works."""
+        """Who plans a PC task: ChatGPT or Gemini when you picked it as her quick brain (your key is then only for when it
+        can't). None picked: your key, and one of them when no key works. None: the key, or the offline brain."""
+        if picked := self._quick_brain():
+            return picked
         if any(not resting(b[1], b[2]) for b in brains(self.cfg)):
             return None
         have, pick = self.ai_have(), self.cfg.get("ai_route", "hybrid")
@@ -16714,6 +16846,7 @@ class Tracker:
     def _make_3d(self, text):
         """A 3D job from what you said, shown as a step while it's made. -> what to say."""
         self.steps, self.steps_at = [{"text": self._describe("blender", text), "state": "doing"}], time.monotonic()
+        self._heads_up("On it. Give me about half a minute.")
         self._say(self._describe("blender", text))
         out = self._do("blender", text)
         self.steps[-1]["state"] = "fail" if out.startswith(STEP_FAILS) else "done"
@@ -16766,10 +16899,25 @@ class Tracker:
         """A project by voice: made (its folder, every file, run, fixed when it stops with an error), changed, run again, its
         output or its folder shown. '' when the request is none of that."""
         t, live = re.sub(ASK_LEAD, "", fold(text)), self._project_live()
+        if PROJECT_LIST.fullmatch(t):
+            mine = [d.name for d in sorted((Path.home() / "ZEHEN-Projects").glob("*"), key=lambda d: -d.stat().st_mtime) if d.is_dir() and d.name != "Blender"]
+            return (f"Your projects: {', '.join(mine[:8])}." if mine else "You have no projects yet. Say: make a folder and start a project.") + (
+                f" We're on {live['name']}." if live else "")
+        if (m := PROJECT_PICK.fullmatch(t)) and not project_ask(text):
+            name = (m["a"] or m["b"]).strip()
+            if name in ("last", "latest", "same", "current", "this", "that", "old", "previous") and live:
+                return self.choose_project(live["dir"])
+            if name not in ("new", "another", "a new", "other") and (at := find_project(name)):
+                return self.choose_project(at)
+            if name not in ("new", "another", "a new", "other"):
+                return f"I can't find a project called {name}. Choose its folder in my AI APPS tab, or say it once more."
         if live:
             latest = getattr(self, "_made", ("", 0))[0] == "project"
+            alts = [" ".join(re.sub(r"[^\w\s']", " ", a.lower()).split()) for a in (getattr(self.voice, "alts", None) or [])] if self.voice else []
+            if latest and not PROJECT_RUN.fullmatch(t):  # the other ear may have caught it: "Luke opened that file" is "look, open that file"
+                t = next((a for a in alts if PROJECT_RUN.fullmatch(a) or PROJECT_OPEN.fullmatch(a)), t)
             if latest and PROJECT_OPEN.fullmatch(t) or t in ("open the project folder", "open my project"):
-                self._project_show(live)
+                os.startfile(live["dir"])
                 return f"Here's {live['name']}."
             if PROJECT_RUN.fullmatch(t) and (latest or re.search(r"\b(?:project|program|script|website|game|code)\b", t)):
                 if re.search(r"\b(?:output|print|say|out)\b|^what", t) and live.get("out"):
@@ -16784,6 +16932,48 @@ class Tracker:
         if not project_ask(text) or big in self.ai_have() and big not in self._project_makers() and not self._resting(big):
             return ""  # the app you picked can only be asked in its own window: the whole job goes there
         return self._project_new(text)
+
+    def _heads_up(self, words):
+        """Said at the start of a job that takes a while, so quiet work isn't taken for nothing happening."""
+        self._say(words)
+        if self.voice and self.cfg.get("speak_back", "smart") != "off":
+            self.voice.say(words)
+
+    def choose_project(self, folder):
+        """The project she works on from now on: one of hers or any folder of yours. -> what to say."""
+        folder = Path(folder)
+        self._project_save({"dir": str(folder), "name": folder.name, "run": project_run(folder), "install": "", "says": "", "out": "", "picked": True}, {})
+        return f"Okay, {folder.name} is the project now. Tell me what to change, or say run it."
+
+    def _project_keep(self, live):
+        """What the project looked like before a change, for "undo that"."""
+        root, keep, room = Path(live["dir"]), {}, 60 << 20
+        for f in root.rglob("*"):
+            with contextlib.suppress(OSError):
+                if f.is_file() and not _SKIP & set(f.relative_to(root).parts) and f.stat().st_size < 4 << 20 and room > 0:
+                    keep[f.relative_to(root).as_posix()] = f.read_bytes()
+                    room -= f.stat().st_size
+        self._proj_was = {"dir": live["dir"], "files": keep, "at": time.monotonic(), "live": dict(live)}
+
+    def _project_undo(self):
+        """The last change to the project taken back: every file as it was, the new ones gone. None: nothing to take back."""
+        was = getattr(self, "_proj_was", None)
+        if not was or getattr(self, "_made", ("",))[0] != "project" or time.monotonic() - was["at"] > 3600:
+            return None
+        root, self._proj_was = Path(was["dir"]), None
+        for f in list(root.rglob("*")):
+            if f.is_file() and was.get("made", {}).get(f.relative_to(root).as_posix()) == f.stat().st_mtime:  # made by that change, and
+                f.unlink()  # not touched since: a file of yours is never deleted
+        for name, data in was["files"].items():
+            if not (root / name).is_file() or (root / name).read_bytes() != data:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(data)
+        live = was["live"]
+        self._project_save(live, {})
+        state, out = self._project_try(live)
+        if state == "page":
+            self._page_show(Path(out))
+        return f"Undone. {live['name']} is as it was before."
 
     def _project_step(self, text, state="doing"):
         """The next line of what she is doing on it; the one before is done."""
@@ -16823,7 +17013,7 @@ class Tracker:
         watcher.start()
         try:
             chat = live.get("chat", "") if live.get("by") == who else ""
-            answer, live["chat"] = (agy_ask(ask, chat, self.stop_now, "medium", 900, folder) if who == "antigravity" else
+            answer, live["chat"] = (agy_ask(ask, chat, self.stop_now, False, 900, folder) if who == "antigravity" else
                                     claude_ask(ask, chat, self.stop_now, 900, folder))
         except RuntimeError as e:
             trace(BRAIN_NAMES[who], "can't build it:", e)
@@ -16853,26 +17043,22 @@ class Tracker:
         root = Path.home() / "ZEHEN-Projects"
         if (w := re.search(r"\b(?:on|in) (?:my |the )?(desktop|documents|downloads)\b", text, re.I)) and (at := Path.home() / w[1].title()).is_dir():
             root = at
+        if inside := re.search(r"\b(?:in|inside|into|under) (?:the |my |a |this |that )?(?:new )?(?:folder (?:called |named )?([\w-]+)|([\w -]{2,30}?) folder)\b", text, re.I):
+            want = fold(inside[1] or inside[2]).strip()
+            here = [d for r in dict.fromkeys((root, Path.home() / "ZEHEN-Projects", Path.home() / "Desktop", Path.home() / "Documents", Path.home() / "Downloads")) if r.is_dir()
+                    for d in r.iterdir() if d.is_dir() and fold(d.name) == want]
+            if here:  # that folder of yours, the latest by that name: straight in it when it's empty, else in one of its own there
+                at = max(here, key=lambda d: d.stat().st_mtime)
+                root, name = (at.parent, at.name) if self._project_empty(at) else (at, name)
+            elif not said:
+                name = "-".join(re.findall(r"[a-z0-9]+", want)) or name
         folder, n = root / name, 2
-        while folder.exists():
+        while folder.exists() and not self._project_empty(folder):  # (an empty one is hers from a job you stopped)
             folder, n = root / f"{name}-{n}", n + 1
+        self._heads_up("On it. It takes about a minute, and I'll open it when it's ready.")
         self._project_step(f"Making the folder {folder.name}")
-        folder.mkdir(parents=True)
-        self._project_show({"dir": str(folder)})
+        folder.mkdir(parents=True, exist_ok=True)
         return folder
-
-    def _project_show(self, live):
-        """The project in front of you from the start: the Antigravity or Claude app that builds it, and its folder, where the
-        files appear one by one. Only the thinking stays in the background."""
-        folder, who = Path(live["dir"]), live.get("by") or next(iter(self._project_makers()), "")
-        with contextlib.suppress(OSError):
-            if who == "antigravity" and "antigravity" in ai_apps(self.apps):
-                os.startfile(antigravity_link(folder, live.get("run", "")))
-            elif who == "claude" and (app := ai_apps(self.apps).get("claude")):
-                launch(app)
-            if not any(fold(folder.name) in fold(t) and process_exe(h) == "explorer.exe" for h, t in list_windows()):
-                time.sleep(0.6 if who else 0)  # after the app, so the folder is on top of it
-                os.startfile(str(folder))
 
     def _page_show(self, page):
         """The page in your browser: reloaded where it is open already, else opened."""
@@ -16889,7 +17075,7 @@ class Tracker:
         webbrowser.open(page.as_uri())
 
     def _project_new(self, text):
-        self.steps, self._request, folder = [], text, None
+        self.steps, self._request, folder, self._worked = [], text, None, True
         try:
             for who in self._project_makers():
                 if not self.steps:
@@ -16945,8 +17131,10 @@ class Tracker:
 
     def _project_change(self, live, text):
         """A change to it: the AI sees every file and sends back the ones that change."""
-        self.steps, self._request = [], text
+        self.steps, self._request, self._worked = [], text, True
+        self._heads_up("On it.")
         self._project_step("Changing " + live["name"])
+        self._project_keep(live)
         for who in self._project_makers():
             if p := self._project_agent(who, live, f"{'' if live.get('by') == who and live.get('chat') else PROJECT_RULES}{PROJECT_AGENT}\n\nThe project is in this folder"
                                         f" already (it starts with: {live['run']}). What they want now: {text}\nChange only what that needs. SAYS is what you changed, this time."):
@@ -17021,13 +17209,17 @@ class Tracker:
 
     def _project_done(self, live, state, out):
         """It is shown (the page, its window, its output in a console) and said."""
+        if (was := getattr(self, "_proj_was", None)) and was["dir"] == live["dir"] and "made" not in was:
+            root = Path(live["dir"])
+            was["made"] = {n: f.stat().st_mtime for f in root.rglob("*") if f.is_file() and not _SKIP & set(f.relative_to(root).parts)
+                           and (n := f.relative_to(root).as_posix()) not in was["files"]}
         folder, n = Path(live["dir"]), sum(1 for f in Path(live["dir"]).rglob("*") if f.is_file() and not {".venv", "node_modules"} & set(f.parts))
         for s in self.steps:
             s["state"] = "fail" if state == "error" and s is self.steps[-1] else "done" if s["state"] == "doing" else s["state"]
         self.steps_at, live["out"] = time.monotonic(), out if state in ("ok", "running", "error") else live.get("out", "")
         self._project_save(live, {})
         made = f"{live['says'].rstrip('.')}. " if live.get("says") else ""
-        where = f"It's {n} files in the folder {folder.name}."
+        where = f"It's {n} file{'s' * (n != 1)} in the folder {folder.name}."
         if state == "page":
             self._page_show(Path(out))
             return f"{made}I checked it, and it's open in your browser. {where} Tell me what to change."
@@ -17092,7 +17284,7 @@ class Tracker:
             if self.ai_job:
                 self._stop_ai_job()
             job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": text, "hwnd": None, "model": "", "trail": [], "phase": ""}
-            self.ai_job, self.painting = job, True  # the buddy paints at its easel meanwhile
+            self.ai_job, self.painting, self._worked = job, True, True  # the buddy paints at its easel meanwhile
             self._say("Painting it")
             try:
                 ask = (f"Change that picture: {text}. Keep everything else in it as it is." if change else f"Create an image. What they asked for: \"{text}\". "
@@ -18108,7 +18300,10 @@ class Tracker:
         self._push_job_step(job, "Thinking…")
         self.ai_job = job  # already, while sending: the last job's watcher then leaves the app hidden for this one
         self._say(job["phase"])
-        if key == "antigravity" and speak and agy_ready():  # the official way: no window, nothing typed
+        if key == "antigravity" and agy_exe() and not agy_ready():  # its command can't be used now: the next brain, never its window
+            self.ai_job = None
+            return self._do_myself(key, request, "Antigravity isn't signed in: open it once and sign in.")
+        if key == "antigravity" and agy_ready():  # the official way: no window, nothing typed
             if image is not None:
                 with contextlib.suppress(Exception):
                     AGY_DIR.mkdir(parents=True, exist_ok=True)
@@ -18413,9 +18608,12 @@ class Tracker:
         save_config(self.cfg)
         return True
 
+    _worked, outcome = False, None  # did this request do something (then "do it again" means it); how the last one ended, if not well
+
     def _do(self, kind, v, confirmed=False, timeout=30):
         """Run one model-chosen action; powershell returns its output so the model can see it. While it uses the
         keyboard or mouse, yours stop her (Hands)."""
+        self._worked = True
         with HANDS.busy() if HANDS is not None and kind in HANDS_KINDS else contextlib.nullcontext():
             if kind not in ("type", "fill_id", "fill_form") or sys.platform != "win32":
                 return self._do_now(kind, v, confirmed, timeout)
@@ -23575,6 +23773,7 @@ class HUD:
             *[(f"big_fam_{i}", lambda i=i: self._pick_big(family=i)) for i in range(16)],
             *[(f"big_lvl_{i}", lambda i=i: self._pick_big(level=i)) for i in range(6)],
             ("ai_stop", self._stop_ai),
+            ("ai_project", self._choose_project),
             ("ai_sync_all", lambda: self._sync_ai()),
             ("ai_reply", lambda: self._set_cfg("ai_reply", "handoff" if self.cfg.get("ai_reply", "speak") == "speak" else "speak")),
             ("ai_model", self._cycle_model),
@@ -24219,9 +24418,13 @@ class HUD:
         self.flow_open = not self.flow_open
 
     def flow_key(self):
-        """A tap of Ctrl does what a click does, while the live view shows."""
+        """A tap of Ctrl does what a click does, while an AI app's live view shows; else it shows what she is doing, step by step,
+        in the thin line under the pill, or puts it away. By itself it shows for three seconds as a job begins, no more."""
         if getattr(self, "flow", None) and self.flow.visible:
             self._flow_click()
+        elif self.t.steps and time.monotonic() - max(self.t.steps_at, getattr(self, "_steps_busy", -99.0)) < 60:
+            shows = getattr(self, "show_steps", False) or time.monotonic() < getattr(self, "_peek", -99.0)
+            self.show_steps, self._peek, self._steps_busy = not shows, -99.0, time.monotonic()
 
     def draw_flow(self, now):
         """An AI app at work through MCP: a small chip beside the buddy (the app's own icon, its name, its plan's steps)
@@ -24268,11 +24471,17 @@ class HUD:
         worked, a cross when it didn't), how far along (3/6), and a hair of progress along its foot. The next step
         slides up into its place; 4 s after the job (between its rounds she's still on it) the line folds away."""
         st, px, e, v = list(self.t.steps), self.px, self._ease, self.t.voice
-        if any(x["state"] in ("todo", "doing") for x in st) or (v and v.state == "thinking" and e.get("steps_h", 0) >= 1):
+        if (live := any(x["state"] in ("todo", "doing") for x in st)) or (v and v.state == "thinking" and e.get("steps_h", 0) >= 1):
             self._steps_busy = now
         stay = now - max(self.t.steps_at, getattr(self, "_steps_busy", -99.0)) < 4.0
         ai_plan = self.t.mcp and self.t.steps_at <= self.t.mcp["last"]  # an AI app's: its own live view, gone with it
-        if self.t.mcp_active(now) or ai_plan or len(st) < 2 or not (stay or e.get("steps_h", 0) >= 1):
+        if live and (job := getattr(self.t, "_asked_at", None)) and job != getattr(self, "_peeked", None):
+            self._peeked, self._peek = job, now + 3.0  # a job begins: a short look at it, then it is out of your way
+        asked = getattr(self, "show_steps", False) or now < getattr(self, "_peek", -99.0)
+        if asked and not stay and e.get("steps_h", 0) < 1:
+            self.show_steps = asked = False  # it folded away: the next job begins without it
+        stay = stay and asked
+        if self.t.mcp_active(now) or ai_plan or not st or not (stay or e.get("steps_h", 0) >= 1):
             e.update(steps_h=0, steps_bar=0)  # the next one grows out of nothing, its progress from empty
             e.pop("steps_top", None)
             e.pop("steps_w", None)
@@ -25074,7 +25283,8 @@ class HUD:
         live = [x for x in st if x["state"] in ("todo", "doing")]
         if mode == "working" and len(st) >= 2 and live:  # a chain: which step, and what it is, in full words
             i = next((k for k, x in enumerate(st) if x["state"] == "doing"), st.index(live[0]))
-            return f"STEP {i + 1}/{len(st)}", fit(st[i]["text"], 24), AMBER
+            secs = int(now - getattr(self.t, "_asked_at", now))
+            return f"WORKING · {secs // 60}:{secs % 60:02d}" if secs > 3 else f"STEP {i + 1}/{len(st)}", fit(st[i]["text"], 24), AMBER
         if mode == "working" and v and v.state == "thinking" and getattr(v, "hearing_at", 0.0):
             return "THINKING", fit(v.rough or "on it…", 24), AMBER  # you've stopped talking: she's on it
         if mode == "working":  # never blank: short news big, longer news on the line below, cut at a word
@@ -25084,6 +25294,8 @@ class HUD:
             if len(msg) > 17:
                 return "WORKING", fit(msg, 24), AMBER
             return (msg[:26] if msg else "WORKING"), ("thinking…" if not msg else ""), AMBER
+        if mode in ("idle", "off") and (end := getattr(self.t, "outcome", None)) and now < end[2]:
+            return end[0], end[1], AMBER  # stopped, or it didn't work: said until you have seen it
         if mode == "enrolling":
             return fit(f"SAY {v.enroll_name().upper()}", 18), v.deaf_line(now) or v.enroll_line(), CYAN
         if self.t.dictating() and mode != "speaking":
@@ -25817,7 +26029,7 @@ class HUD:
             lines[-1].append((f, x, cw))
             x += cw + px(4)
         more = px(18) * len(lines) + px(34) if fams else 0
-        self.card(c, y, px(228) + more, w, "03", "HER TWO BRAINS", CYAN)
+        self.card(c, y, px(258) + more, w, "03", "HER TWO BRAINS", CYAN)
         cw2 = (w - 2 * m - px(30)) / 2
         web, apps = "in my browser" if self.cfg.get("browser") else "click to connect", self.t.ai_have()
         caption = {"hybrid": "she picks the best one", "zehen": "your API key only", "chatgpt": web, "gemini": web,
@@ -25879,7 +26091,10 @@ class HUD:
                          tags=f"ai_brain_{i}")
             c.create_text(bx + bw_ / 2, ry + px(15), text=label, fill=CYAN if i == cur else SUB,
                           font=self.mono(8, True), tags=f"ai_brain_{i}")
-        y += px(236)
+        ry, live = ry + px(30), self.t._project_live()
+        self.row(c, ry, w, "Project", fit(live["name"], 26) if live else "none yet: choose one, or ask for one", "ai_project")
+        self.button(c, x1 - px(74), ry + px(5), x1, ry + px(25), "CHOOSE", "ai_project", CYAN)
+        y += px(266)
 
         n_mem = len(self.t.memory)
         self.card(c, y, px(120 if self._agy_here else 150), w, "04", "MEMORY & REPLIES", GREEN, f"{n_mem} TURNS SAVED" if n_mem else "MEMORY ON")
@@ -26039,6 +26254,15 @@ class HUD:
     def _cycle_model(self):
         opts, cur = ["auto", *self._models()], self.cfg.get("ai_model", "auto")
         self._set_cfg("ai_model", opts[(opts.index(cur) + 1) % len(opts)] if cur in opts else "auto")
+
+    def _choose_project(self):
+        """The folder of the project she works on, chosen in Windows' own window."""
+        from tkinter import filedialog
+        live = self.t._project_live()
+        at = filedialog.askdirectory(parent=self.panel, title="Which project shall I work on?", mustexist=True,
+                                     initialdir=str(Path(live["dir"]).parent if live else Path.home()))
+        if at:
+            self.t._say(self.t.choose_project(at))
 
     def _pick_big(self, family=None, level=None):
         """A model chip or a thinking level under BIG JOBS: her commands to that app use it from the next job on."""
@@ -28314,7 +28538,7 @@ def selftest():
         globals()["chat"] = real_chat
     assert run_powershell("Write-Output hello") == "hello"
     fake = SimpleNamespace(tokenizer=SimpleNamespace(phonemize=lambda t, lang: f"<{lang}:{t.strip()}>"))
-    assert tts_phonemes(fake, "I'm नूर. Say Zehen!") == "<en-us:I'm> nˈʊɹ <en-us:. Say> <hi:ज़ेहेन> <en-us:!>"
+    assert tts_phonemes(fake, "I'm नूर. Say Zehen!") == f"<en-us:I'm {HER_NAME_EN}. Say> <hi:ज़ेहेन> <en-us:!>"
     assert SECRET_NAME.search("hey nur") and SECRET_NAME.search("is your name nour") and not SECRET_NAME.search("tour journal")
     assert run_powershell("Start-Sleep 5", timeout=1).startswith("(timed out")
     assert llm_endpoint({}) is None or os.environ.get("ZEHEN_API_KEY")
@@ -28917,6 +29141,17 @@ def selftest():
             return lambda *a, **k: k.get("text") and self.words.append(k["text"])
     card = HUD.__new__(HUD)
     card.s, card.W, card._ease, card._easing, card._moving, card.t = 1.0, 1920, {}, False, False, lt
+    lt.steps, lt.steps_at = seven, 99.0
+    assert card.draw_steps(_Canvas(), 50, 99.0) == 50 and card.draw_steps(_Canvas(), 50, 99.5) == 50  # never by itself: a tap of Ctrl shows it
+    lt.steps, lt._asked_at = [{"text": "Building it", "state": "doing"}], 200.0  # a job begins: shown for three seconds, then away
+    seen = []
+    for i in range(300):
+        cv = _Canvas()
+        card.draw_steps(cv, 50, 200.0 + i / 60)
+        seen.append("Building it" in cv.words)
+    assert any(seen[20:170]) and not any(seen[230:]), seen
+    card._ease.clear()
+    lt.steps, card.show_steps, card._steps_busy = [], True, -99.0
     assert card.draw_steps(_Canvas(), 50, 99.0) == 50  # one step: no list
     lt.steps, lt.steps_at, ys = seven, 100.0, []
     for i in range(60):  # it grows out of nothing and settles

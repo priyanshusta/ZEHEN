@@ -222,7 +222,15 @@ def test_no_key_the_ai_you_connected_plans_pc_tasks():
             assert {a[0] for a in ASKED} == {"gemini"} and t.did == [("open_app", "Notepad")], (route, [a[0] for a in ASKED], t.did, t.shown)
     t = tracker({"ai_route": "hybrid", "browser": True, **KEY}, site)
     ask(t, "get me my plain text writing thing going please")
-    assert ASKED[0][0] == "own"  # a key works: quicker, so it still plans
+    assert ASKED[0][0] == "own"  # none picked, and a key works: it plans
+    t = tracker({"ai_route": "gemini", "browser": True, **KEY}, site)
+    t.apps = [("Notepad", "n")]
+    ask(t, "get me my plain text writing thing going please")
+    assert {a[0] for a in ASKED} == {"gemini"} and t.did == [("open_app", "Notepad")]  # one picked: it does the work, not your key
+    t = tracker({"ai_route": "gemini", "browser": True, **KEY})
+    assert t._chat([{"role": "user", "content": "x"}]) == "Hello from the web." and [a[0] for a in ASKED] == ["gemini"]
+    t = tracker({"ai_route": "gemini", "browser": True, **KEY}, closed)
+    assert t._chat([{"role": "user", "content": "x"}]) and [a[0] for a in ASKED] == ["gemini", "own"]  # stuck: then your key
     t = tracker({"ai_route": "hybrid", "browser": True}, closed, local=True)
     ask(t, "get me my plain text writing thing going please")
     assert [a[0] for a in ASKED] == ["gemini", "own"], ASKED  # the browser fails: her offline brain goes on

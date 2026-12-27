@@ -101,8 +101,10 @@ What ZEHEN does with one sentence, who does the thinking, and what it needs. Ask
 | "Open Blender and make a realistic mountain" | A real 3D scene opens in Blender: ridges, rock, snow, fir trees, sky and camera | [Blender](https://www.blender.org) (free) |
 | "Make two men fighting in a boxing ring with people watching" | Whole, moving people (they walk, run, wave, dance, fight, sit) and animals, never loose parts | The same |
 | "Animate a rocket launch", then "make it red and add big fire" | It plays in Blender; each change is made in the scene you have open and shown through its camera | The same |
-| "Make a folder called shop and start a website project" | Antigravity or Claude Code writes the files in the new folder, she runs it, sends errors back to be fixed, and opens the result | Antigravity, or Claude Code, or a free key. Python or Node to run programs |
+| "Make a folder called shop and start a website project" | Antigravity or Claude Code writes the files unseen in the background, she runs it, sends errors back to be fixed, and opens the result, in about a minute | Antigravity, or Claude Code, or a free key. Python or Node to run programs |
 | "Add a contact page", "what's the output?", "run it again" | The project you have open is changed, run and shown again | The same |
+| "Switch to my bakery project", "what are my projects?", "undo that" | Any project folder on your PC, by name or with CHOOSE in the AI APPS tab; a change can be taken back whole | The same |
+| "Do it again", "stop" | The last job once more, whole; or it ends at once, and the pill says so | Nothing more |
 | "Draft a nice message to Mom that I'll be late" | She opens the chat, writes it, reads it to you and waits. "Make it shorter", "add that I'm sorry", then "send it" | WhatsApp for Windows |
 | "Write an email to Rahul about leave tomorrow" | The same, in Gmail or Outlook | His address, told to her once |
 | "Call Mom", "send an SMS to Dad", "call Dad on my phone" | WhatsApp, or your own phone through Windows Phone Link. She asks before she calls or sends | Phone Link for SMS and phone calls |

@@ -9,7 +9,7 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   pictures, and an app for big jobs (Antigravity or Claude) for code, projects and Blender, with its real models and
   thinking levels under it. ZEHEN only leaves everything to your key. One that gets stuck hands over to the next.
 - Projects by voice: "make a folder called shop and start a website project". Antigravity (through `agy`) or Claude Code
-  writes the files in the new folder while it is open in front of you; she runs it, gives an error back to be fixed, and
+  writes the files in the background, with no window of theirs on your screen; she runs it, gives an error back to be fixed, and
   shows and says what came out. "Add a contact page", "run it again" and "what's the output?" go on with it. A program that
   could delete files or needs a download waits for your yes.
 - Real pictures: "paint a lion under a tree" is made by Gemini's or ChatGPT's own image maker, opened in Paint and kept in
@@ -42,6 +42,14 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 - Gemini's answers froze half way: Chrome stops drawing a minimized window. Her browser now stays awake while she reads.
 - "Open Blender and make..." went to the AI you picked as a chat instead of to Blender, and changes to an open scene too.
 - A sign-in window left open, a refusal or a hung answer ended the request. She now does it with the next brain she has.
+- A job you stop ends at once and the pill says "Stopped": it stayed on "Building it". One that fails says so too.
+- "Switch to my bakery project" or CHOOSE in the AI APPS tab: she works on any project folder of yours. "Undo that" takes
+  her last change to it back, file by file, and never deletes one of yours.
+- Two checks of Antigravity at once no longer end in typing into its window; with its command here, it is never touched.
+- "Do it again", "try again" or "what I said to build, do that" does your last job again, whole.
+- The line with her steps shows only when you tap Ctrl; the pill counts the seconds of a long job.
+- With a quick brain picked, it plans your PC's tasks and does the research, not your key.
+- "In my shop folder make a game" is a project too, in that folder; a game or page comes as one file, in about a minute.
 - The pill says what she is doing ("Building it", "Painting it"), not which AI she asks.
 - After "say send it, or cancel" she listens for your answer without her name.
 - Real voices were refused while learning a name: the check of their sound had been set on computer voices.

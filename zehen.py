@@ -709,7 +709,7 @@ TUTORIAL = [("mic", 0.0, "Can I hear you? 🎙", "Say anything. I listen on this
             ("three", HOLD_S, "Three fingers up, hold ✍", "The writing pad: pinch and write, it types for you."),
             ("enroll", 0.0, "Teach me your voice 🎙", "Say “Zehen” three times, with a short pause between."),
             ("voice", 0.0, "Say “Zehen” 🎙", "Then ask: “open Notepad”. It does it, then answers out loud."),
-            ("brain", 0.0, "Pick a brain for me 🧠", "A free key makes me much smarter. You can change it any time.")]
+            ("brain", 0.0, "Pick a brain for me 🧠", "A free key makes me much smarter.")]
 KEY_ROWS = ["1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM",
             ["ESC", "TAB", "CAPS", "SPACE", "BACK", "ENTER", "WIN", "✕"]]
 SPECIAL = {"SPACE": "space", "BACK": "backspace", "ENTER": "enter", "ESC": "esc", "TAB": "tab",
@@ -21447,6 +21447,7 @@ class HUD:
             ("set_glow", self._toggle_glow),
             ("set_glow_preview", self._preview_glow),
             ("set_voice", self._cycle_voice),
+            ("set_talkkey", lambda: self._set_cfg("talk_key", not self.cfg.get("talk_key", True))),
             ("set_check", lambda: threading.Thread(target=lambda: self.t._tell("check yourself", self.t.check_self()), daemon=True).start()),
             ("set_voice_test", lambda: self.t.voice and self.t.voice.say(f"Hi, I'm {HER_NAME}. Ready when you are.")),
             ("set_speed", self._cycle_speed),
@@ -23545,8 +23546,8 @@ class HUD:
 
         # 01 · BRAIN
         ep, saved = llm_endpoint(self.t.cfg), self.t.cfg.get("llm", {})
-        prov = (provider_of(ep[2], saved) or "Custom") if ep else "Offline"
-        mdl = ep[1].split("/")[-1][:20] if ep else "Qwen3 1.7B · on this PC"
+        prov = (provider_of(ep[2], saved) or "Custom") if ep else "Offline" if LOCAL_FILE.exists() else "No brain yet"
+        mdl = ep[1].split("/")[-1][:20] if ep else "Qwen3 1.7B · on this PC" if LOCAL_FILE.exists() else "simple jobs only, no AI yet"
         self.card(c, y, px(64), w, "01", "BRAIN & KEY", GREEN if ep else AMBER)
         c.create_text(m + px(14), y + px(36), text=prov, anchor="w", fill=GREEN if ep else TEXT, font=self.font(12, True))
         c.create_text(m + px(14), y + px(51), text=mdl, anchor="w", fill=SUB, font=self.mono(8))
@@ -23589,9 +23590,9 @@ class HUD:
                           font=self.mono(8, True), tags=f"set_speed_{i}")
         ry += px(30)
         mode = self.cfg.get("speak_back", "smart")
-        self.row(c, ry, w, "Speak back", {"off": "silent; asks only before risky actions",
-                                          "smart": "answers questions; tasks done quietly",
-                                          "always": "replies out loud to everything"}[mode])
+        self.row(c, ry, w, "Speak back", {"off": "silent, unless risky",  # (short: the switch is beside it)
+                                          "smart": "answers; works quietly",
+                                          "always": "says everything"}[mode])
         cur = next(i for i, (m, _) in enumerate(SPEAK_MODES) if m == mode)
         bw_, bx0 = px(52), x1 - px(52) * len(SPEAK_MODES)
         self.cut(bx0, ry + px(5), x1, ry + px(25), px(5), fill="#061219", outline=HAIR)
@@ -23621,7 +23622,7 @@ class HUD:
         y += px(188)
 
         # 04 · CONTROLS
-        self.card(c, y, px(180), w, "04", "CONTROLS", GREEN, "CHECK HER ▸", "set_check")
+        self.card(c, y, px(210), w, "04", "CONTROLS", GREEN, "CHECK HER ▸", "set_check")
         tov_ok = bool(self.t.voice and self.t.voice.aec)
         ry = y + px(26)
         for tag, label, hint, on, ok in (
@@ -23631,12 +23632,13 @@ class HUD:
                  not self.cfg.get("no_follow_up", False), True),
                 ("set_hindi", "Hindi hearing", "Hindi & Hinglish · 480 MB, only if on" if not hindi_ready() else
                  "Hindi & Hinglish understood", self.cfg.get("hindi", hindi_ready()), True),
+                ("set_talkkey", "Talk key", "Right Ctrl: tap to talk, hold to dictate", self.cfg.get("talk_key", True), True),
                 ("set_talkover", "Talk over her", "any speech interrupts; off: only \"Hey Zehen\"" if tov_ok else "needs the livekit package",
                  self.cfg.get("talk_over", False), tov_ok)):
             hov = self.row(c, ry, w, label, hint, tag)
             self.switch(c, x1, ry + px(15), on, tag, ok, hov)
             ry += px(30)
-        return y + px(190)
+        return y + px(220)
 
     def draw_ai(self, c, y, w, now):
         """AI APPS: 01 live background connection, user plan, active model & quota limits · 02 routing · 03 memory & replies.
@@ -23646,7 +23648,7 @@ class HUD:
         if now - self._ai_at > 1.5:  # lightweight window/tray presence check every 1.5 s
             have = ai_apps(self.t.apps)
             self._ai_cache = {k: ("open" if app_window(a["exe"]) else "tray" if app_any_window(a["exe"])
-                                  else "installed" if k in have else "")
+                                  else "installed" if k in have or k == "antigravity" and agy_exe() else "")
                               for k, a in AI_APPS.items()}
             self._ai_at = now
         job = self.t.ai_job
@@ -23727,9 +23729,9 @@ class HUD:
                "zehen": "say \"ask Claude…\" or \"ask ChatGPT…\""}[route]
         c.create_text(w / 2, y + px(156), text=how, fill=SUB, font=self.mono(7))
         ry, bm = y + px(164), self.cfg.get("ai_brain", "asked")
-        self.row(c, ry, w, "Works your PC", {"off": "the apps only answer; ZEHEN does PC tasks",
-                                             "asked": "\"ask Claude to open…\": it plans, ZEHEN does it",
-                                             "always": "every PC task planned by your app, checked by screenshot"}[bm])
+        self.row(c, ry, w, "Works your PC", {"off": "the apps only answer",
+                                             "asked": "it plans, ZEHEN does it",
+                                             "always": "it plans every PC task"}[bm])
         cur = next(i for i, (k, _) in enumerate(BRAIN_MODES) if k == bm)
         bw_, bx0 = px(50), x1 - px(50) * len(BRAIN_MODES)
         self.cut(bx0, ry + px(5), x1, ry + px(25), px(5), fill="#061219", outline=HAIR)
@@ -23760,8 +23762,8 @@ class HUD:
         model, known = self.cfg.get("ai_model", "auto"), self._models()
         tier = model if model in ("auto", "fast", "best") else ""
         pick = (known[pick_model(known, tier)] if tier in ("fast", "best") and known else model if not tier else "")
-        self.row(c, ry, w, "Model", {"auto": "Low for questions, High for code (saves your plan)",
-                                     "fast": "Low: the app's quickest model", "best": "High: the app's strongest model"}.get(
+        self.row(c, ry, w, "Model", {"auto": "Low: questions · High: code",
+                                     "fast": "the app's quickest", "best": "the app's strongest"}.get(
                                          tier, "a model you picked") + (f" · {fit(pick, 22)}" if pick else ""))
         cur = next((i for i, (k, _) in enumerate(MODEL_MODES) if k == tier), None)
         bw_, bx0 = px(44), x1 - px(44) * len(MODEL_MODES)
@@ -24070,7 +24072,7 @@ class HUD:
                                fill=AMBER, outline="", state="disabled")
         used = h + px(8)
         ep, saved = llm_endpoint(self.t.cfg), self.t.cfg.get("llm", {})
-        brain = ("Offline brain" if not ep else
+        brain = (("Offline brain" if LOCAL_FILE.exists() else "No brain yet") if not ep else
                  f"{provider_of(ep[2], saved) or 'Custom'} key" + (" verified" if saved.get("verified") else ""))
         if ep and BRAIN_NOW["why"]:  # your first choice couldn't: who answers, and why
             brain = f"{BRAIN_NOW['name']} for now: {BRAIN_NOW['why'].split('(')[0].strip()}"

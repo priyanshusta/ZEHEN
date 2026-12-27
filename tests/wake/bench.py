@@ -22,8 +22,8 @@ CONDS = env("CONDS", ["clean", "room", "far", "tv"])
 
 # --- sandbox: nothing of the user's is read or written, and no key exists -----------------------------------------
 TMP = pathlib.Path(tempfile.mkdtemp())
+z.keep_out(TMP)  # never your own settings, memory or voice samples
 z.CONFIG = TMP / "cfg.json"
-z.WAKE_FILE, z.WAKE_NAMES = TMP / "wake.npz", TMP / "wake_names.json"  # never your own voice samples
 REAL_DATA = z.DATA
 import shutil
 if (z.KWS_DIR).exists():

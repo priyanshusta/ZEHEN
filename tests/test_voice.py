@@ -19,8 +19,8 @@ import zehen as z  # noqa: E402
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="zehen-test-"))
 CLIPS = pathlib.Path(tempfile.gettempdir()) / "zehen-test-clips"  # her own voice engine makes them once
+z.keep_out(TMP)  # never your own settings, memory or voice samples
 z.CONFIG, REAL_DATA, z.save_config = TMP / "c.json", z.DATA, lambda cfg, plain=False: None
-z.WAKE_FILE, z.WAKE_NAMES = TMP / "wake.npz", TMP / "wake_names.json"  # never your own voice samples
 z.whisper = lambda cfg, pcm: ""  # no cloud
 engine = z.tts_engine
 

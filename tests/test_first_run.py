@@ -239,7 +239,7 @@ def test_check_yourself():
         z.verify_key = lambda *a, **k: {"ok": False, "message": "That key was turned down."}
         gone, t.voice.state, t.voice.error = [1], "off", "no microphone found"
         said = t._agent("run a self check please")
-        assert said.startswith("I can't hear you: no microphone found; I'm fetching what was missing: her voice") and "Groq doesn't: That key" in said, said
+        assert said.startswith("I can't hear you: no microphone found; I'm fetching what was missing: her voice") and "That key was turned down" in said, said
         assert started == [1]
         gone, t.cfg, t.voice.state = [], {}, "idle"
         assert "no brain for hard questions yet" in t._agent("are you working")

@@ -40,7 +40,15 @@ def show(ok, name, s, more=""):
     return ok
 
 
+def yours():
+    """Your own settings, memory and voice files, as they are now: no test may ever change one."""
+    home = Path.home()
+    files = [*home.glob(".zehen.*"), *(f for f in (home / ".zehen").glob("*") if f.suffix in (".json", ".npz", ".txt", ".html", ".key"))]
+    return {f.name: (f.stat().st_mtime_ns, f.stat().st_size) for f in files if f.is_file()}
+
+
 def quick():
+    before = yours()
     fine = True
     code, out, s = run([sys.executable, "-m", "pyflakes", "zehen.py"], 120)
     n = len([x for x in out.splitlines() if x.strip()])
@@ -51,6 +59,9 @@ def quick():
     with cf.ThreadPoolExecutor(3) as ex:  # a few at a time: they are timed like a user's PC
         for f, (ok, oks, out, s) in zip(tests, ex.map(script, tests)):
             fine &= show(ok, f.stem[5:].replace("_", " "), s, f"{len(oks)} checks" if ok else "\n" + out[-1500:])
+    after = yours()
+    touched = sorted(k for k in {*before, *after} if before.get(k) != after.get(k))
+    fine &= show(not touched, "your own files untouched", 0, f"{len(before)} files" if not touched else "CHANGED: " + ", ".join(touched))
     return fine
 
 

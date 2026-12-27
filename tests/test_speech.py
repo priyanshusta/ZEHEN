@@ -92,6 +92,17 @@ def test_her_answers_keep_every_character():
         z.Tracker, z.chat = t, real
 
 
+def test_a_look_at_the_page_is_read_before_she_answers():
+    """"Here's the weather:" together with reading the screen isn't an answer yet: she reads it, then says it."""
+    plans, seen, real = [{"say": "Here's the weather:", "do": [{"read_screen": ""}], "done": True}, {"say": "31 degrees and sunny.", "do": [], "done": True}], [], (z.chat, z.screen_text)
+    t = agent("")
+    z.chat, z.screen_text = lambda cfg, msgs, note=None: (seen.append(str(msgs[-1]["content"])), z.json.dumps(plans.pop(0)))[1], lambda n=0: "Mumbai 31\u00b0C sunny"
+    try:
+        assert t._agent("is it hot in mumbai today, look at this page") == "31 degrees and sunny." and "Mumbai 31" in seen[1]
+    finally:
+        z.chat, z.screen_text = real
+
+
 def test_after_you_confirm():
     """"Done." or "That didn't work.": never the command's output."""
     t = z.Tracker(None, {}, start=False)

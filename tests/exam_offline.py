@@ -11,6 +11,8 @@ sys.argv = sys.argv[:1]
 sys.stdout.reconfigure(encoding="utf-8")
 import zehen as z  # noqa: E402
 
+z.keep_out(__import__("tempfile").mkdtemp())  # never your own settings or memory
+
 z.save_config = lambda cfg, plain=False: None
 if model:
     z.LOCAL_FILE = model

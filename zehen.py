@@ -1951,6 +1951,7 @@ def kws_tokens(text, pieces):
 
 
 WAKE_FILE = DATA / "wake.npz"  # your own three samples of your wake phrase
+MEMORY_FILE = DATA / "memory.json"  # the last few things you talked about
 WAKE_NAMES = DATA / "wake_names.json"  # {"raju": {"made": [spellings], "own": [spellings]}}: see learn_wake_name
 _INDIAN = [("ɹ", "r"), ("ɾ", "ɖ"), ("eɪ", "eː"), ("oʊ", "oː"), ("θ", "t"), ("ð", "d"), ("w", "ʋ"), ("v", "ʋ"), ("t", "ʈ"), ("d", "ɖ"),
            ("ɑː", "aː"), ("æ", "ɛ"), ("ɐ", "ə"), ("ɚ", "ər"), ("ɜː", "ər"), ("ʌ", "ə")]
@@ -5308,6 +5309,25 @@ def app_windows_named(name):
 _BROWSER_NAMES = ("chrome", "google chrome", "edge", "microsoft edge", "firefox", "mozilla firefox", "brave", "opera", "vivaldi")
 
 
+# the time and the date, however they are asked: from the PC's clock, never from an AI (one made up "10:30 AM")
+TIME_ASK = re.compile(
+    r"(?:(?:so|and|can you|could you|do you know|you know|just|also) )*(?:(?:tell|give|show) (?:me )?|what(?: is|'s|s)? |say |check |see )?(?:what )?"
+    r"(?:the |your )?(?:current |exact |local |right )?time(?: is it| it is| is)?(?: (?:now|right now|right|today|here|currently|at the moment))*"
+    r"|(?:(?:abhi|zara|batao|mujhe|bolo) )*(?:(?:time|samay|waqt) (?:kya|kitna)|(?:kya|kitna) (?:time|samay|waqt))(?: (?:hua|ho raha|ho gaya|hai|abhi|batao))*"
+    r"|(?:abhi )?kitne baje(?: (?:hai|hain|hue|gaye|abhi))*")
+DATE_ASK = re.compile(
+    r"(?:(?:so|and|can you|could you|do you know|just) )*(?:(?:tell|give) (?:me )?|what(?: is|'s|s)? |which |check )?(?:the )?(?:(?:today's|todays|current) )?"
+    r"(?:date|day)(?: is it| it is| is)?(?: (?:today|now|right now|right|of today))*|what(?: is|'s|s) today|today's date"
+    r"|aaj (?:(?:kya|kaun|kaunsa|kaunsi|konsa|konsi|si|sa) )*(?:date|day|din|tarikh|tareekh)(?: (?:kya|hai|batao))*")
+NOW_WORDS = re.compile(r"\b(?:times?|clock|dates?|days?|today|tonight|tomorrow|yesterday|weeks?|months?|years?|old|age|birthday|until|left|"
+                       r"baje|samay|aaj|kal|din|tarikh)\b|समय|टाइम|बजे|आज|कल|तारीख|दिन", re.I)
+
+
+def right_now():
+    """The date and time, for a brain: it has no clock of its own, and makes one up."""
+    return time.strftime("It is now %I:%M %p on %A, %d %B %Y.").replace("now 0", "now ")
+
+
 def _quick_one(t, text, apps, guides=()):
     """One everyday command, already lower-cased and cleaned: (what to show, [actions]) or None."""
     if guides and (hit := guide_key(t, guides)):  # the app in front's own key: "new slide", "make it bold"
@@ -5364,11 +5384,9 @@ def _quick_one(t, text, apps, guides=()):
             m[1], re.I):  # "type hello" is quick; "write a note in notepad" needs the AI
         words, send = split_send(m[1])
         return ("Typing and sending", [{"type": words}, {"send": ""}]) if send else ("Typing", [{"type": words}])
-    if t in ("what time is it", "what's the time", "whats the time", "what is the time", "tell me the time", "the time",
-             "current time", "time"):
+    if TIME_ASK.fullmatch(t):
         return time.strftime("It's %I:%M %p.").replace("It's 0", "It's "), []  # an answer, not an action
-    if t in ("what is the date", "what's the date", "whats the date", "what day is it", "what is today's date",
-             "today's date", "what is the day today", "what's today", "what day is today"):
+    if DATE_ASK.fullmatch(t):
         return time.strftime("Today is %A, %B %d.").replace(" 0", " "), []
     if re.fullmatch(r"(?:what is |what's |tell me )?(?:the |my )?battery(?: level| percentage| status)?|"
                     r"how much battery(?: do i have| is left)?(?: now)?", t):
@@ -5599,7 +5617,8 @@ def small_messages(messages, room=SMALL_ROOM - 340):
                 told = [x for x in lines if x.startswith("The user told you to remember:")]
                 before = [x for x in lines if x.startswith("Earlier: ")][-1:] if re.search(
                     r"\b(?:that|it|this|same|again|those|them|usko|isko|wahi|phir)\b", ask, re.I) else []
-                m["content"] = "\n".join(x for x in (was.get("screen") or "", *told, *before, ask) if x)
+                now = f"({right_now()})" if NOW_WORDS.search(ask) else ""
+                m["content"] = "\n".join(x for x in (was.get("screen") or "", *told, *before, now, ask) if x)
         room -= sum(_tokens(m["content"]) for m in SMALL_SHOTS)
     size = lambda: sum(_tokens(m["content"]) for m in msgs)
     first = 2 if msgs[0]["role"] == "system" else 1  # the instructions and the request
@@ -12099,9 +12118,9 @@ class Voice:
         threading.Thread(target=self.speak, args=(text,), daemon=True).start()
 
     def _prewarm(self):
-        if ep := llm_endpoint(self.cfg):  # the cloud's connection opens while you talk (its handshake, off the wait)
-            threading.Thread(target=net_warm, args=(ep[0],), daemon=True).start()
-        else:
+        if (ep := llm_endpoint(self.cfg)) and not (net_blocked(ep[0]) or net_down(ep[0])):  # the cloud's connection opens
+            threading.Thread(target=net_warm, args=(ep[0],), daemon=True).start()  # while you talk (its handshake, off the wait)
+        else:  # no key, or its service can't be reached: her own brain wakes up meanwhile
             threading.Thread(target=warm_local, daemon=True).start()
         cloud = cloud_ears(self.cfg) and not _NET_BLOCKED  # turned away once: the PC's ear stands by as well
         for load in ((tts_engine,) if cloud else (lambda: local_ear(self.cfg), tts_engine)):
@@ -12919,7 +12938,9 @@ class Voice:
             except Exception:
                 heard = ""
         self.hearing_at = 0.0  # heard: from here on she is working out what to do
+        trace("heard:", repr(heard), f"| {speech_s:.1f} s of speech | quick ear", repr(small))
         if heard and len(heard.split()) > max(5, speech_s * 5):  # 10 words from 0.7 s of "Zehen": made up
+            trace("dropped: too many words for so little speech")
             self.state = "idle"
             return
         if os.environ.get("ZEHEN_DEBUG"):
@@ -12942,14 +12963,17 @@ class Voice:
         if heard:
             cleaned, matched_wake = named_as
             if not manual and phrase and confirm and not matched_wake and speech_s < 0.9:
+                trace("dropped: too short, and not the name")
                 self.state = "idle"
                 return
             if matched_wake and not cleaned.strip():
+                trace("only the name: listening for the request")
                 self.state = "idle"  # only "Hey Zehen" / "Wake up": never sent on as if it were a request
                 self.follow = not manual  # listen straight away for what you say next
                 return
             text = cleaned or heard
         if is_hallucination(text, speech_s):
+            trace("dropped: a phrase ears make up from noise:", repr(text))
             self.state = "idle"
             return
         if sounds_foreign(text):
@@ -12965,6 +12989,7 @@ class Voice:
             self.heard, self.heard_at = text.strip(), time.monotonic()
             reply = self._work(text.strip(), model, q)
             if speak_back(self.cfg.get("speak_back", "smart"), text, reply):
+                self.note(reply)  # shown as well: your sound may be off
                 self.say(reply)
             elif reply:  # done in silence: the pill shows what happened
                 self.note("✓ " + reply)
@@ -13534,7 +13559,7 @@ class Tracker:
     @staticmethod
     def _load_memory():
         try:
-            items = json.loads((DATA / "memory.json").read_text(encoding="utf-8"))
+            items = json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
             return [str(x) for x in items if x and not MEMORY_JUNK.search(str(x))][-8:] if isinstance(items, list) else []
         except Exception:
             return []
@@ -13546,7 +13571,7 @@ class Tracker:
         self.memory = (self.memory + [f"{ask_s} => {ans_s}"])[-8:]
         try:
             DATA.mkdir(exist_ok=True)
-            (DATA / "memory.json").write_text(json.dumps(self.memory, ensure_ascii=False), encoding="utf-8")
+            MEMORY_FILE.write_text(json.dumps(self.memory, ensure_ascii=False), encoding="utf-8")
         except Exception:
             pass
 
@@ -13996,7 +14021,7 @@ class Tracker:
             llm = self.cfg.get("llm", {})
             name = provider_of(ep[2], llm) or "your AI service"
             r = verify_key(ep[2], name if name in PROVIDER_DEFAULTS else "Custom", ep[0], ep[1])
-            good.append(f"{name} answers") if r["ok"] else bad.append(f"{name} doesn't: {r['message'].rstrip('.')}")
+            good.append(f"{name} answers") if r["ok"] else bad.append(r["message"].rstrip("."))
         elif whole(LOCAL_FILE) and _llama_ready():
             good.append("my offline brain is ready")
         else:
@@ -14101,6 +14126,7 @@ class Tracker:
             if v and v.state == "thinking":
                 v.state = "idle"
         if v and speak_back(self.cfg.get("speak_back", "smart"), text, reply):
+            self._say(reply)  # shown as well: your sound may be off
             v.say(reply)
         elif reply:
             self._say("✓ " + reply)
@@ -14589,7 +14615,7 @@ class Tracker:
                    + known + guide + f"Task: {text}")
             self._brain_look = bool(SCREEN_ASK.search(fold(text)) or LOOK_Q.search(fold(text)))  # about the screen
         else:
-            ask = (f"Installed apps: {', '.join(n for n, _ in self.apps[:80])}\nOpen windows: {windows}\n{screen}{earlier}{known}{guide}"
+            ask = (f"{right_now()}\nInstalled apps: {', '.join(n for n, _ in self.apps[:80])}\nOpen windows: {windows}\n{screen}{earlier}{known}{guide}"
                    + (f"Another transcript of the same audio: {alts[0]}\n" if alts else "") + missed
                    + ASKED + text)
         msgs = [{"role": "system", "content": ASK_SYSTEM},
@@ -14670,6 +14696,9 @@ class Tracker:
                     self._brain_look = True  # it missed this round: next round the app sees the screen to fix it
                 if acts and len(failed) == failed_before and failed:
                     failed.clear()  # this round worked: the earlier miss was recovered, so it isn't the answer
+                if (done and step_i < MAX_STEPS - 1 and not failed and not self.stop_now.is_set()
+                        and any(k in ("read_screen", "ui_list", "ui_map") for k in (acts[-1] if acts else {}))):
+                    done = False  # "Here's the weather:" and a look at the page, in one go: it still has to read it
                 if done and step_ui_miss and recoveries < 1 and step_i < MAX_STEPS - 1:
                     recoveries += 1
                     failed.clear()
@@ -15467,7 +15496,7 @@ class Tracker:
                 save_facts([])
                 self.cfg.pop("ai_threads", None)
                 save_config(self.cfg)
-                for f in (DATA / "memory.json", KNOW_FILE):
+                for f in (MEMORY_FILE, KNOW_FILE):
                     with contextlib.suppress(OSError):
                         f.unlink()
                 return "Done. I've forgotten our conversations and what you asked me to remember. Your contacts and reminders are still saved."
@@ -22539,11 +22568,11 @@ class HUD:
         - 5 seconds on (BUDDY_PAUSE_S): its acts, one after another with a short rest between (a book, bubbles, a
           song, juggling, bubble gum, a seedling...), never the same twice running;
         - 20 to 40 seconds (BUDDY_AWAY_S, a new pick each time) without a word to her, nothing full screen: it
-          finishes its act and splits in two; first he tries one of his big ones on her (mv_showoff: dealt like
-          a deck, a different one each time), then the pair play: a game, really played, round after round with the same
+          finishes its act and splits in two; if it is hours since he last did (_impress), he tries one of his big
+          ones on her first (mv_showoff: dealt like a deck, a different one each time). Then the pair play: a game, really played, round after round with the same
           ball (_ROUNDS: a whole over of cricket, a penalty shoot-out, rally after rally), each round on from where
           the last one left off, its kit (the bat and stumps, the goal, the table) out from the first to the last;
-          then a break (a high five, his tries to impress her, hide and seek all over the screen...), and between
+          then a break (a high five, hide and seek all over the screen, a seesaw...), and between
           each they chat; every game comes up before any comes again, and every outcome in turn (a six that he
           fetches from across the screen, then bowled...), and they feel it: the winner's joy, the loser's sulk.
           Ten minutes on they settle down: quiet acts, long rests;
@@ -22583,14 +22612,14 @@ class HUD:
             elif L["duo"]:  # a game played a good while, then a break; ten minutes on, quiet reading
                 n = L["games"]
                 L["games"] += 1
-                name = ("showoff" if n == 0 and not tired else  # first, he tries one of his big ones on her
+                name = (self._impress() if n == 0 and not tired else  # first, he tries one of his big ones on her
                         self._deck("rest", self._RESTFUL) if tired else
                         self._deck("breaks", self._BREAKS) if n % 2 == 0 else self._deck("games", self._GAMES))
                 left = random.randint(*self._ROUNDS.get(name, (1, 1))) - 1
                 cur = self._life_go(L, now, "duo", name=name, more=left > 0)
                 L["match"] = {"name": name, "left": left, "kit": cur[4]}  # the same ball all game
-            elif L["away"]:
-                L["games"], L["match"] = 0, None
+            elif L["away"]:  # split again before he has rested from impressing her: they simply play
+                L["games"], L["match"] = 0 if self._impress_due() else 1, None
                 cur = self._life_go(L, now, "split")
             elif now - L["busy_at"] >= BUDDY_PAUSE_S:  # a while since you used her: its acts, one after another
                 cur = self._life_go(L, now, "solo", name=self._deck("pause", self._PAUSE))
@@ -22649,13 +22678,29 @@ class HUD:
     _FIDGETS = ("look around", "yawn")  # while you work: small and in place
     _PAUSE = ("read", "bubble", "sing", "juggle", "firefly", "count stars", "balloon", "gum", "plant")  # calm ones
     _GAMES = ("cricket", "football", "balloon pop", "tug of war", "ping-pong", "basketball", "keepy-uppy", "catch")
-    _BREAKS = ("reading together", "high five", "bubble pass", "hide and seek", "impress", "seesaw", "leapfrog")
+    _BREAKS = ("reading together", "high five", "bubble pass", "hide and seek", "seesaw", "leapfrog")
+    _IMPRESS = ("showoff", "showoff", "showoff", "impress")  # to win her over: now and then a small try instead of a big one
+    IMPRESS_REST = (3.0, 6.0)  # hours until the next: every time they split, it was a show, not a feeling
     _RESTFUL = ("reading together", "bubble pass")  # away a long while: quiet ones, long rests
     _ROUNDS = {"cricket": (6, 6), "football": (5, 5), "catch": (5, 7), "ping-pong": (6, 9), "basketball": (4, 6),
                "keepy-uppy": (4, 6), "balloon pop": (3, 4), "tug of war": (3, 3)}  # an over, a shoot-out, best of 3...
     _WORK = ("laptop", "gum", "notes", "plant")  # while she thinks: dealt at random, never twice running
     _TAPS = _PAUSE + _FIDGETS + ("hops", "dance", "head ball", "kick", "star catch", "slide", "sneeze", "fluff shake",
                                  "peek", "turn around", "jelly", "big jump")  # you tapped it: anything goes
+
+    def _impress_due(self):
+        """Is it time he tried to impress her again? The next time is kept with your settings, so a restart isn't a new
+        show. (One further off than the longest rest: the PC's clock was put back.)"""
+        left = getattr(self, "cfg", {}).get("impress_next", 0) - time.time()
+        return left <= 0 or left > self.IMPRESS_REST[1] * 3600
+
+    def _impress(self):
+        """He does it now, and then not for hours."""
+        if (cfg := getattr(self, "cfg", None)) is not None:
+            cfg["impress_next"] = time.time() + random.uniform(*self.IMPRESS_REST) * 3600
+            save_config(cfg)
+        pool = list(range(len(self._IMPRESS)))
+        return self._IMPRESS[self._deck("impress", pool)]
 
     def _deck(self, key, items):
         """The next of items, dealt like a shuffled deck: each comes once before any comes again, and never the same
@@ -25374,8 +25419,7 @@ GOLDEN_ROUTES = json.loads(r"""{
     "youtube kholo": {},
     "gaana chalao": {},
     "मौसम कैसा है": {},
-    "volume badhao": {},
-    "kya time hai": {}
+    "volume badhao": {}
 }""")  # said -> what the router made of it ({}: none of them: the planner gets it)
 
 
@@ -25752,7 +25796,17 @@ def _selftest_golden_safety():
             globals()["latest_download"] = real_latest
 
 
+def keep_out(tmp):
+    """Before any test: every settings, memory or voice file of yours that this program knows is swapped for one in tmp.
+    (A self-test once saved its own settings over the real ones.) The models are still read from where they are."""
+    for name, p in list(globals().items()):
+        if isinstance(p, Path) and p.suffix in (".json", ".npz", ".txt", ".html", ".key") and p.parent in (DATA, Path.home()):
+            globals()[name] = Path(tmp) / p.name
+
+
 def selftest():
+    import tempfile
+    keep_out(tempfile.mkdtemp(prefix="zehen-selftest-"))
     _GUIDES_LIVE[0] = False  # the same answers whatever window is in front while it runs
     def hand(up, thumb_on_index=False):
         P = lambda x, y: SimpleNamespace(x=x, y=y, z=0.0)
@@ -27088,13 +27142,13 @@ def selftest():
     picks = [deal._deck("t", "abcde") for _ in range(30)]
     assert all(sorted(picks[i:i + 5]) == list("abcde") for i in range(0, 30, 5))  # each once a round
     assert all(x != y for x, y in zip(picks, picks[1:]))  # never twice running
-    assert {m[0] for m in BUDDY_MOVES} >= set(HUD._TAPS + HUD._GAMES + HUD._BREAKS + HUD._WORK)  # every act exists
+    assert {m[0] for m in BUDDY_MOVES} >= set(HUD._TAPS + HUD._GAMES + HUD._BREAKS + HUD._WORK + HUD._IMPRESS)  # every act exists
     assert set(HUD._ROUNDS) == set(HUD._GAMES)
     assert parse_comm("what's up my mom said call her when you get free and remind me at 6 pm")["before"] == \
         "my mom said call her when you get free"  # what to remember came before "remind me"
     life = HUD.__new__(HUD)
     life.s, life.W, life.H, life._easing = 1.0, 1920, 1080, False
-    life._decks = {"games": {"left": ["cricket"], "last": None}}
+    life._decks, life.cfg = {"games": {"left": ["cricket"], "last": None}, "impress": {"left": [0], "last": None}}, {}
     t_ = 1000.0
     life._life = {"act": None, "t0": t_, "speed": 1.0, "duo": True, "next": t_, "flip": False, "q": 1e18, "seen": t_,
                   "away": True, "busy_at": t_, "idle": 0.0, "games": 0, "after": 30.0, "fidget": 1e18}
@@ -27114,6 +27168,23 @@ def selftest():
     assert names[:8] == ["showoff"] + ["cricket"] * 6 + [names[7]] and names[7] in HUD._BREAKS, names  # one of his
     assert len({a[4]["col"] for a in acts[1:7]}) == 1  # big ones; an over (the same ball all over), then a break
     assert names[8] in HUD._GAMES and names[9] == names[8], names  # and the next game is played a while
+    assert 3 * 3600 - 600 < life.cfg["impress_next"] - time.time() <= 6 * 3600 and not life._impress_due()
+    for hours, want in ((0, False), (6.1, True), (-9, True)):  # you spoke, they came together, and split again: a game at
+        nxt, real_t = life.cfg["impress_next"], time.time  # once, no show; hours later he tries again (or the clock went back)
+        time.time = lambda: real_t() + hours * 3600
+        try:
+            life._life.update(act=None, duo=False, games=3, next=t_, match=None, away=True, busy_at=t_)
+            seen = []
+            while len(seen) < 2 and t_ < 9000:
+                life._life["busy_at"] = t_
+                life.buddy_life(t_, "idle", False)
+                if (a_ := life._life["act"]) and (not seen or seen[-1] is not a_):
+                    seen.append(a_)
+                t_ += 0.25
+        finally:
+            time.time = real_t
+        assert seen[0][0] == "split" and (seen[1][0] in HUD._IMPRESS) == want and (want or seen[1][0] in HUD._GAMES), (hours, [a[0] for a in seen])
+        life.cfg["impress_next"] = nxt
     for m in BUDDY_MOVES:  # cut short anywhere, a job at work puts its things away in under half a second
         if m[1] == "work":
             assert all(not m[3](c + 0.45, m[2], dict(m[4], cut=c))[1] for c in (0.5, m[2] * 0.4, m[2] * 0.7)), m

@@ -48,6 +48,21 @@ def test_timers():
     assert z.parse_when("in twenty five minutes to call two people", now)[::2] == (now + z.datetime.timedelta(minutes=25), "to call two people")
 
 
+def test_the_time_is_the_clock_s():
+    """However it is asked, never a brain's guess."""
+    for said in ("what time is it", "What's the time now?", "what is the time right now", "tell me the time please", "can you tell me what time it is", "time",
+                 "do you know what time it is", "current time", "kya time hai", "abhi time kya hua hai", "kitne baje hain", "time kya ho raha hai", "say the time"):
+        got = z.quick_command(said, APPS)
+        assert got and not got[1] and z.re.fullmatch(r"It's \d{1,2}:\d\d [AP]M\.", got[0]), (said, got)
+    for said in ("what is the date", "what's today's date", "what day is it today", "tell me the date", "aaj kya date hai", "aaj kaunsa din hai", "what is the day today"):
+        got = z.quick_command(said, APPS)
+        assert got and not got[1] and got[0].startswith("Today is "), (said, got)
+    for said in ("what time does the train leave", "what is the best time to visit goa", "what time is it in new york", "what is the release date of windows 11", "save the date"):
+        assert not (got := z.quick_command(said, APPS)) or got[1], (said, got)  # a brain's work: it is told the date and time
+    small = z.small_messages([{"role": "system", "content": z.ASK_SYSTEM}, {"role": "user", "content": "Installed apps: a\n" + z.ASKED + "what time is it in new york"}])
+    assert z.right_now()[:20] in small[-1]["content"] and small[-1]["content"].endswith("what time is it in new york")
+
+
 def test_volume_lands_on_the_number():
     level = [70]
     d = install(Desk(Win(1, "claude.exe", "Chat"), fg=1))

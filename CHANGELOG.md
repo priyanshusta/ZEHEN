@@ -33,6 +33,7 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   ask for it.
 - She waits for a clear ending before she answers, instead of cutting in at a pause.
 - She speaks when you can't see the result (a reminder, a moved file), in a few words, and stays quiet when you can.
+- The buddy tries to impress her once, then not again for 3 to 6 hours. When they split again before that, they simply play.
 - API keys are encrypted with Windows' data protection. OpenAI's retired gpt-4o-mini is replaced.
 - A long job that hits your key's free limit waits out the minute instead of falling back to the small offline brain.
 - Shopping and phone numbers follow your Windows region: Amazon.in and +91 in India.
@@ -47,6 +48,7 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   "press Ctrl C" and many more everyday phrases work at once, with no AI.
 - "7–9 minutes" was read as "79 minutes", ₹ and Hindi letters were dropped, answers stopped at 200 characters, and "J. K.
   Rowling" ended at "J. K.". Prices, decimals, times, lists, links and file paths are read the way a person says them.
+- Her offline brain could make up the time. The time and date now always come from the PC's clock, however you ask.
 - A key could be sent to the wrong company. Now it only ever goes to its own service.
 - A download cut off half way counted as finished for good. It goes on where it stopped, and every file is checked.
 - "Stop" is heard while she works, commands can't hang her, and an update that doesn't start goes back by itself.

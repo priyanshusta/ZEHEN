@@ -2225,15 +2225,15 @@ WAKE_WORDS = ["zane", "zain", "zayn", "zen", "hey zane", "hey zain", "hey zayn",
 # her name, written so the voice says it right (in Hindi script); the English spelling stays out of the source
 HER_NAME = "नूर"
 HER_NAME_EN = "Noor"  # in English letters: an AI app's open MCP card says "Claude × Noor"
-GREETINGS = ["Good {part}. " + HER_NAME + " online, running on electricity and mild sarcasm. Say Zehen, and I'll handle the rest.",
+GREETINGS = ["Good {part}. It's " + HER_NAME + ", running on electricity and mild sarcasm. Say Zehen, and I'll handle the rest.",
              "Good {part}. Systems nominal, ego slightly inflated. I'm " + HER_NAME + ". Say Zehen whenever you need me.",
              "Good {part}. I'm " + HER_NAME + ". I do the clicking, you take the credit. Just say Zehen.",
-             "Good {part}. " + HER_NAME + " reporting for duty. No coffee break required. Say Zehen.",
+             "Good {part}. This is " + HER_NAME + ", reporting for duty. No coffee break required. Say Zehen.",
              "Online and unreasonably cheerful. I'm " + HER_NAME + ". Say Zehen, and I'll make your computer behave.",
-             "Good {part}. " + HER_NAME + " here. Fully charged, vaguely overqualified. Say Zehen."]
+             "Good {part}. It's " + HER_NAME + ". Fully charged, vaguely overqualified. Say Zehen."]
 # She has one more name, for the people who know it. It is matched by its sound and said from its Hindi spelling.
 SECRET_NAME = re.compile(r"\bn(?:oo|ou|u)r\b")
-SECRET_REPLIES = ["Yes? नूर here. What can I do for you?",
+SECRET_REPLIES = ["Yes? It's नूर. What can I do for you?",
                   "That's me, नूर. What do you need?",
                   "नूर, at your service. Go ahead."]
 WAKE_SPELLINGS = ["zehen", "zen", "zane", "zayn", "zain", "zahen", "zahan", "sehen", "sehan",
@@ -2372,7 +2372,7 @@ PROVIDER_INFO = {
     "Auto-detect": ("", "ZEHEN tells the service from how the key begins. Pick one above to see where to get a free key.")}
 KEY_PAGE = PROVIDER_INFO["Groq"][0]
 ASK_SYSTEM = """You are नूर, the voice assistant inside ZEHEN that runs this Windows PC for its owner, and you also just talk with them.
-Your name is नूर: when you say it, always write it exactly as नूर (the voice reads it right). The app is called ZEHEN.
+Your name is नूर: when you say it, always write it exactly as नूर (the voice reads it right), as people do: "I'm नूर", "it's नूर", never the bare name to begin a sentence. The app is called ZEHEN.
 Speak the way a warm, quick, dry-witted person does: natural sentences, contractions, no lists, no markdown, no emoji.
 Do the job first, then (only sometimes, and only if it is natural) add a short light remark. Never use "sir" or "madam".
 Reply in the language of the request. Hindi or Hinglish ("youtube kholo", "aaj mausam kaisa hai"): write "say" in natural
@@ -3885,6 +3885,19 @@ def _selftest_said():
 NAMES = {"zehen": "ज़ेहेन"}  # an English voice reads "Zehen" as "zee-hen": say it from its Hindi spelling instead
 
 
+def her_name_said(text, ph):
+    """The phonemes of an English sentence with her name in it said clearly: one syllable, "oo" and an r. Of eight ways, tried in her
+    real greetings and heard by two speech ears, this was written down right most often (19 of 20), and it is no longer than the rest.
+    Left to itself the voice says "nor"; read as Hindi the vowel went on and on. Only her name: "nor" and "normal" stay as they are."""
+    words = [w.lower() == HER_NAME_EN.lower() for w in re.findall(rf"(?i)\b(?:{HER_NAME_EN}|nor)\b", text)]
+    found = list(re.finditer(r"(?<!\S)n[ˈˌ]?ɔːɹ(?=z?(?:[^\w\u0250-\u02ff]|$))", ph))
+    hers = words if len(words) == len(found) else ["ˈ" in m[0] or "ˌ" in m[0] for m in found]
+    for m, mine in reversed(list(zip(found, hers))):
+        if mine:
+            ph = ph[:m.start()] + "nˈuːɹ" + ph[m.end():]
+    return ph
+
+
 def tts_phonemes(tts, text):
     """Phonemes for the voice: Devanagari runs (and our names, swapped to Devanagari) are read as Hindi, the rest
     as English, so a Hindi name comes out the way it is said at home, not spelled out in English sounds."""
@@ -3894,9 +3907,9 @@ def tts_phonemes(tts, text):
             text = re.sub(rx, word, text)
     for en, hi in NAMES.items():
         text = re.sub(rf"\b{en}\b", hi, text, flags=re.I)
-    if not hindi:  # her name in an English sentence is a word of that sentence: no break before it, no long Hindi vowel
-        text = text.replace(HER_NAME, HER_NAME_EN)
-    short = lambda p, said: re.sub(r"n([ˈˌ]?)ɔːɹ", r"n\1ʊɹ", said) if HER_NAME_EN in p else said  # (else it is read as "nor")
+    # her name in an English sentence, however it is written, is a word of that sentence, said like the rest of it
+    text = re.sub(rf"\b{HER_NAME_EN}\b", HER_NAME_EN, text if hindi else text.replace(HER_NAME, HER_NAME_EN), flags=re.I)
+    short = lambda p, said: her_name_said(p, said) if HER_NAME_EN in p else said
     with _espeak_lock:  # a reply you talked over can still be finishing its sentence on another thread
         return " ".join(short(p, tts.tokenizer.phonemize(p, "hi" if "\u0900" <= p.strip()[0] <= "\u097f" or
                                                 hindi and re.search(r"\d", p) and not re.search(r"[A-Za-z]", p) else "en-us"))

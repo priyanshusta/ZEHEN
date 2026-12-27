@@ -167,6 +167,19 @@ def test_her_voice_comes_back():
     assert now
 
 
+def test_her_name_is_clear():
+    """Said the same way however it is written, inside its sentence; the words that sound like it stay as they are."""
+    me = z.HER_NAME_EN
+    said = {f"I'm {me}, not you nor me. {me}'s here, the normal {me}, up north.":
+            "aɪm nˈɔːɹ, nˌɑːt juː nˈɔːɹ mˌiː. nˈɔːɹz hˈɪɹ, ðə nˈɔːɹməl nˈɔːɹ, ˌʌp nˈɔːɹθ."}
+    tts = type("T", (), {"tokenizer": type("K", (), {"phonemize": staticmethod(lambda t, lang: said.get(t, t))})})
+    want = "aɪm nˈuːɹ, nˌɑːt juː nˈɔːɹ mˌiː. nˈuːɹz hˈɪɹ, ðə nˈɔːɹməl nˈuːɹ, ˌʌp nˈɔːɹθ."
+    for way in (me, me.upper(), me.lower(), z.HER_NAME):
+        got = z.tts_phonemes(tts, f"I'm {way}, not you nor me. {way}'s here, the normal {way}, up north.")
+        assert got == want, (way, got)
+    assert z.tts_phonemes(tts, "neither you nor me") == "neither you nor me"
+
+
 if __name__ == "__main__":
     import sys
     sys.stdout.reconfigure(encoding="utf-8")

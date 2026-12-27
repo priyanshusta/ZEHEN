@@ -247,6 +247,22 @@ def test_check_yourself():
         z.setup_items, z.verify_key, z.load_config = real
 
 
+def test_report_a_problem():
+    """Filled in for you to read and send yourself: versions and kinds of errors, never your words, key or name."""
+    opened, real, conf = [], z.webbrowser.open, z.load_config
+    (z.DATA / "zehen.log").write_text('[heard] open my diary\nTraceback (most recent call last):\n  File "C:\\Users\\someone\\ZEHEN\\zehen.py", line 9, in _agent\n'
+                                      '    x = secret\nValueError: my diary is private\n', encoding="utf-8")
+    t = z.Tracker(None, {"llm": {"api_key": "gsk_" + "x" * 30}}, start=False)
+    z.webbrowser.open, z.load_config = opened.append, lambda: dict(t.cfg)
+    try:
+        said = t._agent("report a problem")
+    finally:
+        z.webbrowser.open, z.load_config = real, conf
+    page = z.urllib.parse.unquote(opened[0])
+    assert "I've sent nothing" in said and page.startswith(f"https://github.com/{z.REPO}/issues/new?") and "ValueError in _agent (1" in page and "Brain: Groq" in page
+    assert not any(w in page for w in ("diary", "someone", "gsk_", "secret")), page
+
+
 if __name__ == "__main__":
     import sys
     sys.stdout.reconfigure(encoding="utf-8")

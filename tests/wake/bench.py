@@ -2,7 +2,7 @@
 wake with nothing after it swallowed the next clips). The real Voice._loop, _command, VAD, Vosk, spotter and local ear;
 only the mic, her voice, the config and the cloud are stand-ins. Every scene is one short stream of its own.
 
-  python tests/wake/bench.py learn|junk|wake  [VOICES=a,b PHRASES=jarvis,zehen CONDS=clean,room OUT=file.json]"""
+  python tests/wake/bench.py learn|junk|wake|hour  [VOICES=a,b PHRASES=jarvis,zehen CONDS=clean,room OUT=file.json]"""
 import collections, json, os, pathlib, queue, sys, tempfile, threading, time as _time, types
 import numpy as np
 MODE = sys.argv[1] if len(sys.argv) > 1 else "wake"
@@ -23,6 +23,7 @@ CONDS = env("CONDS", ["clean", "room", "far", "tv"])
 # --- sandbox: nothing of the user's is read or written, and no key exists -----------------------------------------
 TMP = pathlib.Path(tempfile.mkdtemp())
 z.CONFIG = TMP / "cfg.json"
+z.WAKE_FILE, z.WAKE_NAMES = TMP / "wake.npz", TMP / "wake_names.json"  # never your own voice samples
 REAL_DATA = z.DATA
 import shutil
 if (z.KWS_DIR).exists():
@@ -32,8 +33,16 @@ z.whisper = lambda cfg, pcm: ""  # no cloud ear: a new user has no key
 z.net_warm = lambda *a: None
 z.EchoCanceller = lambda: (_ for _ in ()).throw(RuntimeError("not here"))
 _KW, _kw = {}, z.KeywordWake
+OWN, MADE = [], {}  # what the spotter heard in this speaker's own samples; what made-up speakers taught it (never the test's voices)
+def spellings(core):
+    name = " ".join(core)
+    if name not in MADE:
+        f = D / f"made_{name}.json"  # tests/wake/made.py
+        MADE[name] = json.load(open(f, encoding="utf-8")) if f.exists() and os.environ.get("MADE", "1") == "1" else []
+    return list(OWN), [m for m in MADE[name] if m not in OWN]
+z.wake_spellings, z.Voice._learn_name, z.Voice._learn_voice = spellings, lambda self, core: None, lambda self, core, clips: None
 def kw_once(core, **k):
-    key = tuple(core)
+    key = tuple(core), tuple(k.get("own", ())), tuple(k.get("made", ()))
     if key not in _KW: _KW[key] = _kw(core, **k)
     _KW[key].reset(); return _KW[key]
 if os.environ.get("KWCACHE", "1") == "1": z.KeywordWake = kw_once
@@ -130,7 +139,7 @@ def scene(parts, cond, seed):
     for p in parts:
         if isinstance(p, (int, float)):
             out.append(np.zeros(int(16000 * p), np.float32)); continue
-        x = np.load(D / f"{p}.npy"); on = np.abs(x) > 0.03
+        x = p if isinstance(p, np.ndarray) else np.load(D / f"{p}.npy"); on = np.abs(x) > 0.03
         out.append(x / np.sqrt(np.mean(x[on] ** 2)) * lvl)
         marks.append((p, sum(map(len, out)) / 16000))
     x = np.concatenate(out)
@@ -153,7 +162,7 @@ def model_once(path):
 vosk.Model = model_once
 
 
-def play(cfg, frames, tpl=None, phrase=None, timeout=0.0, enroll=False, on_text=None):
+def play(cfg, frames, tpl=None, phrase=None, timeout=0.0, enroll=False, on_text=None, taps=()):
     """One stream through a fresh Voice. Returns it, with .woke [(second, how)], .texts and .log."""
     texts, v = [], None
     v = V(cfg, on_text=lambda t: texts.append((round(q.at(), 2), t)) or "", paused=lambda: False)
@@ -161,6 +170,11 @@ def play(cfg, frames, tpl=None, phrase=None, timeout=0.0, enroll=False, on_text=
     v._load_templates = lambda: (None, 0.0)
     v.tpl, v.thr = tpl or (None, 0.0)
     q = MicQ(CLOCK, frames)
+    taps, get = list(taps), q.get
+    def tapped(timeout=None):  # you tap her pill just before you say it
+        if taps and q.at() >= taps[0]: taps.pop(0); v.go.set()
+        return get(timeout)
+    q.get = tapped
     v._open_input_stream = lambda _q: (types.SimpleNamespace(close=lambda: None), 16000)
     z.trace = lambda *a: v.log.append((round(q.at(), 2), " ".join(map(str, a))))
     real = v._command
@@ -184,11 +198,12 @@ def base_cfg(ph):
 def learn(voice, ph, cond, junk=False):
     """The person says it up to six times, 4.5 s apart (she talks in between). -> (voice, tries it took or 0)"""
     parts = [1.0]
-    for i in range(6): parts += [f"{voice}_{ph}_enroll{i}", 4.5]
+    for i in range(int(os.environ.get("TRIES", "6"))): parts += [f"{voice}_{ph}_enroll{i}", 4.5]
     fr, marks = scene(parts, cond, hash((ph, cond)) % 9999)
-    v = play({"wake_phrase": "Hello"} if ph != "hello" else {}, fr, phrase=PH[ph], enroll=True, timeout=90)
-    taken = [t for t, l in v.log if "taken" in l]
-    n = sum(1 for _, e in marks if e <= taken[2] + 0.2) if len(taken) >= 3 else 0
+    taps = [e - len(np.load(D / f"{n}.npy")) / 16000 - 0.4 for n, e in marks] if os.environ.get("TAP") == "1" else ()
+    v = play({"wake_phrase": "Hello"} if ph != "hello" else {}, fr, phrase=PH[ph], enroll=True, timeout=90, taps=taps)
+    done = [t for t, l in v.log if l.startswith("wake sample") and l.endswith("done")]
+    n = sum(1 for _, e in marks if e <= done[0] + 0.2) if done else 0
     return v, n
 
 
@@ -196,6 +211,28 @@ def main():
     t0 = _time.time(); out = os.environ.get("OUT", f"build/wakebench/v3/{MODE}_{SH}.jsonl")
     f = open(out, "w", encoding="utf-8")
     put = lambda **k: (f.write(json.dumps(k) + "\n"), f.flush())
+    if MODE == "hour":  # ordinary talk, minutes and minutes of it: how often does she start listening, or act?
+        import wave
+        files = sorted((D / "talk").glob("*.wav"))[SH::NSH]
+        for ph in PHRASES:
+            secs, woke, acts, tpl = 0.0, [], [], None
+            if os.environ.get("TPL") == "1":  # she knows this voice, and it is one of those talking
+                v, n = learn(VOICES[0], ph, "room")
+                tpl, OWN[:] = (v.tpl, v.thr), [" ".join(s) for s in z.own_spellings(ph, v.samples)]
+            for k in range(0, len(files), 12):  # a minute or so at a time
+                parts = [0.8]
+                for name in files[k:k + 12]:
+                    with wave.open(str(name)) as w:
+                        a = np.frombuffer(w.readframes(w.getnframes()), np.int16)[::w.getnchannels()].astype(np.float32) / 32768
+                        parts += [np.interp(np.arange(0, len(a), w.getframerate() / 16000), np.arange(len(a)), a).astype(np.float32), 0.5]
+                fr, _ = scene(parts, ["clean", "room", "far", "tv"][k // 12 % 4], k)
+                v = play(base_cfg(ph), fr, tpl=tpl)
+                secs += len(fr) * 0.032
+                woke += [l for _, l in v.log if l.startswith("woke")]
+                acts += v.texts
+            put(kind="hour", ph=ph, secs=secs, woke=woke, acts=acts)
+            print(ph, f"{secs / 60:.0f} min: started listening {len(woke)}, acted {len(acts)}", acts[:4], flush=True)
+        return
     todo = [(p, v, c) for p in PHRASES for v in VOICES for c in CONDS if mine(p, v, c)]
     for k, (ph, vo, cond) in enumerate(todo):
         if MODE == "learn":
@@ -205,11 +242,13 @@ def main():
             parts = [1.0]
             for j in range(6): parts += [f"{vo}_neg{(k * 6 + j) % 20}", 3.5]
             v = play({}, scene(parts, cond, k)[0], phrase=PH[ph], enroll=True, timeout=90)
-            put(kind="junk", ph=ph, vo=vo, cond=cond, n=6, bad=[l for _, l in v.log if "taken" in l])
+            put(kind="junk", ph=ph, vo=vo, cond=cond, n=6, bad=[l for _, l in v.log if l.startswith("wake sample") and l.endswith("done")])
         if MODE == "wake":
             tpl, cfg = None, base_cfg(ph)
+            OWN[:] = []
             if os.environ.get("TPL", "1") == "1":
                 v, n = learn(vo, ph, "room"); tpl = (v.tpl, v.thr) if n else None
+                OWN[:] = [" ".join(s) for s in z.own_spellings(ph, v.samples)] if n else []
             for i, kind in ((0, "alone"), (1, "alone"), (2, "name"), (3, "request"), (4, "request")):
                 fr, _ = scene([1.6, f"{vo}_{ph}_pos{i}", 3.0], cond, i * 7 + k)
                 v = play(cfg, fr, tpl=tpl); dropped = [l for _, l in v.log if l.startswith("dropped")]

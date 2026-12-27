@@ -20,6 +20,7 @@ import zehen as z  # noqa: E402
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="zehen-test-"))
 CLIPS = pathlib.Path(tempfile.gettempdir()) / "zehen-test-clips"  # her own voice engine makes them once
 z.CONFIG, REAL_DATA, z.save_config = TMP / "c.json", z.DATA, lambda cfg, plain=False: None
+z.WAKE_FILE, z.WAKE_NAMES = TMP / "wake.npz", TMP / "wake_names.json"  # never your own voice samples
 z.whisper = lambda cfg, pcm: ""  # no cloud
 engine = z.tts_engine
 
@@ -245,6 +246,60 @@ def test_stop_is_heard_while_she_works():
     until(lambda: v.said, 15)
     assert v.said == ["Sorry, that didn't work."] and v.state != "off"
     return f"stopped {s:.1f} s after the word began"
+
+
+def test_paused_means_the_microphone_is_off():
+    card, paused, got = SoundCard(mic("Laptop mic")), [False], []
+    v = ears(card, lambda t: got.append(t) or "")
+    v.paused = lambda: paused[0]
+    until(lambda: v.state == "idle")
+    live = lambda: sum(t.name.startswith("Thread") and "(run)" in t.name for t in threading.enumerate())
+    before, paused[0] = live(), True
+    until(lambda: live() < before, 3, "the microphone stayed open while she was paused")
+    card.say("Hey Zehen, open the calculator.", gap=1)
+    time.sleep(2)
+    assert not got
+    card.pcm, paused[0] = b"", False
+    until(lambda: len(card.opened) == 2, 3, card.opened)
+    card.say("Hey Zehen, open the calculator.", gap=2)
+    until(lambda: got, 15, "deaf after the pause")
+
+
+def test_the_talk_key_held_down():
+    """What you say while holding it, pauses and all, is handed over once you let go; her name needn't be said."""
+    card, got, held = SoundCard(mic("Laptop mic")), [], []
+    v = ears(card, lambda t: got.append(t) or "")
+    v.on_hold = held.append
+    until(lambda: v.state == "idle")
+    v.hold = "on"
+    v.go.set()
+    until(lambda: v.state == "listening", 3)
+    card.say("Please move the meeting to Friday.", gap=1.2)
+    card.say("I will bring the report.", gap=0.3)
+    until(lambda: not card.pcm, 15)
+    assert not held
+    v.hold = "off"
+    until(lambda: held, 8, "nothing was handed over")
+    assert "meeting to Friday" in held[0] and "bring the report" in held[0] and not got, (held, got)
+    real, tries = z.hear_local, []
+    z.hear_local = lambda *x, **k: "" if tries.append(1) or len(tries) == 1 else real(*x, **k)  # an ear that fails you once
+    try:
+        v.hold = "on"
+        v.go.set()
+        until(lambda: v.state == "listening", 3)
+        card.say("Please move the meeting to Friday.", gap=1.2)
+        until(lambda: tries, 15)
+        v.hold = "off"
+        until(lambda: len(held) == 2, 8)
+        assert "meeting to Friday" in held[1], held
+    finally:
+        z.hear_local = real
+    v.hold = "on"
+    v.go.set()
+    until(lambda: v.state == "listening", 3)
+    v.hold = ""  # it was Ctrl+C after all
+    until(lambda: v.state == "idle", 5)
+    assert len(held) == 2
 
 
 def test_first_words_survive():

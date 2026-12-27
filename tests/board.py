@@ -64,6 +64,7 @@ def full():
     clips = ROOT / "build/wakebench/v3"
     if not (clips / "meta.json").exists():
         run([sys.executable, "tests/wake/make_voices.py"], 3600)
+        run([sys.executable, "tests/wake/made.py"], 1800)
     for mode, shards in (("learn", 6), ("wake", 12)):
         env = lambda i: {"SHARD": f"{i}/{shards}", "OUT": str(clips / f"board_{mode}_{i}.jsonl"), "OMP_NUM_THREADS": "2"}
         with cf.ThreadPoolExecutor(2) as ex:

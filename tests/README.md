@@ -14,11 +14,17 @@ sound, open your microphone, read your settings or use your keys.
 | `test_ai_answers.py` | Answers are read when they are there; limits, sign-in pages and stuck apps are dealt with |
 | `test_brains.py` | Every AI key goes only to its own service; the next brain takes over; keys are locked on disk |
 | `test_offline.py` | The offline brain's requests fit, it never claims what it didn't do, nothing big is fetched unasked |
+| `test_phrases.py` | Everyday requests that need no AI; her typing never lands in the window you are using |
+| `test_speech.py` | Whole sentences, numbers and prices read as a person says them, Hindi, never an error dump |
+| `test_first_run.py` | Broken downloads go on and are checked; the tutorial waits for you; "check yourself" |
+| `test_wake_name.py` | How her name is learned and matched, by sound, with no key and no internet |
+| `test_talk_key.py` | Right Ctrl: tap, hold, ordinary shortcuts; "undo that"; "what can I say?" |
+| `test_agy.py` | Antigravity through its own command tool: no window, no typing, stop ends it |
 | `test_voice.py` | The real listening loop on a pretend microphone: plugging in, muting, dictation, "stop" while she works |
 | `test_mcp.py` | Both MCP bridges against the real app side: stuck commands, long jobs, Stop, Esc |
 | `test_update.py` | An update that can't start goes back by itself |
 | `exam_offline.py` | 50 everyday requests to the offline brain, in English, Hindi and Hinglish |
-| `wake/` | Learning a wake phrase and waking, on 16 voices, 9 phrases and 5 kinds of room |
+| `wake/` | Learning a wake phrase and waking, on 16 voices, 9 phrases and 5 kinds of room, and an hour of ordinary talk (`make_voices.py`, `made.py`, then `bench.py`) |
 
 By hand before a big release, because no computer can: a real account with each AI service, real people's voices, an
 install on a laptop that never had ZEHEN, and one with Smart App Control on.

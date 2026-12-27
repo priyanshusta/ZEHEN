@@ -12,10 +12,28 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 - "Add a tree in this picture" draws on the Paint picture in front of you, with no wipe and no new window.
 - Big jobs (a 3D model, long writing) go to the brain you pick under AI APPS › Who does the big jobs (Claude,
   Antigravity, ChatGPT, Gemini, Hybrid or ZEHEN only). If that app can't do it, she writes it with your key.
-- Two MCP tools, 45 in all. `ask_user`: Claude or Antigravity asks you something out loud and gets your spoken or
+- Right Ctrl talks to her: tap it instead of saying her name, or hold it to dictate into any app. Nothing is typed until
+  you let go, and never into another window than the one you were in.
+- "Undo that" puts back the last thing she did; "What can I say?" gives six things for the app in front; "Check yourself"
+  really tries the microphone, her files and her brain, and says what is wrong in plain words.
+- Claude, DeepSeek, Grok, Mistral and LM Studio as brains. When a service is full, refused or offline, your next key
+  takes over within about two seconds, and the pill says who is answering and why.
+- Antigravity gets whole jobs through `agy`, Google's own command tool: no window is touched and nothing is typed.
+- Hindi and Hinglish requests are answered in Hindi, by a Hindi voice.
+- Four MCP tools, 47 in all. `do_steps` does several actions in one call and reports what changed. A long job gets a
+  number after 45 seconds and goes on; `job` asks how it is going or stops it. `ask_user`: Claude or Antigravity asks you something out loud and gets your spoken or
   typed answer, never a password, code or payment detail. `build_3d`: a Blender model built or edited with her kit.
 
 ### Changed
+- Her wake name needs no key, no AI, no internet and no training: the on-device spotter now knows how a name sounds in
+  many voices, Indian accents included, and works that out for any name you choose. "Hey Zehen" uses it too.
+- Learning your voice goes by sound, not spelling: three tries that sound alike are enough, the best three of five are
+  kept, and she says why one didn't count (too quiet, too long, a TV). With a TV on, tap her pill and say it.
+- The first run starts with the microphone and ends with choosing a brain. The offline brain (1.1 GB) comes only when you
+  ask for it.
+- She waits for a clear ending before she answers, instead of cutting in at a pause.
+- She speaks when you can't see the result (a reminder, a moved file), in a few words, and stays quiet when you can.
+- API keys are encrypted with Windows' data protection. OpenAI's retired gpt-4o-mini is replaced.
 - A long job that hits your key's free limit waits out the minute instead of falling back to the small offline brain.
 - Shopping and phone numbers follow your Windows region: Amazon.in and +91 in India.
 - Research and shopping catch more ways of asking, and an answer is said out loud, never typed into your window.
@@ -23,6 +41,14 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 - Learning your wake phrase takes only real samples, with the real recording time counting down on the pill.
 
 ### Fixed
+- Her typing could land in the window you were using when the app she opened stayed behind yours. Now it never does.
+- "Send a message to John" looked for a person called "to". Timers, "volume 50", "open a new tab", "play the video",
+  "press Ctrl C" and many more everyday phrases work at once, with no AI.
+- "7–9 minutes" was read as "79 minutes", ₹ and Hindi letters were dropped, answers stopped at 200 characters, and "J. K.
+  Rowling" ended at "J. K.". Prices, decimals, times, lists, links and file paths are read the way a person says them.
+- A key could be sent to the wrong company. Now it only ever goes to its own service.
+- A download cut off half way counted as finished for good. It goes on where it stopped, and every file is checked.
+- "Stop" is heard while she works, commands can't hang her, and an update that doesn't start goes back by itself.
 - The "Hey" of "Hey Jarvis" or "Hey Zehen" is no longer cut off, and a pause after her name no longer ends your turn.
 - After opening an app, typing lands only in that app: she waits for its window and types nothing if it never
   comes up. In Notepad, her text goes in a new tab when it brings back your notes, and no longer comes out with

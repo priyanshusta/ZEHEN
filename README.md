@@ -98,11 +98,11 @@ Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robot
 | **Hand tracking &amp; cursor feel** | 21-point MediaPipe × 2 hands, One Euro filter, pinch click-lock, gesture debounce, yields to real mouse | None | Raw landmarks, cursor jitter, frequent false clicks |
 | **Screen awareness** | Reads the front window, your selection and all visible text on-device (Windows OCR, ~0.25 s); sends a screenshot to vision-capable keys; clicks any words it can see | None | None |
 | **Desktop automation (Computer Use)** | Multi-step AI agent via Windows UI Automation (`ui_list`, `click` by control name) + PowerShell | Hardcoded `if/elif` commands or basic `webbrowser` calls | Cursor movement only |
-| **Wake word &amp; hearing** | Your own wake name in anyone's voice, no training (on-device keyword spotter, backed by 3 samples of your voice and Vosk) + local Moonshine English ear (~0.1 s) + Whisper for Hindi and Hinglish | Cloud-only STT or noisy keyword triggers | None |
+| **Wake word &amp; hearing** | Your own wake name, heard on your PC with no key, no AI and no internet: a keyword spotter that has learned how many voices say it, surer still after 3 samples of yours + local Moonshine English ear (~0.1 s) + Whisper for Hindi and Hinglish | Cloud-only STT or noisy keyword triggers | None |
 | **Spoken replies** | Offline Kokoro 82M (`int8`) neural TTS | Robotic `pyttsx3` system voice | None |
 | **Your existing AI plan** | Hands big jobs to the **Claude** or **Google Antigravity** desktop app you already pay for, no API key | None | None |
-| **Hands for your AI app (MCP)** | Claude, Antigravity, Codex, Cursor, Kiro and VS Code use 43 ZEHEN tools on your PC (open, click, type, fill forms, read the screen, draw, run PowerShell) through a 0.4 MB native bridge, connected in one click, with a live view of the plan | None | None |
-| **AI brain flexibility** | Free cloud (Groq, Gemini, OpenRouter, NVIDIA), Ollama on your PC, OpenAI, custom **or** offline Qwen3 1.7B via `llama.cpp` | Single paid OpenAI key hardcoded | None |
+| **Hands for your AI app (MCP)** | Claude, Antigravity, Codex, Cursor, Kiro and VS Code use 47 ZEHEN tools on your PC (open, click, type, fill forms, read the screen, draw, run PowerShell) through a 0.4 MB native bridge, connected in one click, with a live view of the plan | None | None |
+| **AI brain flexibility** | Free cloud (Groq, Gemini, OpenRouter, NVIDIA), Ollama or LM Studio on your PC, OpenAI, Claude, DeepSeek, Grok, Mistral, custom **or** offline Qwen3 1.7B via `llama.cpp`; when one is full, the next takes over | Single paid OpenAI key hardcoded | None |
 | **Setup &amp; footprint** | Single file `zehen.py`, automatic first-run checklist, about 0.1 GB RAM when idle, AGPL-3.0 license | Fragile manual dependencies | Toy script |
 
 ## Quick Start
@@ -127,7 +127,7 @@ cd ZEHEN
 .\ZEHEN.bat
 ```
 
-`ZEHEN.bat` locates Python (even if it is not on `PATH`), installs dependencies on first run, and launches ZEHEN in the background. On first start, a **setup checklist** downloads only missing components with live progress bars, walks you through each gesture out loud, and records three samples of your voice saying `"Zehen"` so it wakes reliably for your accent.
+`ZEHEN.bat` locates Python (even if it is not on `PATH`), installs dependencies on first run, and launches ZEHEN in the background. On first start, a **setup checklist** downloads only missing components with live progress bars (a broken download goes on where it stopped), checks that it can hear you, records three samples of your voice saying the name so it wakes reliably for your accent, and helps you pick a brain.
 
 - Run `python zehen.py --setup` to trigger the dependency/model checklist from a terminal (or say `"run setup"`).
 - Run `python zehen.py --test` to execute the built-in self-test suite without a camera.
@@ -148,7 +148,7 @@ Models are stored locally in `%USERPROFILE%\.zehen`:
 | Smart Turn v3.2 (CPU ONNX) | 8.7 MB | Hears from how you speak, not only the silence, that you have finished | BSD-2-Clause |
 | openWakeWord feature models + your `hey_zehen.onnx` (optional) | 2.4 MB + 0.2 MB | Trained "Hey Zehen" detector: [train it in Colab](tools/train_hey_zehen.md) | Apache-2.0 |
 | Kokoro 82M (`int8` ONNX) | 120 MB | Offline neural text-to-speech voice | Apache-2.0 |
-| Qwen3 1.7B (`Q4_K_M`, optional) | 1.1 GB | Fully offline AI planning via `llama.cpp` when no cloud key is set (runs in a process of its own) | Apache-2.0 |
+| Qwen3 1.7B (`Q4_K_M`, optional) | 1.1 GB | Fully offline AI planning via `llama.cpp`, for simple requests. Downloaded only when you ask: say `"get the offline brain"` (runs in a process of its own) | Apache-2.0 |
 
 ## Voice &amp; AI Desktop Agent
 
@@ -166,7 +166,7 @@ After ZEHEN greets you, say **"Zehen"** at the start of a phrase followed by a p
 
 ### How a Request Executes
 
-1. **Wake.** Say `"Hey Zehen"`, or a wake name you choose in **Settings › Wake word** (`"Hey Jarvis"`, or a single word like `"Hello"`): a name you choose is heard by an on-device keyword spotter in anyone's voice the first time, with no training, and you can go straight on to the request (`"Hello, open WhatsApp"`). Three samples of *your* voice (MFCC + dynamic time warping) and Vosk back it up. The pill shows the name to say, big (`SAY "HEY JARVIS"`). A name only counts at the start of what you say, so ordinary conversation (`"say hello to everyone"`, `"that is insane"`) does not wake it: in testing, 1 false wake in 180 sentences with `"Hello"` as the name.
+1. **Wake.** Say `"Hey Zehen"`, or a wake name you choose in **Settings › Wake word** (`"Hey Jarvis"`, or a single word like `"Hello"`): it is heard by an on-device keyword spotter that knows how the name can sound, English and Indian accents included (for a name of your own she works that out by herself, in the background), and you can go straight on to the request (`"Hello, open WhatsApp"`). It works untrained, and much better once she has three samples of *your* voice: she compares how they sound, so it doesn't matter how a recogniser would spell the name. In our tests with computer voices she heard more than 8 of 10 untrained calls in a normal room; from far away, teach her your voice, and with a TV on tap **Right Ctrl** instead. The pill shows the name to say, big (`SAY "HEY JARVIS"`). A name only counts at the start of what you say, so ordinary conversation (`"say hello to everyone"`, `"that is insane"`) does not wake it: in testing, 1 false wake in 180 sentences with `"Hello"` as the name.
 2. **Hear.** Your request is transcribed on your PC by Moonshine, about 0.1 s after you stop; Whisper (seeded with open window and app names so terms like `"Jupyter"` stay accurate) hears Hindi and Hinglish. A mumble gets "Sorry, say that again?" instead of a guessed action. If you use a Groq key, Groq's Whisper endpoint is used automatically, and the PC's own Whisper stays on disk as a spare (about 1.1 GB less memory) until the cloud one fails. Vosk serves as a backup transcript to recover common mishearings (`"like"` → `"click"`).
 3. **Plan.** The language model first writes down what you actually mean (what "this" or "the first one" refers to, what a mishearing probably was), shown on the HUD while it works, then responds with strict JSON actions; anything outside the supported action schema is discarded.
 4. **Act.** Opens apps, focuses windows or browser tabs by name, opens URLs, runs web searches, types text, triggers keyboard shortcuts, adjusts volume/media, clicks UI elements by accessible name, and executes PowerShell.
@@ -233,6 +233,8 @@ ZEHEN's mascot is a small furry drop with a point. It is ZEHEN's own cursor: it 
 ### Built-In Capabilities
 
 - **Video playback:** Say `"play the first video"`, `"play the third one"`, or `"play lo-fi beats on YouTube"`. ZEHEN inspects visible browser controls via UI Automation, skips ads, and launches the matching video (or searches YouTube when the title is not on screen).
+- **A talk key:** tap **Right Ctrl** and talk, no name needed; hold it and what you say is typed where your cursor is when you let go. Ctrl+C and the like still work as always.
+- **Undo and help:** `"undo that"` puts back the last thing she did, `"what can I say?"` lists six things for the app in front, and `"check yourself"` tests her microphone, files and brain.
 - **Voice dictation:** Say `"click on the search bar"` (or `"message box"`, `"address bar"`). ZEHEN focuses the field, says `"Ready to type."`, and dictates with punctuation and capitalization until you say `"send"` or `"stop typing"`.
 - **Instant zero-AI commands:** `"scroll down"`, `"scroll up a lot"`, `"click"`, `"double click"`, `"right click"`, `"go back"`, `"new tab"`, `"copy"`, `"paste"`, `"zoom in"`, `"volume down"`, `"pause"`, `"close window"`, `"type hello"`, `"search for flights"`, `"open YouTube"`, and chains joined by `"and"` or `"then"` execute locally in milliseconds without calling an LLM.
 - **Everyday tasks, in your own words:** `"search on YouTube about how Jarvis works"`, `"open YouTube and search for lo-fi"`, `"search Amazon for running shoes"`, `"find lo-fi music on Spotify"`, `"open the spreadsheet"` (Excel), `"open a blank spreadsheet"`, `"create a new Word document"`, `"make a presentation"` (a new, empty one, ready to type in; Google Sheets, Docs or Slides when Office isn't installed), `"open bluetooth settings"`, `"what's the weather tomorrow"`, and `"keep scrolling"` (hands-free, at a reading pace, until you say `"stop"`).
@@ -254,7 +256,7 @@ Already pay for **Claude** (Pro or Max) or **Google Antigravity**? ZEHEN can han
 "Zehen, use Claude from now on."
 ```
 
-- **How it works:** ZEHEN types your request into the Claude or Antigravity desktop app on your PC, waits for the answer, and speaks it back. The app keeps working out of sight; if it is closed, ZEHEN opens it in the background. If you have the app open on screen, ZEHEN leaves your window alone.
+- **How it works:** Antigravity gets the job through `agy`, Google's own command tool that comes with it: no window is touched and nothing is typed. For Claude (and for Antigravity when `agy` isn't signed in), ZEHEN types your request into the desktop app on your PC, waits for the answer, and speaks it back; that is a switch in the AI APPS tab, off for new users, because the app's makers may object to it (off, your question is copied for you to send). The app keeps working out of sight; if it is closed, ZEHEN opens it in the background. If you have the app open on screen, ZEHEN leaves your window alone.
 - **Who does what:** in **Hybrid** mode (the default), code goes to Antigravity, writing and thinking go to Claude, and ZEHEN does quick PC tasks itself, instantly. Pick **Claude**, **Antigravity** or **ZEHEN only** in the panel's **AI APPS** tab, or just say it.
 - **Thinking until it's done:** the pill shows `THINKING` with a timer until the answer arrives. Say "stop" or press stop to cancel.
 - **Out of credits?** ZEHEN tells you, then answers with your API key or the offline brain, so you are never stuck.
@@ -287,10 +289,11 @@ flowchart LR
 
 **Connect:** open the panel › **AI APPS** › **05 · Let AI apps use ZEHEN** › **CONNECT** (or run `python zehen.py --connect` in the ZEHEN folder; an installed copy lives in `%LOCALAPPDATA%\ZEHEN`), then quit the AI app and open it again (Claude keeps running in the tray: right-click its icon › Quit). It adds ZEHEN to whichever of Claude Desktop, Claude Code, Antigravity, Codex, Cursor, Windsurf, Kiro and VS Code you have, keeps their other servers and settings, and installs ZEHEN's skill (how to plan, act and check) in `~/.zehen/skills` and for Claude Code. The **MCP ↗** button beside it opens the [setup guide](https://zehen.cloud/#mcp). To paste it in by hand instead, `python zehen.py --mcp-config` prints the block (Codex takes the same command under `[mcp_servers.zehen]` in `~/.codex/config.toml`).
 
-**Light on your AI plan:** everything the AI app reads costs it tokens, so ZEHEN keeps that small. Her 45 tools and playbook come to about 2,900 tokens per chat, she reads the screen on-device as text (`read_screen`, `ui_map`) before anyone needs a picture, and a `screenshot` is a 1280-pixel JPEG (about 1,200 image tokens instead of about 1,900).
+**Light on your AI plan:** everything the AI app reads costs it tokens, so ZEHEN keeps that small. Her 47 tools and playbook come to about 2,900 tokens per chat, she reads the screen on-device as text (`read_screen`, `ui_map`) before anyone needs a picture, and a `screenshot` is a 1280-pixel JPEG (about 1,200 image tokens instead of about 1,900).
 
-**What the AI app gets** (45 tools):
+**What the AI app gets** (47 tools):
 - Plan and talk: `show_plan`, `speak`, `ask_user` (asks you out loud and returns your spoken or typed answer; never passwords, codes or payment details), `app_guide` (the shortcuts and how-tos of the app in front)
+- Work in one go: `do_steps` (several actions in one call, with a report of what changed), `job` (a long job goes on with a number: ask how it is going, or stop it)
 - Make things: `write_file`, `read_file`, `list_folder`, `open_file` (its files go in `%USERPROFILE%\ZEHEN-Projects`), `run_powershell` (python, node, git, `blender --background`…), `draw` (Paint, in colour), `build_3d` (a Blender model from her 3D kit, opened live; an edit changes the open scene)
 - See: `read_screen`, `screenshot`, `ui_map`, `ui_list`, `extract`, `system_info`, `network`, `clipboard`
 - Act: `open_app`, `open_url`, `search_web`, `click_element`, `click_name`, `click_text`, `fill_field`, `fill_form`, `type_text`, `press_keys`, `focus_input`, `send`, `focus_window`, `switch_to`, `window`, `scroll`, `zoom`, `move_to`, `wait`, `play_video`, `media`, `volume`, `open_folder`, `open_download`, `timer`, `workflow`
@@ -302,12 +305,12 @@ ZEHEN's safety rules stay in charge: disk formats and similar commands are block
 | | Cloud or Local API Key (`llm`) | Built-In Offline Brain |
 |---|---|---|
 | **Setup** | HUD Panel → `Get key` → `Paste key` (or set `ZEHEN_API_KEY`) | Automatic one-time download (1.1 GB) |
-| **Supported Providers** | **Groq** (`openai/gpt-oss-120b`), **Gemini** (`gemini-flash-latest`), **OpenRouter** (`openrouter/free`), **NVIDIA** (`nemotron-3.5-lightning`), **Ollama** on your PC (no key), **OpenAI** (`gpt-4o-mini`), or **Custom** OpenAI-compatible (e.g., **LM Studio**) | **Qwen3 1.7B** (`Q4_K_M`) via `llama.cpp` on CPU |
+| **Supported Providers** | **Groq** (`openai/gpt-oss-120b`), **Gemini** (`gemini-3.5-flash-lite`), **OpenRouter** (free models), **NVIDIA** (`nemotron-3.5-lightning`), **Ollama** and **LM Studio** on your PC (no key), **OpenAI** (`gpt-6-luna`), **Claude** (`claude-haiku-5-5`), **DeepSeek**, **Grok**, **Mistral**, or **Custom** OpenAI-compatible | **Qwen3 1.7B** (`Q4_K_M`) via `llama.cpp` on CPU |
 | **Speed &amp; Reasoning** | Fast multi-step planning and complex PowerShell | Slower, tuned for simpler tasks |
 | **Cost** | Free tiers on Groq, Gemini, OpenRouter and NVIDIA; Ollama is free forever | Free forever, zero rate limits |
 | **Data Leaving PC** | Spoken text after wake word, window/app names, and tool outputs | Nothing leaves your PC |
 
-API key prefixes (`gsk_` Groq, `AIza` Gemini, `sk-or-` OpenRouter, `nvapi-` NVIDIA, `sk-` OpenAI) are auto-detected and verified on entry. If a cloud key expires or hits a rate limit, ZEHEN falls back cleanly to the offline brain; a long job (a 3D model, a long piece of writing) first waits out the free minute.
+She recognises whose key it is without sending it anywhere, asks when she can't tell, and tests it with a real request. A key only ever goes to its own service. If one is full, refused or offline, the next of your keys takes over, and the pill says which one is answering and why; the offline brain comes last, if you have it. A long job (a 3D model, a long piece of writing) first waits out the free minute.
 
 #### Free AI brains you can plug in (checked December 2026)
 
@@ -385,14 +388,17 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 | `voice` | `true` | Set to `false` to disable the microphone and voice assistant entirely |
 | `camera_on` | `false` | `true` turns hand gestures on (`CAM` button or `"turn on the camera"`; asks your permission the first time) |
 | `tutorial_voice` | `true` | Set to `false` to mute voice narration during the tutorial |
-| `brain_setup` | `true` | Set to `false` to skip downloading the offline Qwen3 model on first run |
+| `offline_brain` | `false` | Set by `"get the offline brain"`: 1.1 GB, never downloaded unasked |
+| `switch_brains` | `true` | When a service is full or down, use your next key |
+| `paid_backup` | `false` | Let that next key be a paid one |
+| `talk_key` | `true` | Right Ctrl: tap to talk, hold to dictate |
 | `no_follow_up` | `false` | Set to `true` to require `"Zehen"` before every follow-up reply |
 | `greeting` | `true` | Set to `false` to disable the startup voice greeting |
 | `speak_back` | `"smart"` | When she talks back: `"smart"` answers questions and speaks up when something needs you, but does tasks quietly; `"always"`; or `"off"` (still asks before risky actions). Also in Settings, or say "talk less" / "always talk back" / "work silently" |
 | `language` | `"auto"` | `"auto"` hears English at full speed and Hindi or Hinglish with the multilingual model; `"en"` English only; `"hi"` always Hindi. Hindi hearing (480 MB) downloads only after you turn it on in Settings › Controls (`hindi: true`) |
 | `wake_threshold` | `0.5` | How sure the trained "Hey Zehen" detector must be (raise to `0.6`–`0.7` for fewer false wakes) |
 | `wake_phrase` | `"Hey Zehen"` | Your own wake phrase: set it in **Settings › Wake word › CHANGE**, then say it three times |
-| `wake` | `["zane"]` | Fallback wake spellings used before voice enrollment completes |
+| `wake` | `["zane"]` | Extra wake spellings for the older Vosk check |
 | `ear` | Moonshine | Her English ear; `"whisper"` hears everything with Whisper instead |
 | `stt_model` | `"base.en"` | The Whisper English model (`tiny.en` for speed, `small.en` at 480 MB for higher accuracy) |
 | `voice_name` | `"af_heart"` | Kokoro voice (`af_bella`, `af_nicole`, `af_sarah`, `af_sky`, `bf_emma`) |
@@ -408,7 +414,7 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 - **Local wake word:** Microphone audio is buffered only on your machine and only transcribed after the wake word fires. Audio leaves your PC only if you supply a Groq key (using Groq Whisper).
 - **Offline or BYO LLM:** With the local Qwen3 1.7B model (or a local Ollama/LM Studio server via `llm`), zero data leaves your computer. With cloud keys, requests and active window names are sent only to your chosen provider.
 - **Screen only when asked:** Visible text is read on your PC with Windows OCR, and only for requests about the screen. It goes to your cloud provider only when you use a cloud key; a screenshot is sent only to vision-capable keys (Gemini, OpenAI) and never with `"vision": false`. With the offline brain nothing leaves your PC.
-- **Plain-text local config:** API keys in `.zehen.json` are stored locally; no accounts, telemetry, analytics, or ads exist anywhere in ZEHEN.
+- **Keys locked to your Windows account:** API keys in `.zehen.json` are encrypted with Windows' own data protection (DPAPI), so a copy of the file is no use on another PC or account. No accounts, telemetry, analytics, or ads exist anywhere in ZEHEN.
 
 Report vulnerabilities or review full security guidelines in [SECURITY.md](SECURITY.md).
 

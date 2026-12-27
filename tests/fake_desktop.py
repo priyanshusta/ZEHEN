@@ -15,6 +15,7 @@ import zehen as z  # noqa: E402
 
 TMP = Path(tempfile.mkdtemp(prefix="zehen-test-"))
 z.CONFIG, z.DATA = TMP / "config.json", TMP
+z.WAKE_FILE, z.WAKE_NAMES = TMP / "wake.npz", TMP / "wake_names.json"  # never your own voice samples
 z._real_save, z.save_config = z.save_config, lambda cfg, plain=False: None
 z.trace = lambda *a: None
 

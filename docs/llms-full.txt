@@ -144,7 +144,7 @@ Yes. Say "ask ChatGPT to plan my week" or "use Gemini from now on" and ZEHEN typ
 
 ### Does ZEHEN work with my Claude or Google Antigravity subscription?
 
-Yes, at no extra cost and with no API key. Sign in to the Claude or Google Antigravity desktop app once, then say "Hey Zehen, ask Claude to..." or "tell Antigravity to...". ZEHEN runs it silently in the background, waits for the reply, and speaks the gist back to you. Hybrid mode routes coding to Antigravity, writing to Claude, and instant PC tasks to ZEHEN—and if a plan hits its limit, ZEHEN warns you and falls back automatically.
+Yes, at no extra cost and with no API key. Sign in to the Claude or Google Antigravity desktop app once, then say "Hey Zehen, ask Claude to..." or "tell Antigravity to...". ZEHEN runs it silently in the background, waits for the reply, and speaks the gist back to you. Pick a quick brain (Gemini or ChatGPT in the browser) and an app for big jobs (Antigravity or Claude: code, projects, Blender); instant PC tasks stay with ZEHEN—and if a plan hits its limit, ZEHEN warns you and falls back automatically.
 
 ### Do I need to buy a new AI subscription or API key to use ZEHEN?
 
@@ -168,7 +168,7 @@ Yes, when you ask about it. For requests like "what's on my screen", "summarise 
 
 ### Does ZEHEN understand Hindi and Hinglish?
 
-Yes. English is heard in about half a second; when you speak Hindi or Hinglish, ZEHEN hears it again with a multilingual Whisper model on your PC (about 2 seconds on a laptop) and writes it in Devanagari. With a free Groq key it hears both languages online. Set "language" to "en" if you only speak English.
+Yes, when you turn it on (Settings › Hindi, or say “turn on Hindi”); English is the default. English is heard in about half a second; when you speak Hindi or Hinglish, ZEHEN hears it again with a multilingual Whisper model on your PC (about 2 seconds on a laptop) and writes it in Devanagari. With a free Groq key it hears both languages online. Set "language" to "en" if you only speak English.
 
 ### Can ZEHEN draw?
 

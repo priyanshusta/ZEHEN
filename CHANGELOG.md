@@ -5,13 +5,24 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 ## [Unreleased]
 
 ### Added
+- Two brains to pick under AI APPS: a quick one (Gemini or ChatGPT in her browser) for questions, writing, messages and
+  pictures, and an app for big jobs (Antigravity or Claude) for code, projects and Blender, with its real models and
+  thinking levels under it. ZEHEN only leaves everything to your key. One that gets stuck hands over to the next.
+- Projects by voice: "make a folder called shop and start a website project". Antigravity (through `agy`) or Claude Code
+  writes the files in the new folder while it is open in front of you; she runs it, gives an error back to be fixed, and
+  shows and says what came out. "Add a contact page", "run it again" and "what's the output?" go on with it. A program that
+  could delete files or needs a download waits for your yes.
+- Real pictures: "paint a lion under a tree" is made by Gemini's or ChatGPT's own image maker, opened in Paint and kept in
+  your Pictures; "make it sunset" changes that picture. Shapes and diagrams are still drawn live.
+- Messages written for you: "draft a nice message to Mom that I'll be late". She writes it into the chat, reads it to you,
+  changes it as often as you like, and sends it only when you say so. Emails too, and SMS and phone calls through Phone Link.
+- Her 3D kit has real land (mountains, hills, islands, forests), fire, smoke and explosions, and a sky with depth.
+- "Is Blender ready?" and "What do you need?" say what each big job needs and what is missing.
 - Real 3D in Blender: "make a red sports car in Blender", "build a robot waving its arm". She builds it with her
   own 3D kit (rounded bodies, wheels, lathe, loft, tubes) and opens it, animated where it moves, in its own Blender
   window. "Make it blue" or "add two trees" then changes the scene you have open and saves it, instead of starting
   over.
 - "Add a tree in this picture" draws on the Paint picture in front of you, with no wipe and no new window.
-- Big jobs (a 3D model, long writing) go to the brain you pick under AI APPS › Who does the big jobs (Claude,
-  Antigravity, ChatGPT, Gemini, Hybrid or ZEHEN only). If that app can't do it, she writes it with your key.
 - Right Ctrl talks to her: tap it instead of saying her name, or hold it to dictate into any app. Nothing is typed until
   you let go, and never into another window than the one you were in.
 - "Undo that" puts back the last thing she did; "What can I say?" gives six things for the app in front; "Check yourself"
@@ -19,16 +30,28 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 - Claude, DeepSeek, Grok, Mistral and LM Studio as brains. When a service is full, refused or offline, your next key
   takes over within about two seconds, and the pill says who is answering and why.
 - Antigravity gets whole jobs through `agy`, Google's own command tool: no window is touched and nothing is typed.
-- Hindi and Hinglish requests are answered in Hindi, by a Hindi voice.
+- Hindi, when you turn it on (Settings › Hindi, or "turn on Hindi"): Hindi and Hinglish requests are heard and answered in
+  Hindi, by a Hindi voice.
 - Four MCP tools, 47 in all. `do_steps` does several actions in one call and reports what changed. A long job gets a
   number after 45 seconds and goes on; `job` asks how it is going or stops it. `ask_user`: Claude or Antigravity asks you something out loud and gets your spoken or
   typed answer, never a password, code or payment detail. `build_3d`: a Blender model built or edited with her kit.
 
+### Fixed
+- Gemini's answers froze half way: Chrome stops drawing a minimized window. Her browser now stays awake while she reads.
+- "Open Blender and make..." went to the AI you picked as a chat instead of to Blender, and changes to an open scene too.
+- A sign-in window left open, a refusal or a hung answer ended the request. She now does it with the next brain she has.
+- After "say send it, or cancel" she listens for your answer without her name.
+- Real voices were refused while learning a name: the check of their sound had been set on computer voices.
+- When the cloud ear says "too many requests" it is left alone for a while, and the ears on the PC do the work.
+- Talk or a TV in the room is no longer taken for a request when her two ears hear nothing alike.
+
 ### Changed
 - Her wake name needs no key, no AI, no internet and no training: the on-device spotter now knows how a name sounds in
   many voices, Indian accents included, and works that out for any name you choose. "Hey Zehen" uses it too.
-- Learning your voice goes by sound, not spelling: three tries that sound alike are enough, the best three of five are
-  kept, and she says why one didn't count (too quiet, too long, a TV). With a TV on, tap her pill and say it.
+- English is the default for hearing and answering; Hindi only when you turn it on. She no longer answers English in Hindi.
+- Learning your wake name: three tries an ear heard as the name are enough, whatever a check of their sound says; good ones
+  are never thrown away. Three ears on your PC listen, so it needs no cloud. When every ear spells the name wrong, three
+  tries that sound alike count. With a TV on she finds the name in the talk, or tap her pill and say it.
 - The first run starts with the microphone and ends with choosing a brain. The offline brain (1.1 GB) comes only when you
   ask for it.
 - She waits for a clear ending before she answers, instead of cutting in at a pause.

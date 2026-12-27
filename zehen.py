@@ -2820,13 +2820,25 @@ def fetch_ear(note=lambda s, frac=None: None):
 
 def moonshine_wanted(cfg):
     """English may be spoken (you didn't choose Hindi only), and you haven't asked for Whisper."""
-    return cfg.get("ear") != "whisper" and cfg.get("language", "auto") != "hi"
+    return cfg.get("ear") != "whisper" and lang_of(cfg) != "hi"
+
+
+def lang_of(cfg):
+    """The language she hears and answers in: English, unless you turned Hindi on in Settings ("auto": English and Hindi,
+    told apart by ear), or chose one yourself ("language" in the settings file)."""
+    said = cfg.get("language", "auto")
+    return said if said != "auto" else "auto" if cfg.get("hindi") else "en"
+
+
+def reply_in(cfg):
+    """The line every brain gets while she is in English: she once answered "what happen" in Hindi."""
+    return "" if lang_of(cfg) in ("auto", "hi") else "Always reply in English."
 
 
 def maybe_hindi(cfg):
     """Hindi or English, either may come (the Hindi ear is set up, the language is left on auto): Whisper tells them
     apart, so Moonshine's English is taken only when the wake ear agrees (ears_agree)."""
-    return cfg.get("language", "auto") == "auto" and hindi_ready() and cfg.get("hindi", True)
+    return lang_of(cfg) == "auto" and hindi_ready()
 
 
 def ears_agree(text, rough):
@@ -2889,7 +2901,9 @@ def _selftest_ear():
         assert moonshine_wanted({}) and moonshine_wanted({"language": "en"}) and not maybe_hindi({})
         assert not moonshine_wanted({"ear": "whisper"}) and not moonshine_wanted({"language": "hi"})
         globals()["hindi_ready"] = lambda: True  # the Hindi ear is set up: Whisper tells Hindi from English
-        assert maybe_hindi({}) and not maybe_hindi({"language": "en"}) and not maybe_hindi({"hindi": False})
+        assert maybe_hindi({"hindi": True}) and not maybe_hindi({}) and not maybe_hindi({"language": "en"}) and not maybe_hindi({"hindi": False})
+        assert lang_of({}) == "en" and reply_in({}) and lang_of({"hindi": True}) == "auto" and not reply_in({"hindi": True})
+        assert lang_of({"language": "hi"}) == "hi" and lang_of({"language": "en", "hindi": True}) == "en"  # yours, said outright
         sure = [("open", 1.0), ("notepad", 0.95)]
         assert ears_agree("Hey Zehen, open Notepad.", sure) and ears_agree("open notepad", sure)
         assert not ears_agree("open notepad", [("open", 0.9), ("notepad", 0.7)])  # the wake ear wasn't sure
@@ -2980,6 +2994,23 @@ def sounds_foreign(text):
     """A short request with letters neither English nor Hindi uses ("A vayú."): the ear guessed at a mumble in some
     other language. She asks again rather than act on a guess."""
     return len(text.split()) <= 3 and bool(re.search(r"[À-ÖØ-öø-ÿĀ-ž]", text))
+
+
+OTHER_TONGUE = re.compile(r"[\u00bf\u00a1]|\b(?:de|la|del|con|en|un|que|el|los|las|una|por|para|pero|como|está|não|uma|você|che|sono|der|die|das|und|nicht|ist|les|une|"
+                          r"est|dans|pour|avec|het|een|niet)\b", re.I)
+
+
+def room_talk(heard, small, lang="auto"):
+    """What her ears make of a talk or a TV in the room: her two ears hear nothing alike ("Gorgon, Marty." and "can you
+    know when i see"; every real request in the log shares words), or it came out as Spanish, German... that you don't
+    speak to her ("Por particular, que el Cuneo?"). It once stopped a job she was doing."""
+    a, b = (re.sub(r"[^a-z ]", " ", x.lower()) for x in (heard, small))
+    if not b.strip() or lang in ("auto", "en", "hi") and (len(set(OTHER_TONGUE.findall(heard.lower()))) > 1 or heard.lstrip()[:1] in "\u00bf\u00a1"):
+        return True
+    if not a.strip() or re.search(r"[\u0900-\u097f]", heard):  # Hindi: the quick ear only knows English
+        return False
+    return not {w for w in a.split() if len(w) > 2} & {w for w in b.split() if len(w) > 2} and difflib.SequenceMatcher(
+        None, a.replace(" ", ""), b.replace(" ", "")).ratio() < 0.35
 
 
 def sane_transcript(text, hints=(), other=""):
@@ -3633,7 +3664,7 @@ def hear_local(cfg, pcm, hints=(), rough=None):
         return ""
     names = ", ".join(h for h in list(hints)[:14] if h)[:240]
     prompt = f"{wake_name()}, Claude, Antigravity, voice commands for a PC assistant. " + names
-    lang = cfg.get("language", "auto")
+    lang = lang_of(cfg)
     opts = dict(beam_size=2, temperature=0, without_timestamps=True, vad_filter=False, condition_on_previous_text=False)
     join = lambda segs: " ".join(g.text.strip() for g in segs if g.no_speech_prob < 0.65 and g.avg_logprob > -1.35).strip()
     if lang == "hi" and hindi_ready():
@@ -3649,7 +3680,7 @@ def hear_local(cfg, pcm, hints=(), rough=None):
             trace("Moonshine failed, Whisper hears it:", repr(e)[:120])
     segs = list(stt_engine(cfg).transcribe(x, language="en", initial_prompt=prompt, **opts)[0])
     worst = min((g.avg_logprob for g in segs), default=0.0)
-    if lang != "auto" or worst >= HINDI_DOUBT or not hindi_ready() or not cfg.get("hindi", True):
+    if lang != "auto" or worst >= HINDI_DOUBT or not hindi_ready():
         return join(segs)
     hm = stt_hindi()  # the multilingual model decides English or Hindi first: unclear English stays English
     d = dict(hm.detect_language(audio=x)[2])
@@ -7290,6 +7321,8 @@ AI_APPS = {  # exe: how her windows are found (Antigravity titles its window aft
     "antigravity": {"name": "Antigravity", "exe": "antigravity.exe", "for": "coding", "tint": "#7aa7ff",
                     "get": "https://antigravity.google/download"},
 }
+# the two brains you pick: a quick one in the browser (questions, writing, messages, pictures: cfg "ai_route") and an app for
+# the big jobs (code, projects, Blender: cfg "ai_big"). Hybrid: she picks. ZEHEN only: your own key does it all.
 AI_ROUTES = (("hybrid", "Hybrid"), ("claude", "Claude"), ("antigravity", "Antigravity"), ("chatgpt", "ChatGPT"),
              ("gemini", "Gemini"), ("zehen", "ZEHEN only"))
 
@@ -7338,14 +7371,77 @@ def agy_ready(fresh=False):
     return _AGY["ok"]
 
 
-def agy_ask(prompt, chat="", stop=None, best=False, timeout=900):
+CLAUDE_MODELS = [(m, f"{m.title()} ({v.title()})") for m in ("opus", "sonnet", "haiku", "fable") for v in ("low", "medium", "high")]  # its command's own names
+_BIG_PICK, _AGY_LIST = {}, []  # what you picked under BIG JOBS: {"antigravity": {"family", "level"}, "claude": ...}; agy's list
+
+
+def agy_models():
+    """[(id, "Gemini Neon (High)")]: the models your Antigravity plan has, from its own command, which spends nothing."""
+    if not (exe := agy_exe()):
+        return []
+    with contextlib.suppress(Exception):
+        _, out, _ = run_hidden([exe, "models"], 30)
+        if got := re.findall(r"(?m)^([\w.-]+)\t(.+?)\s*$", out):
+            _AGY_LIST[:] = got
+    return _AGY_LIST
+
+
+def model_families(who):
+    """{"Gemini Neon": {"High": id, "Low": id}}: the models of an app and how hard each can think, in its own order."""
+    out = {}
+    for mid, label in CLAUDE_MODELS if who == "claude" else _AGY_LIST:
+        m = re.fullmatch(r"(.+?) \((Low|Medium|High|XHigh|Max)\)", label)
+        out.setdefault(m[1] if m else label, {})[m[2] if m else ""] = mid
+    return out
+
+
+def big_model_args(who, effort):
+    """The command's words for the model and the thinking you picked for big jobs; effort is hers when you left it to her."""
+    pick, fams = _BIG_PICK.get(who, {}), model_families(who)
+    levels, level = fams.get(pick.get("family") or "", {}), pick.get("level", "")
+    if not levels:  # her choice of model: only how hard it thinks
+        return ["--effort", (level or effort).lower()]
+    want = level or effort.title()
+    if want not in levels:
+        want = next((v for v in ("High", "Medium", "XHigh", "Low", "") if v in levels), next(iter(levels)))
+    return ["--model", levels[want], *(["--effort", want.lower()] if who == "claude" else [])]  # (agy's names carry the effort)
+
+
+def claude_exe():
+    """Claude Code's command, if you have it: the official way to give Claude a whole job on your own plan."""
+    at = Path.home() / ".local/bin/claude.exe"
+    return str(at) if at.exists() else shutil.which("claude") or ""
+
+
+def claude_ask(prompt, chat="", stop=None, timeout=900, folder=None, effort="medium"):
+    """One whole job for Claude Code: (its answer, the session's id). In the project's folder it may write files, and
+    nothing more: what else it would need your permission for, it leaves out."""
+    args = [claude_exe(), "-p", prompt[:28000], "--output-format", "json", "--permission-mode", "acceptEdits",
+            *(big_model_args("claude", effort) if _BIG_PICK.get("claude") else []), *(["--resume", chat] if chat else [])]
+    code, out, err = run_hidden(args, timeout, stop, str(folder or AGY_DIR))
+    if stop is not None and stop.is_set():
+        return "", chat
+    try:
+        d = json.loads(out[out.index("{"):])
+    except ValueError:
+        d = {}
+    answer = (d.get("result") or "").strip()
+    trace("claude:", d.get("subtype"), "exit", code, err[:200])
+    if answer and not d.get("is_error"):
+        return answer, d.get("session_id") or chat
+    raise RuntimeError("Claude isn't signed in for this. Run claude once and sign in." if re.search(r"log ?in|auth|api key", f"{answer} {err}", re.I)
+                       else "Claude took too long over that one." if code is None else "Claude didn't finish that one.")
+
+
+def agy_ask(prompt, chat="", stop=None, best=False, timeout=900, folder=None):
     """One whole job for Antigravity through agy: (its answer, the chat's id, for the next question in it). A
     RuntimeError says in plain words what went wrong. It never gets --dangerously-skip-permissions: what it would need
     your permission for, it leaves out."""
     AGY_DIR.mkdir(parents=True, exist_ok=True)
     args = [agy_exe(), "-p", prompt[:28000], "--output-format", "json", "--print-timeout", f"{timeout}s", "--disable-slash-commands",
-            "--effort", "high" if best else "low", *(["--conversation", chat] if chat else [])]
-    code, out, err = run_hidden(args, timeout + 15, stop, str(AGY_DIR))
+            *big_model_args("antigravity", {True: "high", False: "low"}.get(best, best)), *(["--conversation", chat] if chat else []),
+            *(["--mode", "accept-edits"] if folder else [])]  # a project's own folder: it writes the files there itself
+    code, out, err = run_hidden(args, timeout + 15, stop, str(folder or AGY_DIR))
     if stop is not None and stop.is_set():
         return "", chat
     try:
@@ -7433,6 +7529,12 @@ WEB_JS = r"""var __z = (() => {
   const seen = e => {  // the words a reader sees: no hidden labels ("Opens in a new window"), buttons or citations
     const tmp = document.createElement('div'); tmp.style.cssText = 'position:fixed;left:-99999px;top:0;width:800px';
     tmp.appendChild(e.cloneNode(true));
+    // code comes back as it was written, between ``` lines: without the box's "Python" label, its indents kept
+    [...tmp.querySelectorAll('code-block, pre')].filter(p => !p.parentElement.closest('code-block, pre')).forEach(p => {
+      const c = p.querySelector('code, .cm-content') || p, ls = [...c.querySelectorAll('.cm-line')], d = document.createElement('div');
+      d.style.whiteSpace = 'pre';
+      d.textContent = '```\n' + (ls.length ? ls.map(l => l.textContent).join('\n') : c.textContent).replace(/\n+$/, '') + '\n```';
+      p.replaceWith(d); });
     tmp.querySelectorAll('button,[role="button"],svg,[aria-hidden="true"],.sr-only,.cdk-visually-hidden,' +
       '[class*="visually-hidden"],script,style,sup,source-footnote,sources-carousel-inline').forEach(x => x.remove());
     document.body.appendChild(tmp); const t = tmp.innerText; tmp.remove(); return t; };
@@ -7458,6 +7560,21 @@ WEB_JS = r"""var __z = (() => {
     sendAt() { return at(near(SEND, box())); },  // clicked by the browser itself: some sites ignore a script's click
     stopAt() { return at(near(STOP, box())); },
     click(which) { const e = near(which === 'stop' ? STOP : SEND, box()); if (!e || off(e)) return false; e.click(); return true; },
+    async picture(sel, before, old) {  // the picture in the newest answer, whole, as it was made; else how far it is
+      const rs = [...document.querySelectorAll(sel)].filter(e => !(e.parentElement && e.parentElement.closest(sel)));
+      const r = rs.length > before ? rs[rs.length - 1] : null;
+      const im = [...document.querySelectorAll('main img, model-response img')].filter(i => i.complete && i.naturalWidth >= 400 && !old.includes(i.src)).pop();
+      const busy = !!near(STOP, box());
+      if (!im || busy) return {busy, text: r ? seen(r).trim().slice(0, 300) : ''};
+      let d;
+      try { const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight;  // (its address
+        c.getContext('2d').drawImage(im, 0, 0); d = c.toDataURL('image/png'); }  // is gone once it is shown, the picture isn't)
+      catch { const b = await (await fetch(im.src)).blob();
+        d = await new Promise(ok => { const f = new FileReader(); f.onload = () => ok(f.result); f.readAsDataURL(b); }); }
+      return {busy, src: im.src, data: d.slice(d.indexOf(',') + 1)}; },
+    pictures() { return [...document.querySelectorAll('img')].map(i => i.src); },
+    newChat() { const e = [...document.querySelectorAll('a, button, [role="button"]')].find(e => vis(e) && !off(e)
+        && /^new chat$/.test(flat(e.getAttribute('aria-label') || e.innerText))); if (e) e.click(); return !!e; },
     focus() { const b = box(); if (!b) return false; b.focus();
       if (b.tagName !== 'TEXTAREA') { const s = getSelection(); s.selectAllChildren(b); s.collapseToEnd(); }
       return true; },
@@ -7471,14 +7588,15 @@ WEB_JS = r"""var __z = (() => {
       const turn = last && last.closest('article, [data-testid^="conversation-turn"], model-response');
       const copied = !!turn && [...turn.querySelectorAll('button, [role="button"]')].some(b => vis(b)
         && /\bcopy\b/i.test(label(b)) && !/code/i.test(label(b)) && !b.closest('pre, code-block, .code-block'));
-      return {n: rs.length, text, busy: !!near(STOP, box()),
+      const typing = rs.length > before && !!last.querySelector('.markdown[aria-busy="true"]');  // Gemini, still writing
+      return {n: rs.length, text, busy: typing || !!near(STOP, box()),
               complete: !!(rs.length > before && (last.hasAttribute('data-message-complete') || copied))}; }
   };
 })();
 """
 # status-only words a reply shows before the answer: not the answer yet
 WEB_WAIT = re.compile(r"(?:(?:chatgpt|gemini) said:?\s*)?(?:thinking|searching(?: the web)?|reasoning|analy[sz]ing|"
-                      r"working|show thinking|just a sec(?:ond)?|one moment)?[\s.…]*", re.I)
+                      r"working|show thinking|just a sec(?:ond)?|one moment|creating your image[^\n]*|generating[^\n]{0,40})?[\s.…]*", re.I)
 
 
 # --- Mail, meetings, WhatsApp and reminders: each opens the real app or site already filled in (a link, so no
@@ -7572,8 +7690,24 @@ def contact_key(name):
 
 _THEN = r"(?:,?\s+(?:saying|that says|that|about|to say|and say|and tell (?:him|her|them)|telling (?:him|her|them)|with the message|to)\s+|\s*:\s*)"
 _MAIL = r"(?:e-?mail|mail)"
-_WA = r"(?:the )?what'?s ?app"  # "call mom on the whatsapp"
+_WA = r"(?:the )?(?:what'?s ?app|wats ?app|w p|wp)"  # "call mom on the whatsapp", "open wp"
+_APP = rf"(?:{_WA}|sms|text|{_MAIL}|gmail|outlook)"
+_HOW = (r"(?P<how>(?:(?:draft|really|very|perfect|nice|good|great|best|better|polite|professional|formal|informal|casual|sweet|cute|"
+        r"lovely|loving|romantic|funny|friendly|kind|warm|short|long|quick|simple|proper|beautiful|respectful|serious|strong|small|"
+        r"little|heartfelt|sincere|happy|sorry|thank you|birthday|and)[ ,]+)*)")
+_SAYS = (rf"(?:{_THEN}|\s+(?=(?:for|because|asking|wishing|inviting|reminding|explaining|apologi[sz]ing|thanking|congratulating|"
+         r"requesting|if|when|regarding|on)\b))")
+_PHONE = r"(?:the |my |your )?(?:phone|mobile|cell|cell ?phone|sim|phone link)"
 COMMS = [  # (kind, pattern): matched whole, on what you said (wake words already off)
+    # written for you: "draft a nice message to mom that I'll be late", "write an email to my boss about leave tomorrow"
+    ("draft", rf"(?:open {_APP},? (?:and |then )?)?(?P<verb>draft|write|compose|make|prepare|create|send|type)(?: me| up| out)?\s+"
+              rf"(?:(?:an?|the|one|my|some)\s+)?{_HOW}(?P<app>{_APP}\s+)?(?P<what>message|msg|text|sms|{_MAIL}|reply)\s+(?P<to>to|for)\s+"
+              rf"(?P<who>[\w.@ ]{{1,40}}?)(?:\s+(?:on|in|via|through|by|as)\s+(?:an? )?(?P<app2>{_APP}))?{_SAYS}(?P<msg>.+)"),
+    ("draft", rf"(?:open {_APP},? (?:and |then )?)?(?P<verb>draft|write|compose|make|prepare|create|send|type)(?: me| up| out)?\s+"
+              rf"(?:(?:an?|the|one|my|some)\s+)?{_HOW}(?P<app>{_APP}\s+)?(?P<what>message|msg|text|sms|{_MAIL}|reply)\s+(?P<to>to|for)\s+"
+              rf"(?P<who>(?:my )?[a-z]+)(?:\s+(?:on|in|via|through|by|as)\s+(?:an? )?(?P<app2>{_APP}))?\s+(?P<msg>\S.+)"),
+    ("draft", rf"(?P<verb>send|write|draft|text|message) (?P<who>[\w ]{{1,30}}?) (?:an? |the ){_HOW}(?P<app>{_APP}\s+)?"
+              rf"(?P<what>message|msg|text|sms|{_MAIL}){_SAYS}(?P<msg>.+)"),
     ("save", rf"(?:save |remember |add |note )?(?:that )?(?P<who>[\w ]{{1,30}}?)(?:'s| s|s)\s+{_MAIL}(?: address| id)?\s+(?:is\s+)?(?P<v>.+)"),
     ("save", rf"(?:save |remember |add |note )?(?:that )?(?P<who>[\w ]{{1,30}}?)(?:'s| s|s)\s+(?:phone |mobile |{_WA} |contact )?(?:number|no)\s+(?:is\s+)?(?P<v>[\d\s()+-]{{7,}})"),
     ("remind", r"(?:please |can you )?(?:remind me|set (?:a |an )?(?:reminder|alarm)(?: for me)?|add a reminder)\b(?P<rest>.*)"),
@@ -7590,6 +7724,13 @@ COMMS = [  # (kind, pattern): matched whole, on what you said (wake words alread
     ("unfact", r"(?:please )?(?:forget|delete|remove|erase) (?:that |about |the (?:fact|note) (?:that |about )?)(?P<v>.{3,200})"),
     ("ask", r"(?:what|when|where|who|which|whats|how many|how old)(?:'s| is| are| was| were| does| do)?(?: my| our) (?P<v>.{2,80})"),
     ("meet", r"(?:please |can you )?(?:book|schedule|set up|arrange|create|add|plan|fix)\s+(?:a |an |the )?(?:quick )?(?P<what>call|meeting|meet|video call|event|appointment)\b(?P<rest>.*)"),
+    ("wcall", r"(?:make|place|start) (?:an? )?(?P<video>video )?call (?:to|with) (?P<who>[\w ]{1,30}?)"),
+    ("wcall", r"give (?P<who>[\w ]{1,30}?) (?:an? )(?P<video>video )?(?:call|ring)"),
+    ("pcall", rf"(?:make |give )?(?:a )?(?:phone call (?:to )?|dial )(?P<who>[\w +]{{1,30}}?)(?: (?:on|from|by|with|using|through) {_PHONE})?"),
+    ("pcall", rf"(?:phone |ring |call )(?P<who>[\w +]{{1,30}}?) (?:on|from|by|with|using|through) {_PHONE}"),
+    ("sms", rf"(?:send )?(?:an? )?sms (?:to )?(?P<who>[\w ]{{1,30}}?){_THEN}(?P<msg>.+)"),
+    ("sms", r"(?:send )?(?:an? )?sms (?:to )?(?P<who>(?:my )?[a-z]+)(?:\s+(?P<msg>\S.+))?"),
+    ("sms", rf"(?:send )?(?:an? )?(?:message|text|msg) (?:to )?(?P<who>[\w ]{{1,30}}?) (?:by|via|as|through|on) (?:an? )?(?:sms|{_PHONE}){_THEN}(?P<msg>.+)"),
     ("wcall", rf"(?:open {_WA},? (?:and |then )?)?(?P<video>video )?call (?P<who>[\w ]{{1,30}}?)(?: on {_WA})?"),
     ("wcall", rf"(?:{_WA}|make a {_WA}) (?P<video>video )?call (?:to )?(?P<who>[\w ]{{1,30}}?)"),
     ("wmsg", rf"(?:open {_WA},? (?:and |then )?)?send (?:an? )?(?:{_WA} )?(?:message|text|msg) to (?P<who>(?:my )?[a-z]+)(?: on {_WA})?"),
@@ -7607,11 +7748,19 @@ COMMS = [  # (kind, pattern): matched whole, on what you said (wake words alread
     ("wmsg", rf"(?:open {_WA},? (?:and |then )?)?(?:send )?(?:an? )?(?:{_WA} )?(?:message|msg|ping) (?:to )?(?P<who>[a-z]+)\s+(?P<msg>\S.+)"),
     ("wmsg", rf"(?P<who>[\w ]{{1,30}}?) ko (?:{_WA} (?:pe |par )?)?(?:message|msg|text|massage)(?: (?:karo|kar do|bhejo|send karo|bhej do))?"
              rf"(?:,? (?:ki|ke|that|bolo))? (?P<msg>.+)"),
+    # no app named: "let Rahul know I'm running late", "tell mom that dinner is ready"
+    ("wmsg", r"(?:please |can you )?let (?P<who>(?:my )?[a-z]+(?: [a-z]+)?) know(?: that)? (?P<msg>.+)"),
+    ("wmsg", r"(?:please |can you )?(?:tell|inform) (?P<who>(?:my )?[a-z]+) (?:that (?=\S+ \S)|(?=(?:i|i'm|i'll|i've|we|we're|we'll)\b))(?P<msg>.+)"),
     ("mail", rf"(?:please |can you )?(?:send|write|compose|draft)\s+(?:an? )?{_MAIL}\s+to\s+(?P<who>[\w.@ ]+?)(?:{_THEN}(?P<msg>.+))?"),
     ("mail", rf"(?:please |can you )?(?:send|write) (?P<who>[\w.@ ]{{1,40}}?) an? {_MAIL}(?:{_THEN}(?P<msg>.+))?"),
     ("mail", rf"(?:please |can you )?{_MAIL} (?:to )?(?P<who>[\w.@ ]{{1,40}}?)(?:{_THEN}(?P<msg>.+))?"),
 ]
 COMMS = [(k, re.compile(p, re.I)) for k, p in COMMS]
+NOT_WHO = {"me", "it", "this", "that", "back", "him", "her", "them", "us", "you", "here", "there", "now", "everyone", "everybody",
+           "someone", "somebody", "anyone", "people", "zehen", "claude", "gemini", "chatgpt", "antigravity", "yourself", "story", "joke",
+           "my", "the", "a", "an"}
+# said after the message itself: "message mom that I'll be late, and make it sweet"
+STYLE_TAIL = re.compile(r"[,.]?\s+(?:and |but |please )*(?:make|keep|write|say) it (?P<how>(?!to\b|on\b|at\b)[\w ,']{3,60})$", re.I)
 
 
 def parse_comm(text):
@@ -7621,15 +7770,27 @@ def parse_comm(text):
     first = re.split(r"(?<=[.!?])\s+", s, maxsplit=1)[0].rstrip(".!?")  # "Call Mom. Thank you Mom.": the ear added one
     verbs = list(re.finditer(r"\b(?:video call|call|message|text|e-?mail|remind me)\b", s, re.I))
     tail = s[verbs[-1].start():] if verbs else s  # "call on open whatsapp and call mom": the ear doubled the start
+    style = STYLE_TAIL.search(s)
+    if style and (d := parse_comm(s[:style.start()])) and d["kind"] in ("wmsg", "sms", "mail") and d.get("msg"):
+        return {**d, "write": True, "how": f"{d.get('how', '')} {style['how']}".strip()}
+    if re.match(r"(?:(?:please|can you|could you)\s+)*(?:make|create|write|build|draw|explain|how|why)\b", s, re.I):
+        tail = s  # "make a message box in python" isn't a message to Box
     for said in dict.fromkeys((s, first, tail)):
         for kind, rx in COMMS:
             if m := rx.fullmatch(said):
                 d = {k: (v or "").strip(" ,.") for k, v in m.groupdict().items()}
                 if "who" in d and (len(d["who"].split()) > 4 or not d["who"] or re.search(_WA, d["who"], re.I) or  # "on whatsapp"
                                    contact_key(d["who"]).split()[0] in ("on", "via", "in", "through", "using", "to", "for", "from", "send",
-                                                                        "a", "an") or contact_key(d["who"]).split()[0] in
-                                   ("me", "it", "this", "that", "back", "him", "her", "them", "us", "you", "here", "there", "now")):
+                                                                        "a", "an") or contact_key(d["who"]).split()[0] in NOT_WHO):
                     continue
+                if kind == "draft":
+                    if d["verb"].lower() in ("send", "type", "text", "message") and not d["how"]:
+                        continue  # "send a message to mom that I'm late": your own words, as they are
+                    app = " ".join((d.get("app") or "", d.get("app2") or "", d["what"])).lower()
+                    if d.get("to") == "for" and (len(d["who"].split()) > 2 or d["what"].lower() == "text" and not d.get("app2")):
+                        continue  # "write a text for my English class"
+                    kind = "sms" if "sms" in app else "mail" if re.search(r"mail|outlook", app) else "wmsg"
+                    return {"kind": kind, "who": d["who"], "msg": d["msg"], "write": True, "how": d["how"]}
                 if kind == "remind" and said == tail and verbs:  # "mom said call her, and remind me at 6": the what
                     d["before"] = re.sub(r"^(?:what'?s up|so|ok(?:ay)?|listen|also)[,\s]+|[,\s]+(?:and|also|then|so)$", "",
                                          s[:verbs[-1].start()].strip(" ,."), flags=re.I).strip(" ,.")
@@ -7666,7 +7827,42 @@ def mail_subject(body):
     return first[:1].upper() + first[1:]
 
 
-YES_GO = {"yes", "yeah", "yep", "ok", "okay", "sure", "confirm", "go ahead", "do it", "yes do it", "yes please",
+MESSAGE_SYSTEM = (
+    "You write the messages someone sends from their own phone or mailbox. Write the {what} they want to send to {who}, in the "
+    "first person, speaking to {who}. Say what they asked for and nothing invented: no made-up times, reasons, people, names or "
+    "promises, and no placeholders like [Name]. It should sound like a real, thoughtful person, with correct spelling and "
+    "punctuation, in the language they ask for, else the language of their words.{style}{shape}\nReply with ONLY the {what}: no "
+    "quotes, no notes, no choices.")
+DRAFT_READ = re.compile(r"(?:please )?(?:read|say) (?:it|that|the message|the email)(?: to me)?(?: again| out| back| loud)*|what does it say|what did you write|"
+                        r"what(?:'s| is| s) (?:it|the message)|show me(?: the message)?|again")
+DRAFT_GOOD = re.compile(r"(?:yes |yeah |ok |okay )?(?:it s |it is |that s |that is |looks |sounds |very )*(?:perfect|good|great|nice|fine|correct|right|awesome)")
+DRAFT_SEND = re.compile(r"(?:(?:yes|yeah|ok|okay|haan|ha|perfect|good|great|nice|fine|it s|that s|looks|sounds|now|please|and|so|just)\s+)*(?:send|bhej|bhejo)"
+                        r"(?: do| it| this| that| now| please| the message| the email| to (?:him|her|them))*")
+DRAFT_EDIT = re.compile(
+    r"(?:(?:no|nope|wait|actually|okay|ok|please|can you|could you|and|but|now|also|just|zehen)\s+)*(?:make|change|add|remove|delete|take out|"
+    r"say|tell (?:him|her|them)|write|rewrite|redo|replace|shorten|translate|fix|check|correct|improve|use|include|mention|start|end|sign|put|"
+    r"don t (?:say|mention|use)|do not (?:say|mention|use)|shorter|longer|more|less|nicer|politer|simpler|funnier|sweeter|softer|in (?:hindi|english|"
+    r"hinglish|gujarati|marathi|tamil|telugu|bengali|punjabi|urdu|spanish|french|german)|not like (?:this|that)|try again|another one|different)\b")
+
+
+def clean_message(text, mail=False):
+    """The message out of an AI's answer: (subject, words). Without its "Sure, here it is:", quotes, stars or [Your Name]."""
+    text = re.sub(r"<think>.*?(?:</think>|$)", "", text or "", flags=re.S).strip()
+    if text.startswith("{"):  # a small brain that answers in plans
+        text = parse_plan(text)[0]
+    if f := re.search(r"```[^\n]*\n(.*?)```", text, re.S):
+        text = f[1].strip()
+    text = re.sub(r"\*\*|__", "", text)
+    text = re.sub(r"^(?:sure|of course|certainly|okay|here(?:'s| is| you go))\b[^\n]*:\s*\n+", "", text, flags=re.I)
+    subject = ""
+    if m := re.match(r"\s*subject\s*:\s*(.+?)(?:\n+|$)", text, re.I):
+        subject, text = m[1].strip(), text[m.end():]
+    text = re.sub(r"[ \t]*\[[^\]\n]{2,40}\]", "", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip().strip('"\u201c\u201d').strip()
+    return subject, text if mail else " ".join(text.split())  # Enter would send a chat message half written
+
+
+YES_GO = {"haan", "bhej do", "bhejo", "haan bhej do", "yes", "yeah", "yep", "ok", "okay", "sure", "confirm", "go ahead", "do it", "yes do it", "yes please",
           "send", "send it", "yes send", "yes send it", "send now", "send it now", "save", "save it", "yes save it",
           "book it", "yes book it", "call", "call now", "call him", "call her", "yes call", "call them"}
 NO_GO = {"no", "nope", "cancel", "cancel it", "stop", "don't", "dont", "don t", "don't send", "don t send", "no thanks",
@@ -7757,7 +7953,7 @@ def yes_no(t):
     if " ".join(w) in YES_GO or (w[0] in ("yes", "yeah", "yep", "confirm") and len(w) <= 3) or (
             w[0] in ("send", "call", "save", "book") and len(w) <= 3 and set(w[1:]) <= YES_FILLER):
         return "yes"  # "send it", "call her": a yes. "call Dad", "save the file": something new, never a yes
-    if " ".join(w) in NO_GO or w[0] in ("no", "nope", "cancel", "don't", "dont", "stop"):
+    if " ".join(w) in NO_GO or w[0] in ("no", "nope", "cancel", "don't", "dont", "stop") or w[:2] in (["don", "t"], ["do", "not"]):
         return "no"
     return ""
 
@@ -7785,6 +7981,7 @@ CONNECT_BROWSER = re.compile(r"(?:please |zehen |hey zehen )*(?:connect|link|hoo
 WEB_FAIL = re.compile(r"\b(?:having a hard time fulfilling|encounter(?:ed|ing)? an error|something went wrong|"
                       r"an error (?:occurred|has occurred)|error generating|seems to have gone wrong)\b", re.I)  # the site's own stock error, not an answer
 WEB_LABEL = re.compile(r"[ \t]*\(?opens? in a new (?:window|tab)\)?", re.I)  # a link's hidden label, not words
+_WEB_PACE = {}  # site -> [when its last answer ended, seconds to leave before the next message]
 WEB_EMPTY = "\x00empty"  # what web_wait returns when the site finished with no words: it refused this one
 
 
@@ -7949,20 +8146,37 @@ def _front_signin():
     return False
 
 
-def web_close_signin():
-    """DONE: her sign-in window closes the way its X does (so Chrome saves the sign-in), never killed. True once
-    it's closed."""
+LOGIN_PAGE = re.compile(r"sign[ -]?(?:in|up)|log[ -]?in|google accounts|choose an account|verify|2-step|password|passkey|captcha|just a moment", re.I)
+
+
+def _signin_windows():
+    """The windows of her sign-in browser: [(handle, title)]."""
     exe, prof = web_profile()
     ps = (f"Get-CimInstance Win32_Process -Filter \"Name='{os.path.basename(exe)}'\" | Where-Object {{ "
           f"$_.CommandLine -like '*{prof}*' -and $_.CommandLine -notlike '*--type=*' }} | "
           "Select-Object -ExpandProperty ProcessId")
+    pids = set()
     with contextlib.suppress(Exception):
         out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
                              timeout=20, creationflags=0x08000000).stdout.split()
         pids = {int(x) for x in out if x.isdigit()}
-        for hw, _ in list_windows():
-            if window_pid(hw) in pids:
-                u32.PostMessageW(hw, 0x0010, 0, 0)  # WM_CLOSE
+    return [(h, t) for h, t in list_windows() if window_pid(h) in pids]
+
+
+def web_still_signing():
+    """Are you in the middle of signing in: a login page on it, or you are in that window right now? Left open on Gemini
+    or ChatGPT it is finished with: she used to turn every request away until you had closed it."""
+    fg = u32.GetForegroundWindow()
+    return any(LOGIN_PAGE.search(t) or h == fg for h, t in _signin_windows())
+
+
+def web_close_signin():
+    """DONE: her sign-in window closes the way its X does (so Chrome saves the sign-in), never killed. True once
+    it's closed."""
+    prof = web_profile()[1]
+    with contextlib.suppress(Exception):
+        for hw, _ in _signin_windows():
+            u32.PostMessageW(hw, 0x0010, 0, 0)  # WM_CLOSE
     t_end = time.monotonic() + 15
     while web_profile_open(prof) and time.monotonic() < t_end:
         time.sleep(0.3)
@@ -7988,8 +8202,8 @@ def web_signin(urls):
 
 def web_launch(urls):
     """Start her browser window on these pages, with its own profile (your sign-ins stay there). Its port."""
-    if web_signing():
-        raise WebError("Finish signing in, then close my browser window, and ask me again.")
+    if web_signing() and (web_still_signing() or not web_close_signin()):
+        raise WebError("The window for signing in to Gemini and ChatGPT is still open: press DONE in my AI APPS tab once you're in.")
     exe, prof = web_profile()
     with contextlib.suppress(OSError):
         (prof / "DevToolsActivePort").unlink()  # a stale one from last time would point at nothing
@@ -8077,13 +8291,22 @@ def web_tab(key, fresh=False, show=False):
         time.sleep(0.3)
     if page is None:
         raise WebError(f"I couldn't open {site['name']} in my browser.")
-    if fresh and urllib.parse.urlparse(page.get("url", "")).path.strip("/") not in ("", "app"):
+    empty = ("['', 'app'].includes(location.pathname.replace(/^\\/|\\/$/g, '')) && "  # (a chat that failed keeps the
+             f"!document.querySelector({json.dumps('user-query, [data-message-author-role], ' + site['reply'])})")  # new chat's address)
+    is_new = False
+    if fresh:  # the site's own New chat button first: at once, where loading the page again takes eight seconds
+        with contextlib.suppress(Exception), web_awake(port, page):
+            if not (is_new := web_eval(port, page, empty, timeout=3)) and web_eval(port, page, "__z.newChat()", timeout=3):
+                t_end = time.monotonic() + 3
+                while not (is_new := web_eval(port, page, empty, timeout=3)) and time.monotonic() < t_end:
+                    time.sleep(0.1)
+    if fresh and not is_new:
         cdp(_page_ws(port, page), ("Page.navigate", {"url": site["url"]}))
         t_end = time.monotonic() + 10  # until the new chat is really there: replies counted on the old one, still
         time.sleep(0.5)                # showing, made the new chat's first answer look old
         while time.monotonic() < t_end:
             with contextlib.suppress(Exception):
-                if (web_eval(port, page, "location.pathname", timeout=3) or "x").strip("/") in ("", "app"):
+                if web_eval(port, page, empty, timeout=3):
                     break
             time.sleep(0.3)
     WEB_TABS[key] = page["id"]
@@ -8095,6 +8318,11 @@ def web_tab(key, fresh=False, show=False):
             if prev and u32.IsWindow(prev):
                 focus_window(prev)
     return port, page
+
+
+def suppressed(f, *a):
+    with contextlib.suppress(Exception):
+        return f(*a)
 
 
 def web_connect():
@@ -8207,8 +8435,9 @@ def web_send(key, prompt, new_chat=False, image=None):
 
 def _web_send_once(key, prompt, new_chat=False, image=None):
     site = WEB_AI[key]
-    with _web_lock:
+    with _web_lock, contextlib.ExitStack() as held:
         port, page = web_tab(key, fresh=new_chat)
+        held.enter_context(web_awake(port, page))  # (asleep, one click took five seconds)
         st, t0, kicked = {}, time.monotonic(), 0
         while (waited := time.monotonic() - t0) < 30:  # loaded, and not still answering something else
             with contextlib.suppress(WebError, OSError):
@@ -8278,10 +8507,18 @@ def _web_send_once(key, prompt, new_chat=False, image=None):
             if time.monotonic() > t_end:
                 break  # no Send button we know: Enter sends on both sites
             time.sleep(0.3)
+        pace = _WEB_PACE.setdefault(key, [-1e9, 0.0])
+        time.sleep(max(0.0, pace[0] + pace[1] - time.monotonic()))
+        # really sent: the page is answering, or your words are in the chat (the box emptying alone can be a page
+        # that was still loading and wiped them)
+        tail = json.dumps(" ".join(prompt.split())[-40:].lower())
+        sent = (f"__z.status({json.dumps(site['signin'])}).busy || ({tail} && document.body.innerText"
+                f".replace(/\\s+/g, ' ').toLowerCase().includes({tail}))")
         # a real click (some sites ignore a script's), a script's click (a minimized window can drop a real one),
         # then Enter: the first that empties the box sent it
-        for way in ((lambda: web_click(port, page, xy)) if xy else None,
-                    lambda: web_eval(port, page, "__z.click('send')"), lambda: _web_enter(port, page)):
+        js, enter = lambda: web_eval(port, page, "__z.click('send')"), lambda: _web_enter(port, page)
+        for way in ((lambda: web_click(port, page, xy)) if xy else None, js, enter, js, enter, js):  # (a page that has
+            # only just loaded shows its box and Send button seconds before they work)
             if way is None:
                 continue
             way()
@@ -8289,24 +8526,33 @@ def _web_send_once(key, prompt, new_chat=False, image=None):
             while landed() and time.monotonic() < t_end:
                 time.sleep(0.3)
             if not landed():
-                time.sleep(1.5)  # a site that refuses it puts your words back in the box
+                t_end = time.monotonic() + 1.5  # a site that refuses it puts your words back in the box
+                while time.monotonic() < t_end and not web_eval(port, page, sent):
+                    time.sleep(0.1)
                 if not landed():
                     break
         else:
             clear()
             raise WebError(f"{site['name']} didn't send the message.")
-        # really sent: the page is answering, or your words are in the chat (the box emptying alone can be a page
-        # that was still loading and wiped them)
-        tail = json.dumps(" ".join(prompt.split())[-40:].lower())
-        sent = (f"__z.status({json.dumps(site['signin'])}).busy || ({tail} && document.body.innerText"
-                f".replace(/\\s+/g, ' ').toLowerCase().includes({tail}))")
         t_end = time.monotonic() + 8
         while not web_eval(port, page, sent):
             if time.monotonic() > t_end:
                 raise WebLost(f"{site['name']} didn't take the message.")
             time.sleep(0.4)
         trace(f"{site['name']}: sent {len(prompt)} chars | new chat: {new_chat} | tab: {page.get('url', '')[:60]}")
-        return {"key": key, "port": port, "page": page, "before": before, "probe": " ".join(prompt.split())[:60]}
+        return {"key": key, "port": port, "page": page, "before": before, "probe": " ".join(prompt.split())[:60],
+                "long": len(prompt) > 3000, "soon": time.monotonic() - pace[0] < 10}
+
+
+def web_lines(text):
+    """The words of an answer, line by line (a drawing is one shape a line), without gaps; code keeps its indents."""
+    out, code = [], False
+    for ln in WEB_LABEL.sub("", text).splitlines():
+        if ln.strip():
+            fence = ln.strip().startswith("```")
+            out.append(ln.rstrip() if code and not fence else " ".join(ln.split()))
+            code ^= fence
+    return "\n".join(out)
 
 
 def web_settled(text, busy, last, same, busy_seen, complete=False):
@@ -8331,14 +8577,82 @@ def _web_stop(port, page):
         web_eval(port, page, "__z.click('stop')", timeout=3)
 
 
+@contextlib.contextmanager
+def web_awake(port, page):
+    """Her browser stays minimized, and Chrome draws nothing in a page nobody can see: Gemini's answer froze half way
+    through its first sentence. While this is open the page counts as looked at, and draws once a second."""
+    with contextlib.ExitStack() as held:
+        with contextlib.suppress(Exception):
+            from websockets.sync.client import connect
+            ws = held.enter_context(connect(_page_ws(port, page), max_size=None, open_timeout=5, close_timeout=1))
+            ws.send(json.dumps({"id": 1, "method": "Emulation.setFocusEmulationEnabled", "params": {"enabled": True}}))
+        yield
+
+
 def web_wait(h, cancel=None, step=lambda s: None, timeout=600):
     """Wait for the answer to the message web_send sent: (finished?, the answer). cancel (an Event) stops it, in the
     page too."""
+    began = time.monotonic()
+    with web_awake(h["port"], h["page"]):
+        done, answer = _web_wait(h, cancel, step, timeout)
+    pace = _WEB_PACE.setdefault(h["key"], [-1e9, 0.0])
+    pace[0] = time.monotonic()
+    if h.get("soon") and not (cancel and cancel.is_set()) and (not done or answer == WEB_EMPTY or pace[0] - began > 20 and not h.get("long")
+                                                               or len(answer) < 200 and WEB_FAIL.search(answer)):
+        pace[1] = 10.0  # asked again within seconds, Gemini hung or refused: ten seconds apart it answers in seven
+        trace(f"{WEB_AI[h['key']]['name']}: wants a pause between messages")
+    return done, answer
+
+
+def web_picture(key, prompt, change=False, cancel=None, step=lambda s: None, timeout=150):
+    """A real picture made by ChatGPT's or Gemini's own image maker, in her browser: its bytes. change: in the same chat,
+    from the last one. Raises WebError with why not (no pictures left today, not signed in)."""
+    site, old = WEB_AI[key], []
+    if change:
+        port, page = web_tab(key)
+        old = web_eval(port, page, "__z.pictures()") or []
+    h = web_send(key, prompt, new_chat=not change)
+    port, page, last, words, quiet, t_end = h["port"], h["page"], "", "", None, time.monotonic() + timeout
+    with contextlib.suppress(OSError, WebError):
+        if web_eval(port, page, f"__z.status({json.dumps(site['signin'])}).guest", timeout=5):
+            _web_stop(port, page)
+            raise WebLost(f"Sign in to {site['name']} for pictures.")
+    look = f"__z.picture({json.dumps(site['reply'])}, {int(h['before'])}, {json.dumps(old)})"
+    with web_awake(port, page):
+        while time.monotonic() < t_end:
+            if cancel is not None and cancel.wait(0.7):
+                _web_stop(port, page)
+                raise WebError("Okay, stopped.")
+            time.sleep(0.0 if cancel is not None else 0.7)
+            r = {}
+            try:
+                r = web_eval(port, page, look, timeout=30) or {}
+            except Exception as e:
+                trace("picture:", repr(e)[:120])
+            if r.get("data"):
+                if r["src"] == last:  # the same one twice: finished, not a preview still coming into focus
+                    _WEB_PACE.setdefault(key, [-1e9, 0.0])[0] = time.monotonic()
+                    return base64.b64decode(r["data"])
+                last = r["src"]
+                continue
+            step("Painting it…")
+            if r.get("busy") or r.get("text", words) != words or not r:
+                words, quiet = r.get("text", words), None
+            elif words and not WEB_WAIT.fullmatch(words):
+                if len(words) < 200 and WEB_FAIL.search(words):  # its stock refusal: nothing is coming
+                    raise WebError(words)
+                quiet = quiet or time.monotonic()
+                if time.monotonic() - quiet > 14:  # it answered in words, and no picture is coming
+                    raise WebError(words)
+    raise WebError(f"{site['name']} took too long over that picture.")
+
+
+def _web_wait(h, cancel, step, timeout):
     site, port, page = WEB_AI[h["key"]], h["port"], h["page"]
     read = (f"__z.read({json.dumps(site['reply'])}, {json.dumps(site['text'])}, {int(h['before'])}, "
             f"{json.dumps(h['probe'])})")
     last, same, busy_seen, fails, t_end = "", 0, False, 0, time.monotonic() + timeout
-    silent_until = time.monotonic() + 90  # a reply that shows no words for this long has hung
+    silent_until = time.monotonic() + (90 if h.get("long") else 45)  # a reply that shows no words for this long has hung
     empty_since = None  # the page marked its reply finished, with no words in it: the site failed this one
     while time.monotonic() < t_end:
         if cancel is not None and cancel.wait(0.7):
@@ -8353,8 +8667,7 @@ def web_wait(h, cancel=None, step=lambda s: None, timeout=600):
             if fails > 6:  # the tab or the browser was closed
                 return False, ""
             continue
-        text = "\n".join(" ".join(ln.split()) for ln in WEB_LABEL.sub("", r.get("text") or "").splitlines()
-                         if ln.strip())  # lines kept: a drawing is one shape a line
+        text = web_lines(r.get("text") or "")
         busy_seen = busy_seen or bool(r.get("busy") or r.get("complete"))  # the page says when it's done
         if r.get("complete") and not text and not r.get("busy"):
             empty_since = empty_since or time.monotonic()
@@ -8366,7 +8679,7 @@ def web_wait(h, cancel=None, step=lambda s: None, timeout=600):
             silent_until = float("inf")
         elif time.monotonic() > silent_until:
             _web_stop(port, page)
-            trace(f"{site['name']}: no words after 90 s, stopped it")
+            trace(f"{site['name']}: no words for too long, stopped it")
             return False, ""
         done, same = web_settled(text, r.get("busy"), last, same, busy_seen, bool(r.get("complete")))
         step("Writing answer…" if text and not WEB_WAIT.fullmatch(text) else "Thinking…")
@@ -8670,7 +8983,70 @@ def ai_switch(text):
 _CLAUDE_REF = r"(?:claude|claud|clawd|cloud\s+(?:ai(?:\s+app)?|app))"
 
 
-def ai_route(text, mode="hybrid", have=("claude", "antigravity"), drew_recently=False):
+MADE_EDIT = re.compile(r"(?:now )?(?:make (?:it|them|this|that|the|her|his|its|our|my|everything)|change|add|remove|delete|erase|take out|put|give (?:it|the|them)|"
+                       r"replace|move|animate|recolou?r|colou?r|paint (?:it|the)|turn (?:it|the)|fix|improve|use|more|less|bigger|smaller|without)\b")
+NOT_MADE = re.compile(r"\b(?:song|music|voice|language|password|wallpaper|theme|list|calendar|contact|alarm|poem|email|mail|message|brain|model|key|name|settings?)\b")
+NOT_A_NAME = set("hello hi hey zehen please can could will would you i me my want to open start blender and then so now make "  # of
+                 "build create design model animate a an the in on 3d for of with some".split())  # a file: "realistic-mountain"
+
+
+ASK_LEAD = r"^(?:(?:hey|hi|hello|please|now|then|and|so|ok|okay|can you|could you|will you|would you|i want you to|i want to|let s|let's)\s+)+"
+SCENE_EDIT = re.compile(
+    r"\b(?:make|change|add|remove|erase|delete|move|put|replace|recolou?r|colou?r|paint|give|fix|improve|better|bigger|smaller|larger|taller|wider|"
+    r"darker|brighter|faster|slower|more|less|instead|without|animate|animation|spin|rotate|turn|fly|launch|lift|blast|explode|crash|drive|walk|"
+    r"run|jump|swim|bounce|attach|surround\w*|background|light\w*|realistic|scale|snow|rain|fog|smoke|fire)\b")
+NOT_SCENE = re.compile(r"(?:how|what|why|which|where|when|who|is|are|does|do|did|should|explain|teach|open|close|minimi[sz]e|maximi[sz]e|search|google|find|"
+                       r"play|pause|call|message|send|email|tell|remind|type|write|scroll|click|mute|volume|read|save|stop|cancel|undo|draw|sketch)\b"
+                       r"|.*\b(?:volume|screen|brightness|tab|window|youtube|whatsapp|notepad|(?:in|open|ms) paint|painting|picture|image|excel|word|reminder|timer|folder|file)\b")
+
+
+PICTURE_STYLE = re.compile(r"\b(?:cartoon|anime|sketch|pencil|watercolou?r|oil|pixel|comic|doodle|line art|logo|minimal\w*|flat|vector|abstract|cubis\w+|"
+                           r"black and white|crayon|childish|simple|cute|poster|style)\b")
+PICTURE_JOB = re.compile(r"\b(?:make|create|generate|design|give me|want)\b.*\b(?:image|picture|photo|painting|portrait|poster|wallpaper|artwork|logo|"
+                         r"illustration|landscape|drawing|sketch)\b|^(?:open paint and |open paint )?paint (?!app\b|brush|bucket|window|and\b|it\b|this\b|that\b)\w+")
+PLAIN_DRAW = re.compile(r"\b(?:diagram|chart|graph|flow ?chart|mind ?map|wireframe|table|timeline|excalidraw|whiteboard|plan|map of|step by step|teach|"
+                        r"folder|file|video|album|slideshow|3d|blender|website|app|code|program|script)\b")
+
+
+def picture_ask(t):
+    """Is a real picture wanted ("paint a mountain at sunrise", "draw a cat")? Not a shape, a diagram, something added to
+    the page in front, or a question: those are drawn stroke by stroke, or answered."""
+    t = re.sub(ASK_LEAD, "", fold(t))
+    return (bool(DRAW_JOB.search(t) or PICTURE_JOB.search(t)) and not PLAIN_DRAW.search(t) and not BASIC_SHAPE.search(t) and not DRAW_HERE.search(t)
+            and not re.match(r"(?:how|what|why|which|where|when|who|is|are|does|do|did|should|tell|explain|close|search|find|show me how)\b", t))
+
+
+def build_3d_ask(t):
+    """Is this something to build in Blender now ("open Blender and make a realistic mountain")? Not a question about it
+    ("how do I make a mountain in Blender")."""
+    t = re.sub(ASK_LEAD, "", fold(t))
+    return bool(BUILD_3D.search(t)) and not re.match(r"(?:how|what|why|which|where|when|who|is|are|does|do|did|should|tell|explain|teach|show me how|write|search|find|research)\b", t)
+
+
+def pick_brain(cfg, r):
+    """A brain picked, in the AI APPS tab or by voice: Claude and Antigravity fill the big-jobs slot, ChatGPT and Gemini the
+    quick one; Hybrid empties both (she picks), ZEHEN only leaves your key alone with everything."""
+    route = cfg.get("ai_route", "hybrid")
+    if r in AI_APPS:
+        cfg["ai_big"] = r
+        if route in AI_APPS or route == "zehen":
+            cfg["ai_route"] = "hybrid"
+        return
+    if route in AI_APPS and not cfg.get("ai_big"):
+        cfg["ai_big"] = route
+    cfg["ai_route"] = r
+    if r == "hybrid":
+        cfg["ai_big"] = ""
+
+
+def big_brain(cfg):
+    """The app you picked for big jobs (code, projects, Blender): "antigravity", "claude" or "" (she picks). One picked for
+    everything, before there were two slots, is it too."""
+    route = cfg.get("ai_route", "hybrid")
+    return "" if route == "zehen" else cfg.get("ai_big") or (route if route in AI_APPS else "")
+
+
+def ai_route(text, mode="hybrid", have=("claude", "antigravity"), drew_recently=False, big=""):
     """Who does this request: (app, what to send it, said out loud?), or None for ZEHEN herself.
     Said out loud always wins ("ask Claude to...", "tell Antigravity...", "Claude, ..."). In Hybrid only a big job
     moves (code to Antigravity, writing and thinking to Claude); with one app picked, everything but working the PC
@@ -8687,7 +9063,7 @@ def ai_route(text, mode="hybrid", have=("claude", "antigravity"), drew_recently=
         if key not in WEB_AI or key in have:  # not connected: "ask Gemini..." stays with ZEHEN, as before
             return key, m[2].strip(" ,."), True
     t = " ".join(re.sub(r"[^\w\s']", " ", fold(s)).split())
-    if mode == "zehen" or len(t.split()) < 3:
+    if mode == "zehen" or len(t.split()) < 3 or build_3d_ask(t):  # 3D: she builds it, that app writes the script
         return None
     # If the user explicitly talks about "Claude / Cloud AI app" + a follow-up request ("open it and tell me..."), honour that app
     named = [k for k, pat in (("claude", rf"\b{_CLAUDE_REF}\b"), ("antigravity", r"\bantigravity\b"),
@@ -8699,8 +9075,10 @@ def ai_route(text, mode="hybrid", have=("claude", "antigravity"), drew_recently=
         picture = picture or (drew_recently and DRAW_EDIT.search(t))  # "make the sun bigger": same app, same picture
         kind = (None if (PC_JOB.search(t) and not picture) or SMALL_TALK.fullmatch(t) or SELF_Q.search(t) or PC_STATE.search(t)
                 or (DRAW_JOB.search(t) and not picture) or len(set(t.split())) < 3 else mode)
+        if kind in WEB_AI and big in have and CODE_JOB.search(t):  # code is a big job: your app for those
+            kind = big
     else:
-        kind = "antigravity" if CODE_JOB.search(t) else "claude" if THINK_JOB.search(t) else None
+        kind = (big or "antigravity") if CODE_JOB.search(t) else "claude" if THINK_JOB.search(t) else None
     if not kind:
         return None
     if kind not in have:  # the other one does both, if it's here (or ChatGPT/Gemini in her browser)
@@ -8849,6 +9227,157 @@ def brain_apps(apps, text, n=12):
 BRAIN_APPS = ("claude", "antigravity", "chatgpt", "gemini")
 HEAVY_ASK = ("\n\nReply right here in this chat with the whole script in one ```python block: no artifact, canvas, "
              "file or tool, and nothing else.")
+
+
+# --- A project: "make a folder called shop and start a website project". The AI writes every file, she makes the folder in
+# ZEHEN-Projects, runs it, gives an error back to be fixed, and shows what came out ---
+PROJECT_RULES = """You are a senior software engineer. Build what is asked as a complete, working project on Windows that looks and feels
+professional: thought through, with real content, and nothing left out.
+- Choose what runs with nothing to install, unless another tool or language is asked for: a website, web app or browser game is
+  index.html with style.css and script.js (modern, responsive, polished design; no build step, no outside links needed to work); anything
+  else is Python 3 with only its standard library (a window: tkinter).
+- Whole files, ready to run: no placeholders, no TODO, no "rest of the code here". Handle errors. Two to eight files, with a short README.md.
+- It is run once to check it, with nobody typing: started without arguments a program shows what it does with example data, prints a clear
+  result and ends (a window, a game or a server may keep running). Never wait for input().
+- Never delete or change files outside its own folder. No ``` inside any file: a README shows commands indented by four spaces.
+"""
+PROJECT_AGENT = """This folder is the project's: work only in it, and write every file here yourself. Don't run anything and don't ask anything:
+it is run for you afterwards, and what goes wrong comes back to you. When the files are written, reply with only these lines:
+RUN: the one command that starts it, inside this folder (python main.py), or the page to open (index.html)
+INSTALL: the command that gets what it needs (pip install flask); leave this line out when nothing is needed
+SAYS: one short sentence on what it is and does, to be said aloud"""
+PROJECT_SYSTEM = PROJECT_RULES + """Reply with ONLY one ```text block, exactly in this form:
+FOLDER: short-lowercase-name
+RUN: the one command that starts it, inside the folder (python main.py), or the page to open (index.html)
+INSTALL: the command that gets what it needs (pip install flask); leave this line out when nothing is needed
+SAYS: one short sentence on what it is and does, to be said aloud
+=== FILE: index.html ===
+the whole file, as it is
+=== FILE: css/style.css ===
+the whole file, as it is"""
+PROJECT_ASK = ("\n\nReply right here in this chat with that one ```text block, every file whole: no artifact, canvas, file or tool, and nothing else.")
+PROJECT_KIND = (r"(?:projects?|websites?|web ?sites?|web ?pages?|web ?apps?|landing page|home ?page|apps?|applications?|games?|programs?|scripts?|"
+                r"software|dashboards?|calculators?|portfolio|api|server|bot|chat ?bot|browser extension|to ?do list|snake|tic tac toe|clone|"
+                r"scraper|converter|generator|tracker|quiz|clock|python|html|javascript|react|node|flask|django|fastapi)")
+PROJECT_JOB = re.compile(
+    rf"(?:make|create|build|start|develop|code|write|set ?up|begin|program|generate)\b(?: me| up| out)?\b.*\b{PROJECT_KIND}\b")
+PROJECT_NOT = re.compile(r"\b(?:blender|3d|animation in|paint|draw|picture|image|photo|song|playlist|video|email|mail|message|reminder|meeting|event|"
+                         r"alarm|timer|presentation|slides?|essay|story|poem|letter|document|word file|spreadsheet|excel|full ?screen|bigger|smaller|"
+                         r"louder|startup|clock app|plan|notes|report|ideas?|diagram|logo|poster|banner)\b")
+PROJECT_RUN = re.compile(r"(?:please )?(?:run|start|launch|execute|test|try|open|show)(?: me)? (?:it|that|this|(?:the|my|our) (?:project|app|website|web ?site|page|game|program|script|code))"
+                         r"(?: again| now| once more)*|(?:run|try) again|(?:show me |what (?:is|was|s) |tell me |read )?(?:the |its )?output(?: please| again)?|"
+                         r"what (?:did it|does it|came|comes?)(?: out| print| say| show| output)*")
+PROJECT_OPEN = re.compile(r"(?:open|show)(?: me)? (?:the |my |our |its |this |that )?(?:project |code )?(?:folder|files?|code|source|project folder)(?: (?:in|with) (?:vs ?code|visual studio code|code))?")
+
+
+READY_JOBS = {"blender": r"blender|3 ?d", "painting": r"paint|picture|image|draw", "projects": r"project|cod(?:e|ing)|developer|programming|website|app\b",
+              "whatsapp": r"whats ?app|message|call"}
+READY_ONE = re.compile(rf"(?:is|are) (?:the |my |your )?(?P<what>[\w ]*?(?:{'|'.join(READY_JOBS.values())})[\w ]*?) (?:ready|connected|working|installed|set ?up|here|ok|okay|there)(?: now| yet)?|"
+                       rf"(?:are you|you) ready (?:for|to do) (?P<w2>[\w ]+)|what (?:do you|does zehen) need (?:for|to do) (?P<w3>[\w ]*(?:{'|'.join(READY_JOBS.values())})[\w ]*)")
+READY_ALL = re.compile(r"what (?:else )?(?:do you|does zehen) (?:still )?need|what(?: is|s) (?:missing|ready|not ready|needed)|is everything (?:ready|working|set ?up)|"
+                       r"are you ready|(?:list|tell me|show me) (?:everything|all|what)(?: that)?(?: is| you)? (?:needed?|missing|ready)(?: .*)?")
+
+
+def project_ask(text):
+    """Is this a project to build ("make a folder called shop and start a website project", "build a snake game")? Not a
+    question about code, a 3D scene, a picture or a document."""
+    t = re.sub(ASK_LEAD, "", fold(text))
+    return (bool(PROJECT_JOB.match(t) or re.match(r"(?:make|create) (?:a |the |new )*folder\b.*\b" + PROJECT_KIND + r"\b", t)) and not PROJECT_NOT.search(t)
+            and not re.match(r"(?:start|open|launch) (?:the |my )?\w+(?: app| game)?$", t))
+
+
+def parse_project(reply):
+    """The AI's project: {"folder", "run", "install", "says", "files": {path: text}}; None when there are no files in it. A path
+    that leaves the folder is dropped."""
+    text = (reply or "").replace("\r\n", "\n")
+    head, *parts = re.split(r"(?m)^[ \t]*=+[ \t]*FILE:[ \t]*(.+?)[ \t]*=+[ \t]*$", text)
+    if not parts:
+        return None
+    folder = m[1].strip().strip("`'\"") if (m := re.search(r"(?mi)^\W*FOLDER\W*:\s*(.+)$", head)) else ""
+    files = {}
+    for path, body in zip(parts[::2], parts[1::2]):
+        path = path.strip("`*'\" ").replace("\\", "/")
+        body = body.strip("\n")
+        body = re.sub(r"^```[\w+-]*\n(.*?)\n?```\s*$", r"\1", body, flags=re.S)  # each file in a fence of its own
+        body = re.sub(r"\n```\s*$", "", body) if body.count("```") % 2 else body  # the end of the one fence round them all
+        if path and not re.match(r"/|[A-Za-z]:", path) and ".." not in path.split("/") and not re.search(r'[<>:"|?*]', path):
+            files[path] = body + "\n"
+    return {"folder": folder, **project_lines(head), "files": files} if files else None
+
+
+def project_lines(reply):
+    """The RUN, INSTALL and SAYS lines of an answer."""
+    get = lambda k: (m[1].strip().strip("`'\"") if (m := re.search(rf"(?mi)^\W*{k}\W*:\s*(.+)$", reply or "")) else "")
+    return {"run": get("RUN"), "install": get("INSTALL"), "says": get("SAYS")}
+
+
+# what a program could do to your PC: seen in it, it isn't started without your yes
+CODE_RISK = re.compile(r"rmtree|os\.(?:remove|unlink|rmdir|removedirs|system|popen|kill)\b|\.unlink\(|send2trash|winreg|\breg (?:add|delete)|subprocess|"
+                       r"child_process|fs\.(?:rm|unlink|rmdir)|Remove-Item|\bdel /|\bformat [a-z]:|shutdown|ctypes|smtplib|pyautogui|keyboard\.|eval\(|exec\(|"
+                       r"base64\.b64decode|Invoke-Expression|DownloadString", re.I)
+
+
+def project_command(run, folder):
+    """The program and its arguments for a project's RUN line; None when it isn't one she starts by herself."""
+    import shlex
+    try:
+        a = shlex.split(run, posix=True)
+    except ValueError:
+        return None
+    if not a or re.search(r"[|&;<>`$]", run):
+        return None
+    name = re.sub(r"\.exe$", "", a[0].lower())
+    if name in ("python", "python3", "py"):
+        own = Path(folder) / ".venv" / "Scripts" / "python.exe"
+        exe = str(own) if own.exists() else shutil.which("python") or shutil.which("py")
+        a = [exe, "-X", "utf8", "-u", *a[1:]] if exe else None
+    elif name == "node":
+        a = [shutil.which("node"), *a[1:]] if shutil.which("node") else None
+    elif name in ("npm", "npx") and a[1:2] in (["start"], ["run"], ["test"]):
+        a = [shutil.which("npm") or "", *a[1:]] if shutil.which("npm") else None
+    else:
+        return None
+    return a
+
+
+def antigravity_link(folder, run):
+    """Google's own link that opens the Antigravity app with a message filled in and not sent (it can't carry a folder, so
+    the message names it): you go on with the project there by adding a word and pressing Enter."""
+    return "antigravity://open?prompt=" + urllib.parse.quote(f"My project is in the folder {folder}" + (f" (it starts with: {run})" if run else "")
+                                                             + ". Read it first, and work only in that folder. Next: ")
+
+
+def run_project(cmd, folder, wait=12.0, stop=None):
+    """Start a project's program: (exit code or None while it goes on, what it printed). One that goes on (a window, a game, a
+    server) is left running for you."""
+    log = Path(folder) / ".zehen-output.txt"
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1"}
+    with open(log, "wb") as f:
+        p = subprocess.Popen(cmd, cwd=str(folder), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, env=env, creationflags=0x08000000)
+    end = time.monotonic() + wait
+    while p.poll() is None and time.monotonic() < end and not (stop is not None and stop.is_set()):
+        time.sleep(0.1)
+    if stop is not None and stop.is_set() and p.poll() is None:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, creationflags=0x08000000, timeout=10)
+    out = log.read_bytes()[-20000:].decode("utf-8", "replace").replace("\r\n", "\n").strip()
+    if p.poll() is not None:
+        with contextlib.suppress(OSError):
+            log.unlink()
+    return p.poll(), out
+
+
+def page_errors(path):
+    """What goes wrong in a web page when it opens, from a browser nobody sees: its script errors, "" when it is fine."""
+    import tempfile
+    try:
+        exe = web_profile()[0]
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            _, _, err = run_hidden([exe, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={tmp}", "--allow-file-access-from-files",
+                                    "--enable-logging=stderr", "--virtual-time-budget=3000", "--dump-dom", Path(path).resolve().as_uri()], 25)
+    except Exception:
+        return ""
+    bad = [m[1] for m in re.finditer(r'CONSOLE[^\]]*\] "(.*?)", source', err, re.S) if re.search(r"Uncaught|SyntaxError|is not defined|Failed to load", m[1])]
+    return "\n".join(dict.fromkeys(bad))[:1200]
 
 
 def heavy_brain(route, have):
@@ -9142,7 +9671,10 @@ def frames(end, fps=24):
 
 def camera(at=(8, -8, 4), look=(0, 0, 0.6), lens=40, follow=None):
     """The scene's camera at `at`, aimed at `look`; with follow=an object, it rides along with it and keeps it in
-    view (a chase camera: `at` is then its offset from the object)."""
+    view (a chase camera: `at` is then its offset from the object). There is one: a second call moves it."""
+    for old in (D.objects.get("Camera"), D.objects.get("Camera aim")):
+        if old:
+            D.objects.remove(old)
     aim = _link(D.objects.new("Camera aim", None))
     aim.location = look
     cam = _link(D.objects.new("Camera", D.cameras.new("Camera")))
@@ -9167,9 +9699,21 @@ def sky(col="#9cc7ee", strength=1.0):
     sc = bpy.context.scene
     w = sc.world or D.worlds.new("World")
     sc.world, w.use_nodes = w, True
-    bg = w.node_tree.nodes.get("Background")
-    bg.inputs["Color"].default_value, bg.inputs["Strength"].default_value = _rgba(col), strength
-    w.color = _rgba(col)[:3]
+    c, t = _rgba(col), w.node_tree
+    bg = t.nodes.get("Background")
+    bg.inputs["Color"].default_value, bg.inputs["Strength"].default_value = c, strength
+    r = t.nodes.get("Sky ramp")
+    if not r:  # paler at the horizon, deeper overhead, as a sky is
+        r, co, z = t.nodes.new("ShaderNodeValToRGB"), t.nodes.new("ShaderNodeTexCoord"), t.nodes.new("ShaderNodeSeparateXYZ")
+        r.name = "Sky ramp"
+        r.color_ramp.elements.new(0.16)
+        r.color_ramp.elements[2].position = 0.75
+        t.links.new(co.outputs["Generated"], z.inputs[0])
+        t.links.new(z.outputs["Z"], r.inputs["Fac"])
+        t.links.new(r.outputs["Color"], bg.inputs["Color"])
+    for e, k in zip(r.color_ramp.elements, ([v + (1 - v) * 0.25 for v in c[:3]], c[:3], [v ** 1.35 * 0.75 for v in c[:3]])):
+        e.color = (*k, 1)
+    w.color = c[:3]
 
 
 def ground(size=200.0, m=None, z=0.0):
@@ -9203,6 +9747,256 @@ def cut(ob, *cutters):
     return ob
 
 
+_LAND = {}
+
+
+def land(name="Land", size=400.0, height=130.0, snow=0.4, trees=400, peaks=2, water=None, seed=1, rock="#6f6a64",
+         grass="#55703a", detail=300):
+    """Real country, not a cone: a mountain (or hills, an island) with ridges and valleys, bare rock where it is steep,
+    grass below, snow on the top `snow` of its height (0: none), firs, boulders, haze far away; water=a height
+    floods it. Stands at the middle, its foot towards -Y, with a camera looking at it. top(x, y): the ground there."""
+    import random
+    from mathutils import noise
+    rnd, off = random.Random(seed), Vector((seed * 17.31, seed * 7.77, seed * 3.1))
+    tops = [(0.0, 0.1, 1.0, 0.25)] + [(rnd.choice((-1, 1)) * rnd.uniform(0.2, 0.36), rnd.uniform(0.02, 0.32),
+                                        rnd.uniform(0.45, 0.75), rnd.uniform(0.14, 0.2)) for _ in range(max(0, peaks - 1))]
+
+    def top(x, y):
+        u, v = x / size, y / size
+        p = Vector((u, v, 0)) + off
+        w = p + Vector((noise.noise(p * 5), noise.noise(p * 5 + Vector((9, 4, 2))), 0)) * 0.05  # ridges that wander
+        e = max(a * math.exp(-(math.hypot(u - cx, v - cy) / r) ** 1.45) for cx, cy, a, r in tops)
+        ridge = min(noise.ridged_multi_fractal(w * 6.5, 0.9, 2.1, 8, 1.0, 2.0) / 2.3, 1.15)
+        roll = noise.fractal(p * 6, 1.0, 2.0, 4)
+        return height * (e * (0.42 + 0.62 * ridge) + 0.03 * roll * (1 - e) + 0.012 * noise.fractal(p * 45, 1.0, 2.0, 4) * (0.15 + e))
+
+    n = int(detail)
+    at = [((i / n - 0.5) * size, (j / n - 0.5) * size) for j in range(n + 1) for i in range(n + 1)]
+    z = [top(x, y) for x, y in at]
+    me = D.meshes.new(name)
+    me.from_pydata([(x, y, h) for (x, y), h in zip(at, z)], [],
+                   [(k, k + 1, k + n + 2, k + n + 1) for j in range(n) for k in range(j * (n + 1), j * (n + 1) + n)])
+    me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+    me.update()
+    high, stone, green = max(z), Vector(_rgba(rock)[:3]), Vector(_rgba(grass)[:3])
+    white, dry, sand = Vector((0.86, 0.9, 0.96)), Vector((0.2, 0.17, 0.09)), Vector((0.42, 0.34, 0.2))
+    ramp = lambda a, b, t: max(0.0, min(1.0, (t - a) / (b - a)))
+    line = 0.42 if snow > 0 else 0.8  # no grass or trees above it
+    cols = []
+    for (x, y), h, nv in zip(at, z, me.vertices):
+        up, q = nv.normal.z, Vector((x, y, h)) * (30 / size)
+        spot = noise.fractal(q, 1.0, 2.0, 3)
+        c = stone * (0.62 + 0.45 * noise.noise(Vector((q.x * 0.6, q.y * 0.6, q.z * 6))) + 0.25 * spot)  # layered rock
+        g = ramp(0.72, 0.86, up + 0.06 * spot) * (1 - ramp(line - 0.04, line + 0.16, h / high + 0.1 * spot))
+        c = c.lerp(green.lerp(dry, ramp(-0.2, 0.7, spot + h / high)), g)
+        if snow > 0:
+            c = c.lerp(white, ramp(0.93 - snow, 1.07 - snow, h / high + 0.09 * spot) * ramp(0.5, 0.68, up + 0.05 * spot))
+        if water is not None:
+            c = c.lerp(sand, 1 - ramp(water, water + 0.035 * height, h))
+        cols += [max(0.0, v) for v in c] + [1.0]
+    me.color_attributes.new("Ground", "FLOAT_COLOR", "POINT").data.foreach_set("color", cols)
+    m = mat(name, grass, rough=0.95)
+    t = m.node_tree
+    p = t.nodes["Principled BSDF"]
+    a = t.nodes.new("ShaderNodeVertexColor")
+    a.layer_name = "Ground"
+    t.links.new(a.outputs["Color"], p.inputs["Base Color"])
+    p.inputs["Specular IOR Level"].default_value = 0.2
+    nz, bump = t.nodes.new("ShaderNodeTexNoise"), t.nodes.new("ShaderNodeBump")
+    co = t.nodes.new("ShaderNodeTexCoord")
+    nz.inputs["Scale"].default_value, nz.inputs["Detail"].default_value = 160 / size, 12
+    nz.inputs["Roughness"].default_value = 0.68
+    bump.inputs["Strength"].default_value, bump.inputs["Distance"].default_value = 0.8, height * 0.03
+    t.links.new(co.outputs["Object"], nz.inputs["Vector"])
+    t.links.new(nz.outputs["Fac"], bump.inputs["Height"])
+    t.links.new(bump.outputs["Normal"], p.inputs["Normal"])
+    _haze(m, size)
+    me.materials.append(m)
+    ob = _link(D.objects.new(name, me))
+    _LAND["top"], _LAND["ob"] = top, ob
+    spots = []
+    for _ in range(int(trees) * 14):
+        if len(spots) >= trees:
+            break
+        x, y = rnd.uniform(-0.48, 0.48) * size, rnd.uniform(-0.42, 0.42) * size
+        h, s = top(x, y), size * 0.004
+        flat = max(abs(top(x + s, y) - h), abs(top(x, y + s) - h)) / s
+        if flat < 0.75 and h < line * high and (water is None or h > water + 0.03 * height) and noise.noise(Vector((x, y, 0)) * (9 / size) + off) > -0.12:
+            spots.append((x, y, h, size * rnd.uniform(0.012, 0.024)))
+    if spots:
+        _firs(name + " firs", spots, rnd, size)
+    _boulders(name + " rocks", [(x, y, top(x, y), size * rnd.uniform(0.001, 0.005) * (1 if rnd.random() < 0.85 else 2)) for x, y in
+              ((rnd.uniform(-0.45, 0.45) * size, rnd.uniform(-0.48, 0.25) * size) for _ in range(140))
+              if water is None or top(x, y) > water], rnd, stone, size)
+    if water is not None:
+        w = mat("Water", "#16414d", rough=0.06)
+        wt, wp = w.node_tree, w.node_tree.nodes["Principled BSDF"]
+        wn, wb = wt.nodes.new("ShaderNodeTexNoise"), wt.nodes.new("ShaderNodeBump")
+        wn.inputs["Scale"].default_value, wn.inputs["Detail"].default_value = 900 / size, 5
+        wb.inputs["Strength"].default_value, wb.inputs["Distance"].default_value = 0.25, 0.4
+        wc = wt.nodes.new("ShaderNodeTexCoord")
+        wt.links.new(wc.outputs["Object"], wn.inputs["Vector"])
+        wt.links.new(wn.outputs["Fac"], wb.inputs["Height"])
+        wt.links.new(wb.outputs["Normal"], wp.inputs["Normal"])
+        ground(size * 6, w, z=water).name = "Water"
+    x, y = -0.14 * size, -0.485 * size  # on its near edge, looking up at it
+    camera(at=(x, y, max(top(x, y), water or 0) + 0.02 * size + 0.08 * height), look=(0, 0, 0.42 * high), lens=27)
+    return ob
+
+
+def top(x, y):
+    """How high the land() is at x, y: stand a house, a tree or a road on it."""
+    return _LAND["top"](x, y) if _LAND else 0.0
+
+
+def _haze(m, size, col=(0.52, 0.66, 0.82)):
+    """Air between you and what is far away: paler and bluer with distance."""
+    t = m.node_tree
+    out = next(n for n in t.nodes if n.type == "OUTPUT_MATERIAL")
+    cam, rng = t.nodes.new("ShaderNodeCameraData"), t.nodes.new("ShaderNodeMapRange")
+    air, mix = t.nodes.new("ShaderNodeEmission"), t.nodes.new("ShaderNodeMixShader")
+    for k, v in (("From Min", size * 0.5), ("From Max", size * 3), ("To Max", 0.8)):
+        rng.inputs[k].default_value = v
+    air.inputs["Color"].default_value = (*col, 1)
+    t.links.new(cam.outputs["View Distance"], rng.inputs["Value"])
+    t.links.new(rng.outputs["Result"], mix.inputs["Fac"])
+    t.links.new(t.nodes["Principled BSDF"].outputs["BSDF"], mix.inputs[1])
+    t.links.new(air.outputs["Emission"], mix.inputs[2])
+    t.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+
+
+def _firs(name, spots, rnd, size):
+    """Fir trees, all in one mesh: [(x, y, z, height)]."""
+    vs, fs, ids = [], [], []
+    for x, y, z, h in spots:
+        turn, lean = rnd.uniform(0, 6.28), rnd.uniform(0.85, 1.15)
+        rings = [(0.02, -0.05, 0.022, 6, 1), (0.02, 0.2, 0.02, 6, 1)]
+        for k in range(6):
+            b = 0.12 + 0.145 * k
+            rings += [(0.0, b, 0.2 * (1 - k / 6.6) * lean, 9, 0), (0.0, b + 0.24, 0.0, 9, 0)]
+        for a in range(0, len(rings), 2):
+            (_, z0, r0, n, bark), (_, z1, r1, _, _) = rings[a], rings[a + 1]
+            base = len(vs)
+            for q in range(n):
+                w = turn + a + 6.283 * q / n
+                r = r0 * (1 if bark else rnd.uniform(0.75, 1.2))
+                vs.append((x + h * r * math.cos(w), y + h * r * math.sin(w), z + h * (z0 - (0 if bark else 0.3 * r))))
+            vs.append((x, y, z + h * z1))
+            for q in range(n):
+                fs.append((base + q, base + (q + 1) % n, base + n))
+                ids.append(bark)
+    me = D.meshes.new(name)
+    me.from_pydata(vs, [], fs)
+    needle, bark = mat("Fir", "#2c4426", rough=0.9), mat("Bark", "#4a3626", rough=0.95)
+    for m in (needle, bark):
+        _haze(m, size)
+        me.materials.append(m)
+    me.polygons.foreach_set("material_index", ids)
+    return _link(D.objects.new(name, me))
+
+
+def _boulders(name, spots, rnd, col, size):
+    """Broken rocks lying about, all in one mesh."""
+    from mathutils import noise
+    bm = bmesh.new()
+    for x, y, z, r in spots:
+        o, sq = Vector((x, y, z)), Vector((rnd.uniform(0.8, 1.5), rnd.uniform(0.8, 1.4), rnd.uniform(0.5, 0.9)))
+        for v in bmesh.ops.create_icosphere(bm, subdivisions=2, radius=1)["verts"]:
+            d = v.co.normalized()
+            k = 1 + 0.45 * noise.noise(d * 1.6 + o)
+            v.co = o + Vector((d.x * sq.x, d.y * sq.y, d.z * sq.z)) * r * k
+    m = mat("Boulder", "#5d5952", rough=0.95)
+    _haze(m, size)
+    return _obj(name, bm, (0, 0, 0), (0, 0, 0), m)
+
+
+def _at_frame(f, at, follow):
+    if follow is None:
+        return Vector(at)
+    bpy.context.scene.frame_set(int(f))
+    return follow.matrix_world @ Vector(at)
+
+
+def _puff_mesh(k):
+    """A soft lump, one of four, shared by every puff."""
+    from mathutils import noise
+    name = f"Puff {k}"
+    if name not in D.meshes:
+        bm = bmesh.new()
+        for v in bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1)["verts"]:
+            d = v.co.normalized()
+            v.co = d * (1 + 0.28 * noise.noise(d * 1.5 + Vector((k * 5, 0, 0))) + 0.12 * noise.noise(d * 4 + Vector((k, 3, 1))))
+        me = D.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+    return D.meshes[name]
+
+
+def _puff(name, m, f0, life, a, b, size, rnd):
+    """One lump that swells from nothing while it drifts from a to b, then shrinks away."""
+    ob = _link(D.objects.new(name, _puff_mesh(rnd.randrange(4)).copy()))
+    ob.data.materials.append(m)
+    ob.rotation_euler = [rnd.uniform(0, 6.28) for _ in range(3)]
+    for f, k, s in ((f0 - 1, 0.0, 0.0), (f0, 0.0, 0.25), (f0 + life * 0.35, 0.62, 0.85), (f0 + life * 0.75, 0.9, 1.0), (f0 + life, 1.0, 0.0)):
+        ob.location, ob.scale = a.lerp(b, k), [max(0.0, s * size)] * 3
+        ob.keyframe_insert("location", frame=f)
+        ob.keyframe_insert("scale", frame=f)
+    return ob
+
+
+def fire(name="Fire", at=(0, 0, 0), size=1.0, down=True, parent=None, f0=1, f1=None):
+    """A flickering flame `size` wide at its root: a rocket's exhaust (down=True, parent=the rocket) or a fire (down=False).
+    f0, f1: when it burns."""
+    import random
+    rnd, f1 = random.Random(name), f1 or bpy.context.scene.frame_end
+    root = _link(D.objects.new(name, None))
+    root.location, root.parent = at, parent
+    for k, (col, glow, w, h) in enumerate((("#ff3300", 2.2, 1.0, 4.2), ("#ff8a00", 3, 0.7, 3.0), ("#ffe08a", 6, 0.42, 1.8))):
+        s = -1 if down else 1
+        prof = [(0.32 * w, 0), (0.5 * w, 0.12 * h), (0.42 * w, 0.4 * h), (0.2 * w, 0.75 * h), (0, h)]
+        ob = lathe(f"{name} {k}", [(r * size, s * z * size) for r, z in prof], m=mat(f"Flame {k}", col, glow=glow, alpha=(0.4, 0.6, 1)[k]), seg=20, levels=1)
+        ob.parent = root
+        for f in range(int(f0), int(f1) + 1, 3):
+            j = rnd.uniform(0.82, 1.15)
+            ob.scale = (j, j, rnd.uniform(0.7, 1.25))
+            ob.keyframe_insert("scale", frame=f)
+        for f, v in ((f0 - 1, True), (f0, False), (f1, False), (f1 + 1, True)):
+            if f0 > 1 or v is False:
+                ob.hide_viewport = ob.hide_render = v
+                ob.keyframe_insert("hide_viewport", frame=f)
+                ob.keyframe_insert("hide_render", frame=f)
+    return root
+
+
+def smoke(name="Smoke", at=(0, 0, 0), size=1.5, n=40, f0=1, f1=None, spread=4.0, rise=1.0, col="#d8d8da", follow=None, life=60):
+    """Billowing smoke, dust, steam or a cloud trail: n puffs from f0 to f1, rolling out `spread` metres and up `rise`.
+    follow=a moving object: they are left behind along its way (at is then the place on it)."""
+    import random
+    sc = bpy.context.scene
+    rnd, f1, was = random.Random(name), f1 or sc.frame_end, sc.frame_current
+    m = mat(name, col, rough=1.0)
+    for i in range(int(n)):
+        f = f0 + (f1 - f0) * i / max(1, n - 1)
+        a, w, d = _at_frame(f, at, follow), rnd.uniform(0, 6.28), spread * rnd.uniform(0.45, 1.0)
+        _puff(f"{name} {i}", m, f, life * rnd.uniform(0.8, 1.2), a, a + Vector((d * math.cos(w), d * math.sin(w), rise * rnd.uniform(0.4, 1.2))), size * rnd.uniform(0.6, 1.2), rnd)
+    sc.frame_set(was)
+
+
+def blast(at=(0, 0, 1), size=3.0, frame=1, name="Blast"):
+    """An explosion at a frame: a flash, a fireball, sparks thrown out and dark smoke."""
+    import random
+    rnd, at = random.Random(name), Vector(at)
+    out = lambda r: at + Vector((rnd.gauss(0, 1), rnd.gauss(0, 1), rnd.gauss(0.4, 0.8))).normalized() * r * rnd.uniform(0.5, 1.0)
+    _puff(name + " flash", mat("Flash", "#fffbe0", glow=30), frame, 9, at, at, size * 0.8, rnd)
+    for i in range(16):
+        _puff(f"{name} fire {i}", mat(f"Fireball {i % 3}", ("#ff3300", "#ff8a00", "#ffd060")[i % 3], glow=(2.2, 3, 5)[i % 3]), frame + i % 4, rnd.uniform(16, 30), at, out(size), size * rnd.uniform(0.3, 0.55), rnd)
+    for i in range(22):
+        _puff(f"{name} smoke {i}", mat("Dark smoke", "#4a4644", rough=1.0), frame + 5 + i % 9, rnd.uniform(50, 90), at, out(size * 1.7) + Vector((0, 0, size)), size * rnd.uniform(0.4, 0.8), rnd)
+    for i in range(30):
+        _puff(f"{name} spark {i}", mat("Fireball 1", "#ff8a00", glow=3), frame + 1, rnd.uniform(14, 34), at, out(size * 3.4), size * rnd.uniform(0.02, 0.05), rnd)
+
+
 sphere, cube, cylinder, cone = ball, box, cyl, lambda name, r=0.5, depth=1.0, **kw: cyl(name, r, depth, r2=0, **kw)
 '''
 BLENDER_SYSTEM = """You are a 3D artist who writes Blender 4 Python. Reply with ONLY the script, no prose.
@@ -9222,6 +10016,16 @@ lathe(name, [(radius, z), ...], at, rot, m, levels=0): a profile spun round Z   
 text(name, words, size, at, rot=(90, 0, 0), m)    wheel(name, r=0.34, width=0.24, at): turns about Y
 cut(body, *cutters): holes, arches, windows     group(name, [parts], at=None) -> an empty holding them
 array(ob, n, (dx, dy, dz)): copies in a row     mirror(ob, "Y")     smooth(ob, levels=1, bevel=0.02)
+land(name, size=400, height=130, snow=0.4, trees=400, peaks=2, water=None, seed=1, rock="#6f6a64", grass="#55703a"): real
+  country in one line, with ridges, bare rock, grass, firs, boulders, haze and its own camera; snow=0.4 whitens the top
+  40%, 0 none. Always this for mountains, hills (height=35, snow=0), forests and islands (water=9, snow=0), never loft,
+  balls or cones. top(x, y): how high
+  its ground is there, to stand things on. "A realistic mountain" is: sky("#7fb0e0"); sun(4.5, rot=(60, 0, -60)); land()
+fire(name, at, size=1, down=True, parent=None, f0=1, f1=None): a flickering flame, down=True for a rocket's or jet's exhaust
+smoke(name, at, size=1.5, n=40, f0=1, f1=None, spread=4, rise=1, col="#d8d8da", follow=None): billowing smoke, dust or a trail
+  left behind a moving object (follow=it)   blast(at, size=3, frame=1): an explosion. Always these for fire, smoke, steam,
+  dust, launches and explosions, never balls or cones. A launch: hold, fire on, smoke rolling out over the pad, then up slowly
+  and faster, a smoke trail following, the camera far enough back to keep it in view
 ground(size, m)   sky("#a9cdea")   sun(energy=4, rot=(50, 10, 35))   camera(at, look, lens=40, follow=None)
   (follow=an object: the camera rides along, at and look are then relative to it)
 frames(240)   key(ob, frame, location=(...), rotation=(...), scale=(...))   spin(ob, "Y", turns)   keys are linear
@@ -9311,6 +10115,9 @@ import bpy, os, sys, json, traceback
 _zk, _zb = sys.argv[sys.argv.index("--") + 1:][:2]
 _zg = {"__name__": "__main__"}
 exec(open(_zk, encoding="utf-8").read(), _zg)
+_zp = bpy.context.preferences
+_zs = _zp.view.show_splash, _zp.is_dirty
+_zp.view.show_splash = False  # Blender's welcome covered what was made; your own setting is put back below
 def _zehen_scene():
     sc = bpy.context.scene
     obs = [{"name": o.name, "type": o.type, "at": [round(v, 2) for v in o.matrix_world.translation],
@@ -9328,7 +10135,7 @@ def _zehen_inbox():
             exec(compile(code, "edit", "exec"), _zg)
             with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
                 bpy.ops.wm.save_mainfile()
-            _zehen_scene()
+            _zehen_view()
             res = "ZEHEN_OK"
         except Exception:
             res = traceback.format_exc()[-1500:]
@@ -9343,9 +10150,14 @@ def _zehen_view():
             if a.type == "VIEW_3D":
                 sp = a.spaces.active
                 sp.shading.type = "MATERIAL"
+                sp.shading.use_scene_world = sp.shading.use_scene_lights = True  # its own sky and sun
+                sp.overlay.show_relationship_lines = False
                 if sc.camera:
                     sp.region_3d.view_perspective = "CAMERA"
-                if any(o.animation_data and o.animation_data.action for o in sc.objects):
+                    with bpy.context.temp_override(window=w, area=a, region=next(r for r in a.regions if r.type == "WINDOW")):
+                        bpy.ops.view3d.view_center_camera()  # as big as fits
+                _zp.view.show_splash, _zp.is_dirty = _zs
+                if any(o.animation_data and o.animation_data.action for o in sc.objects) and not w.screen.is_animation_playing:
                     with bpy.context.temp_override(window=w, area=a):
                         bpy.ops.screen.animation_play()
                 return None
@@ -10152,6 +10964,8 @@ AI_BRIEF = ("\n\n(Asked by voice through ZEHEN, my assistant, who says your repl
             "For real work, do it, then say in one line what you did.)")
 AI_NUDGE = ("\n\n(Asked by voice through ZEHEN, read aloud: the answer first, in one to three short plain sentences, no "
             "headings or lists unless I ask. For real work, do it, then say in one line what you did.)")  # every turn after
+WEB_HANDS = ("\n\n(You can't touch my PC, ZEHEN can. If this means opening, clicking, typing or changing something on it, "
+             "answer only these words: ON MY PC)")  # an odd way to ask for an app isn't answered with "I can't open apps"
 # what is open on this PC: she can read it, an app in the browser can't ("I can't see any tabs")
 PC_STATE = re.compile(r"\b(?:which|what|how many|list|name|tell me)\b.*\b(?:tabs?|windows?|apps?|programs?)\b.*"
                       r"\b(?:open|opened|running)\b|\b(?:can|do) you see (?:my|the|what)\b|"
@@ -11660,9 +12474,12 @@ def cloud_ears(cfg):
     return bool(ep) and ("groq.com" in ep[0] or "api.openai.com" in ep[0]) and not (net_blocked(ep[0]) or net_down(ep[0]))
 
 
+_EAR_REST = [0.0]  # the cloud ear said "too many": left alone until then (a TV can use up a free minute)
+
+
 def whisper(cfg, pcm):
     """Accurate speech-to-text through Groq Whisper or OpenAI transcription when such a key is set; '' falls back locally."""
-    if not cloud_ears(cfg):
+    if not cloud_ears(cfg) or time.monotonic() < _EAR_REST[0]:
         return ""
     url, _, key = llm_endpoint(cfg)
     is_groq = "groq.com" in url
@@ -11675,7 +12492,7 @@ def whisper(cfg, pcm):
         w.writeframes(pcm)
     b = uuid.uuid4().hex
     field = lambda k, v: f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
-    lang = cfg.get("language", "auto")  # auto: English or Hindi; a guess in any other script is thrown away below
+    lang = lang_of(cfg)  # auto: English or Hindi; a guess in any other script is thrown away below
     stt_model = "whisper-large-v3-turbo" if is_groq else "gpt-transcribe"
     body = (field("model", stt_model) + field("response_format", "text") + field("temperature", "0")
             + (field("language", lang) if lang != "auto" else b"")
@@ -11688,6 +12505,9 @@ def whisper(cfg, pcm):
             "User-Agent": "ZEHEN"}, 8).decode().strip()
     except Exception as e:
         trace("cloud ear failed, the PC's own hears it:", repr(e)[:120])
+        if getattr(e, "code", 0) == 429:
+            wait = str((getattr(e, "headers", None) or {}).get("retry-after") or "")
+            _EAR_REST[0] = time.monotonic() + min(120.0, float(wait) if re.fullmatch(r"[\d.]+", wait) else 20.0)
         return ""
     if lang == "en" and not latin_script(text) or lang == "auto" and not (latin_script(text) or devanagari(text)):
         return ""  # a wrong-script guess (Urdu, Arabic...): the PC's own ear decides instead
@@ -11888,6 +12708,7 @@ class Voice:
         unfinished try gives up then, so she never sits deaf waiting for samples you aren't going to say. Each good
         sample gives you the whole time again."""
         self.samples, self.enroll_left, self.enrolled_now, self.tries, self.enroll_why, self._misses = [], 3, False, [], "", 0
+        self._told_tv = False
         self.pending = " ".join(phrase.split()) if phrase else None
         self.enroll_timeout, self.enroll_said = timeout, ("", 0.0)
         self.enroll_deadline = time.monotonic() + timeout if timeout else 0.0
@@ -11911,10 +12732,10 @@ class Voice:
         return f"listening · {n + 1} of 3{left}"
 
     def _sample_heard(self, model, pcm, frames):
-        """What a learning sample says. The quick ear (Vosk, free hearing) heard nothing, or "a database", in 12 of 13
-        real "Hey Jarvis" tries, so when it doesn't hear the phrase the cloud ear has the last word. With no key, a
-        clip it heard no words in goes to Vosk listening for only the phrase (or nothing). Other words, "open
-        notepad", are other words to every ear: they never count."""
+        """What a learning sample says. Three ears on this PC, one after another: the quick one (Vosk, which heard nothing, or
+        "a database", in 12 of 13 real "Hey Jarvis" tries), her English ear, and the name spotter, which knows how names
+        sound. Only then the cloud ear, and with no key Vosk listening for only the phrase. Other words, "open notepad", are
+        other words to every ear: they never count."""
         import vosk
         name = self.enroll_name()
         r = vosk.KaldiRecognizer(model, 16000)
@@ -11922,6 +12743,13 @@ class Voice:
         quick = json.loads(r.FinalResult())["text"]
         if sample_says(name, quick):
             return quick
+        with contextlib.suppress(Exception):
+            if len(pcm) > 6400 and quick_ear(self.cfg) and sample_says(name, own := moonshine_text(np.frombuffer(pcm, np.int16).astype(np.float32) / 32768)):
+                trace("wake sample: quick ear", repr(quick), "| her English ear", repr(own))
+                return own
+        if found := self._name_inside(model, pcm):
+            trace("wake sample: quick ear", repr(quick), "| the name spotter hears", repr(found[1]))
+            return found[1]
         cloud = whisper(self.cfg, pcm)
         if cloud and not is_hallucination(cloud, frames * 0.032):
             trace("wake sample: quick ear", repr(quick), "| cloud ear", repr(cloud))
@@ -11951,6 +12779,8 @@ class Voice:
                 frames.append((np.clip(f32, -0.999, 0.999) * 32767.0).astype(np.int16))
                 self.level = self.level * 0.55 + 0.45 * min(1.0, math.sqrt(float(np.sqrt(np.mean(f32 * f32))) * 32768.0 / 2200.0))
         self.enroll_hearing = False
+        if frames and (found := self._name_inside(model, b"".join(f.tobytes() for f in frames))):
+            return self._take_sample_pcm(found[0], found[1], len(found[0]) // 1024, tapped=True)
         loud = np.convolve([float(np.sqrt(np.mean(f.astype(np.float32) ** 2))) for f in frames], np.ones(3) / 3, "same") if frames else np.zeros(1)
         a = b = int(np.argmax(loud))
         need = max(0.3 * loud[a], 1.6 * float(np.median(loud)) if np.median(loud) < 0.4 * loud[a] else 0.0)
@@ -11961,10 +12791,43 @@ class Voice:
         pcm, n = b"".join(f.tobytes() for f in frames[max(0, a - 2):b + 3]), b - a + 1
         self._take_sample_pcm(pcm, self._sample_heard(model, pcm, n) if 7 <= n <= 75 else "", n, tapped=True)
 
+    def _name_inside(self, model, pcm):
+        """The name found inside longer talk (a TV goes on behind you, or you said more than the name): (its piece of the
+        sound, what was heard), or None. The name spotter listens for it; the quick ear, which times every word, has a look too."""
+        import vosk
+        name, x = self.enroll_name(), np.frombuffer(pcm, np.int16)
+        cut = lambda a, b: x[max(0, int(a * 16000)):int(b * 16000)].tobytes()
+        try:
+            core = wake_core(name)
+            if getattr(self, "_enroll_ear", (None,))[0] != name:
+                own, made = wake_spellings(core)
+                self._enroll_ear = name, KeywordWake(core, own=own, made=made)
+            kws = self._enroll_ear[1]
+            kws.reset()
+            y = np.concatenate([np.zeros(8000, np.float32), x.astype(np.float32) / 32768, np.zeros(9600, np.float32)])
+            for i in range(0, len(y) - 511, 512):
+                if kws.feed(y[i:i + 512]) and kws.sure:
+                    end = (i + 512 - 8000) / 16000  # it fires a moment after the name's last sound
+                    return cut(end - 1.25, end + 0.05), " ".join(core)
+        except Exception as e:
+            trace("no spotter for learning:", repr(e)[:120])
+        with contextlib.suppress(Exception):
+            r = vosk.KaldiRecognizer(model, 16000)
+            r.SetWords(True)
+            r.AcceptWaveform(pcm)
+            words = json.loads(r.FinalResult()).get("result", [])
+            target = "".join(wake_core(name))
+            for n in (len(wake_core(name)), len(wake_core(name)) + 1):
+                for i in range(len(words) - n + 1):
+                    said = "".join(w["word"] for w in words[i:i + n])
+                    if difflib.SequenceMatcher(None, said, target).ratio() >= 0.8:
+                        return cut(words[i]["start"] - 0.12, words[i + n - 1]["end"] + 0.12), " ".join(w["word"] for w in words[i:i + n])
+        return None
+
     def _take_sample_pcm(self, pcm, heard="", frames=0, tapped=False):
-        """One try at your wake phrase. What counts is the sound: three tries that sound alike are how you say it, even
-        when every ear spells it wrong ("hey rod you" for "Hey Raju"). One an ear did write as the phrase counts at
-        once. Other words, a TV or somebody else never sound alike three times. After five tries the best three do."""
+        """One try at your wake phrase. One an ear wrote as the phrase counts, three of them are enough: a real voice in a real
+        room varies far more than it seems (your own "hello" three times: 31 to 40 apart; computer voices: 4 to 6). When
+        the ears spell it wrong ("hey rod you" for "Hey Raju") the sound decides: three tries that sound alike are how you say it."""
         if not self.enroll_left:
             return  # learning ended while this one was being judged
         name, f = self.enroll_name(), mfcc(pcm)
@@ -11982,16 +12845,24 @@ class Voice:
         elif n >= 5:  # the best three of five, if they are near enough to be one phrase
             g = min(((i, k, m) for i in range(n) for k in range(i + 1, n) for m in range(k + 1, n)),
                     key=lambda t: max(dist(t[0], t[1]), dist(t[0], t[2]), dist(t[1], t[2])))
-            if max(dist(g[0], g[1]), dist(g[0], g[2]), dist(g[1], g[2])) >= 19.0:
-                self.tries, self.samples, self.enroll_left = [], [], 3
+            if max(dist(g[0], g[1]), dist(g[0], g[2]), dist(g[1], g[2])) >= 19.0 and sum(t["sure"] for t in self.tries) < 3:
+                good = [t for t in self.tries if t["sure"]]  # what an ear did hear as the name is kept: never from the start again
+                self.tries = [{**t, "far": [far(t["f"], u["f"]) for u in good[:i]]} for i, t in enumerate(good)]
+                self.samples, self.enroll_left = [t["pcm"] for t in good], 3 - len(good)
+                if good:
+                    return self._miss("say it once more", f"I have {len(good)} of 3. {name}, once more, close to the microphone.")
                 return self._miss("too noisy to learn" if tapped else "they sounded different",
                                   "I can't learn your voice over that noise. Turn it down for ten seconds, and say it again." if tapped else
                                   f"Those sounded too different from each other. Let's start again: {name}, the same way each time, close to the microphone.")
         else:
             g = ()
+        wrote = [i for i in range(n) if self.tries[i]["sure"]]
+        if not g and len(wrote) >= 3:  # an ear wrote the name three times
+            g = min(((i, k, m) for i in wrote for k in wrote for m in wrote if i < k < m), key=lambda t: dist(t[0], t[1]) + dist(t[0], t[2]) + dist(t[1], t[2]))
         trace("wake sample", n, "of up to 5:", repr(heard), "sure" if sure else "by its sound", "far", [round(x, 1) for x in self.tries[-1]["far"]], "done" if g else "")
         had = len(self.samples)
-        self.samples = [self.tries[i]["pcm"] for i in (g or [i for i in group if len(group) > 1 or self.tries[i]["sure"]][:2])]
+        alike = group if len(group) > max(1, len(wrote)) else wrote
+        self.samples = [self.tries[i]["pcm"] for i in (g or alike[:2])]
         if g:
             return self._learned(name)
         self.enroll_left = 3 - len(self.samples)
@@ -12019,7 +12890,8 @@ class Voice:
             set_wake(wake_phrase(self.cfg))
             self.words, self.regrammar = wake_vosk_words(self.cfg), True
             self.kws, self._kws_try = None, 0.0  # the old name's spotter goes now; the new one is built on the next sound
-        self.tpl, self.thr = tpl, min(max(intra) * 2.6, 19.0)
+        # samples that don't even match each other say nothing by their sound: the name spotter and the ears wake her then
+        self.tpl, self.thr = tpl, 10.0 if max(intra) >= 15 else min(max(intra) * 2.6, 19.0)
         DATA.mkdir(exist_ok=True)
         np.savez(WAKE_FILE, ver=2, thr=self.thr, phrase=np.array(wake_phrase(self.cfg)),
                  **{f"t{i}": t for i, t in enumerate(tpl)})
@@ -12122,6 +12994,8 @@ class Voice:
             threading.Thread(target=net_warm, args=(ep[0],), daemon=True).start()  # while you talk (its handshake, off the wait)
         else:  # no key, or its service can't be reached: her own brain wakes up meanwhile
             threading.Thread(target=warm_local, daemon=True).start()
+        if (web := self.cfg.get("ai_route")) in WEB_AI and self.cfg.get("browser") and not web_port() and not web_profile_open():
+            threading.Thread(target=lambda: suppressed(web_tab, web), daemon=True).start()  # your AI's page opens meanwhile
         cloud = cloud_ears(self.cfg) and not _NET_BLOCKED  # turned away once: the PC's ear stands by as well
         for load in ((tts_engine,) if cloud else (lambda: local_ear(self.cfg), tts_engine)):
             try:
@@ -12554,14 +13428,20 @@ class Voice:
                     self.enroll_left, self.samples, self.pending, self.enroll_deadline = 0, [], None, 0.0
                 self.enroll_hearing = bool(self.enroll_left) and in_speech and not hers
                 if self.enroll_left:
-                    if in_speech and speech_frames == 130 and not hers:  # four seconds of talk without a pause
-                        self._miss("a TV? tap me and say it", "Something else is talking, like a TV. Tap my pill, then say the name.")
+                    if in_speech and speech_frames % 60 == 0 and speech_frames >= 90 and not hers:  # talk that goes on: a TV, and maybe
+                        if found := self._name_inside(model, b"".join(speech_buf[-125:])):  # you saying the name over it
+                            self._take_sample_pcm(found[0], found[1], len(found[0]) // 1024)
+                            speech_buf.clear()  # that one is taken: not twice
                     if prev_in and not in_speech:
-                        if not hers and speech_frames >= 7:  # a click or a breath is no try
-                            pcm, heard = b"".join(speech_buf), ""
-                            if speech_frames <= 75:  # was it the phrase at all? (a long one isn't)
-                                heard = self._sample_heard(model, pcm, speech_frames)
-                            self._take_sample_pcm(pcm, heard, speech_frames)
+                        if not hers and speech_frames >= 7 and speech_buf:  # a click or a breath is no try
+                            pcm = b"".join(speech_buf)
+                            if speech_frames <= 75:
+                                self._take_sample_pcm(pcm, self._sample_heard(model, pcm, len(speech_buf)), len(speech_buf))
+                            elif found := self._name_inside(model, pcm):
+                                self._take_sample_pcm(found[0], found[1], len(found[0]) // 1024)
+                            elif not getattr(self, "_told_tv", False):  # once, not every four seconds: she goes on listening for it
+                                self._told_tv = True
+                                self._miss("say just the name", f"I hear other talk too. That's fine: just say {self.enroll_name()}, or tap my pill and say it.")
                         speech_buf.clear()
                         speech_frames = 0
                     continue
@@ -12762,6 +13642,7 @@ class Voice:
         import vosk
         self.state = "listening"
         self.partial = ""
+        asked, self.asked_you = getattr(self, "asked_you", False), False  # her question counts for the next words only
         threading.Thread(target=self._prewarm, daemon=True).start()
         rec = vosk.KaldiRecognizer(model, 16000)
         rec.SetWords(True)
@@ -12939,6 +13820,10 @@ class Voice:
                 heard = ""
         self.hearing_at = 0.0  # heard: from here on she is working out what to do
         trace("heard:", repr(heard), f"| {speech_s:.1f} s of speech | quick ear", repr(small))
+        if heard and not phrase and not manual and not asked and room_talk(heard, small, lang_of(self.cfg)):
+            trace("dropped: her name wasn't said, and it sounds like talk in the room")
+            self.state = "idle"
+            return
         if heard and len(heard.split()) > max(5, speech_s * 5):  # 10 words from 0.7 s of "Zehen": made up
             trace("dropped: too many words for so little speech")
             self.state = "idle"
@@ -12953,6 +13838,10 @@ class Voice:
             named_as = _strip_wake_said(heard, 0.9)  # only the wake grammar heard it: near misses don't count
             if not named_as[1]:
                 named_as = name_after(heard)  # "Here's Zehen, open WhatsApp": the ear's own words for the "hey"
+            if speech_s > 2 and not named_as[1] and re.search("[a-z]", heard.lower()) and room_talk(heard, small, lang_of(self.cfg)):
+                trace("dropped: a long talk her ears don't agree on, without her name")  # a TV, not "Zehen" and a request
+                self.state = "idle"
+                return
             if not named_as[1] and (spotted and not strict or not spotted and self._spotter_says(phrase)):
                 n = len(small.split())  # the spotter is sure and the ear isn't: what came after the name, by its time
                 named_as = (" ".join(heard.split()[-n:]) if n else "", True)
@@ -12986,7 +13875,7 @@ class Voice:
             return
         self.alts = [small] if small and small.lower().strip(" .") != text.lower().strip(" .") else []
         if len(text.strip()) > 1:
-            self.heard, self.heard_at = text.strip(), time.monotonic()
+            self.heard, self.heard_at, self.expects = text.strip(), time.monotonic(), False
             reply = self._work(text.strip(), model, q)
             if speak_back(self.cfg.get("speak_back", "smart"), text, reply):
                 self.note(reply)  # shown as well: your sound may be off
@@ -13000,6 +13889,8 @@ class Voice:
             self.chain = self.chain + 1 if self.chain_on else 0
             self.follow = (bool(reply) and self.chatty() and reply.rstrip().endswith("?") and self.chain < 3
                            and not self.cfg.get("no_follow_up"))
+            self.asked_you = self.follow  # she asked you something: the shortest answer counts
+            self.follow = self.follow or self.expects  # "Say send it, or cancel": your yes needs no wake word
         else:
             self.state = "idle"
 
@@ -13536,6 +14427,8 @@ class Tracker:
         saved_threads = cfg.get("ai_threads", {}) if isinstance(cfg.get("ai_threads"), dict) else {}
         self.ai_chats = {k: {"at": time.monotonic(), "title": v, "hwnd": None} for k, v in saved_threads.items() if v}
         self.steps, self.steps_at = [], -99.0  # the task list under the pill: [{text, state}], state todo|doing|done|fail
+        _BIG_PICK.clear()
+        _BIG_PICK.update(cfg.get("big_model", {}))
         self.chatty = False  # the last request was a conversation (no actions): she keeps listening for your reply
         self.dict_until, self.last_typed = 0.0, ""  # dictation: what you say is typed, until you say stop
         self.voice = (Voice(cfg, self._agent, lambda: self.paused, self._say, lambda: self.chatty, self._hints,
@@ -14000,6 +14893,56 @@ class Tracker:
         self._remember(ask, text)
         return ""
 
+    def set_hindi(self, on):
+        """English only, or Hindi and Hinglish as well: in Settings, or "turn on Hindi" by voice. -> what to say."""
+        self.cfg["hindi"] = on
+        if self.cfg.get("language") in ("en", "hi"):
+            self.cfg.pop("language")  # what you just chose counts
+        save_config(self.cfg)
+        if not on:
+            return "Okay, English only."
+        if hindi_ready():
+            return "Okay. I understand Hindi and Hinglish too now, and answer in the language you use."
+        v = self.voice
+        threading.Thread(target=fetch_hindi_ear, args=(v.note,) if v else (), daemon=True).start()
+        return "Getting Hindi: 480 MB, in the background. I'll understand it once it's in."
+
+    def needs(self):
+        """What each big job needs, and whether it is here: {job: (ready?, what to say)}. Nothing is started or asked."""
+        have, name = self.ai_have(), lambda ks: " and ".join(BRAIN_NAMES[k] for k in ks)
+        route, makers = self.cfg.get("ai_route"), self._project_makers()
+        web = sorted((k for k in WEB_AI if k in have), key=lambda k: k != route)  # the one you picked first
+        blender, wa = find_blender(), any("whatsapp" in fold(a[0]) for a in self.apps)
+        ver = (re.search(r"Blender (\d+\.\d+)", blender) or ["", ""])[1]
+        writes = name(makers[:1]) or name(web[:1]) or ("your key" if llm_endpoint(self.cfg) else "")
+        runs = [n for n, ok in (("Python", shutil.which("python") or shutil.which("py")), ("Node", shutil.which("node"))) if ok]
+        thinks = name(web[:1]) or ("your key" if llm_endpoint(self.cfg) else name(k for k in makers[:1] if k == "antigravity"))
+        return {
+            "blender": (bool(blender and thinks), f"Blender {ver} is ready".replace("  ", " ") + (f", and {thinks} writes the 3D" if thinks else
+                        ", but nothing here can write 3D yet: connect Gemini or ChatGPT in my AI APPS tab, or add a free key") if blender else
+                        "3D needs Blender, and it isn't on this PC: it's free at blender.org"),
+            "painting": (bool(web), f"{name(web)} paint{'s' * (len(web) < 2)} real pictures, and I open them in Paint" if web else
+                         "real pictures need Gemini or ChatGPT, connected in my AI APPS tab; until then I draw by hand in Paint"),
+            "projects": (bool(writes and runs), (f"{writes} builds projects" if writes else "projects need an AI: Antigravity or Claude Code on this PC, or a free key")
+                         + (f", and {' and '.join(runs)} run{'s' * (len(runs) < 2)} them" if runs else "; to run them, get Python, free at python.org")),
+            "whatsapp": (wa, "WhatsApp is ready for messages and calls" if wa else "messages need the WhatsApp app: it's free in the Microsoft Store"),
+        }
+
+    def _ready_said(self, t):
+        """"Is Blender ready?", "what do you need?": said from what is really here. '' for anything else."""
+        if m := READY_ONE.fullmatch(t):
+            job = next((j for j, rx in READY_JOBS.items() if re.search(rx, m["what"] or m["w2"] or m["w3"] or "")), None)
+            if not job:
+                return ""
+            ok, line = self.needs()[job]
+            return ("Yes. " if ok else "Not yet: ") + line[:1].upper() * ok + line[:1] * (not ok) + line[1:] + "."
+        if not READY_ALL.fullmatch(t):
+            return ""
+        all_ = self.needs().values()
+        good, bad = [x for ok, x in all_ if ok], [x for ok, x in all_ if not ok]
+        said = lambda xs: ". ".join(x[:1].upper() + x[1:] for x in xs) + "."
+        return " ".join([*([said(good)] if good else []), "Still needed: " + said(bad) if bad else "Nothing is missing."])
+
     def check_self(self):
         """"Check yourself": the microphone, her voice, her files and her brain, each really tried, in one or two plain
         sentences. What she can put right alone she does: a missing file is fetched, the microphone's page is opened."""
@@ -14315,7 +15258,9 @@ class Tracker:
                                                       <= self.pending_action.get("ttl", 35.0)):
             t_conf = " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
             pending = self.pending_action
-            if pending.get("run") and yes_no(t_conf) == "yes":  # a mail, message, call or meeting she has ready
+            if pending.get("draft") and not DRAFT_SEND.fullmatch(t_conf) and (said := self._redraft(pending, text, t_conf)):
+                return said
+            if pending.get("run") and (yes_no(t_conf) == "yes" or pending.get("draft") and DRAFT_SEND.fullmatch(t_conf)):  # a mail, message, call or meeting she has ready
                 self.pending_action = None
                 trace("comm yes:", pending.get("desc"))
                 return pending["run"]()
@@ -14402,6 +15347,11 @@ class Tracker:
             save_config(self.cfg)
             return {"best": "Okay. Your apps use their strongest model now.", "fast": "Okay. Your apps use their quickest model now.",
                     "auto": "Okay. Quick model for questions, strongest for code."}[mode]
+        if m := re.fullmatch(r"(?:please )?(?:(?:turn|switch) (on|off) (?:the )?hindi(?: hearing| language| mode)?|(speak|talk|understand|reply|answer)(?: to me)?(?: in)? hindi(?: too)?|"
+                             r"(speak|talk|reply|answer)(?: to me)?(?: in)? (?:only )?english(?: only)?|(english) only)", t):
+            return self.set_hindi(m[1] == "on" or bool(m[2]))
+        if said := self._ready_said(re.sub(r"[^\w\s]", "", t)):
+            return said
         halt, shush = stop_words(t, self.pending_action is not None)
         if halt:
             self.stop_now.set()  # a drawing on another thread stops at its next stroke
@@ -14520,17 +15470,21 @@ class Tracker:
             self._remember(text, ans)
             return ans
         route = ai_route(text, self.cfg.get("ai_route", "hybrid"), self.ai_have(),
-                         time.monotonic() - getattr(self, "_drew_at", -1e9) < 900)
-        if route and time.monotonic() - AI_TELEMETRY.get(route[0], {}).get("no_credits_at", -1e9) < 1800:
-            route = None  # no credits left there (checked again after 30 min): your key or the offline brain does it
+                         time.monotonic() - getattr(self, "_drew_at", -1e9) < 900, big_brain(self.cfg))
+        if self.__dict__.pop("_hands", False):
+            route = None  # the AI you picked says this is work on the PC
+        if route and self._resting(route[0]):
+            text, route = route[1], None  # no credits there, or it just failed: your key or the offline brain does it
         brain = None
+        if not (route and route[2]) and (said := self._project(text)):  # a project: its folder, files, run and shown
+            return said
         if route and route[2]:  # "ask Claude to...", "tell Antigravity...": you said who
             job_t = fold(route[1])
             if (self.cfg.get("ai_brain", "asked") != "off" and route[0] in self.ai_have()
                     and (PC_JOB.search(job_t) or DESI_TASK.search(job_t)) and not DRAW_JOB.search(job_t)):
                 brain, text = route[0], route[1]  # a task on this PC: the app plans it, ZEHEN does it, step by step
             else:
-                return self._hand_off(*route[:2])
+                return self._picture(route[1], route[0]) or self._hand_off(*route[:2])
         alts = self.voice.alts if self.voice else []
         quick, missed = None, ""
         for heard in ([] if brain else [text, *alts]):  # the other ear may have caught it ("click" for "like")
@@ -14585,23 +15539,26 @@ class Tracker:
                 return ("I can't find that here." if bad else "")
             self._say("Looking closer")  # not by its name, not by its words: the planner maps the screen and looks
             missed = f"A plain click on '{bad.split(chr(39))[1]}' found nothing by that name: ui_map first, then click_id.\n"
+        if not (route and route[2]) and self._scene_ask(text):  # "make it red", "make the rocket fly": her open scene,
+            self._request = text  # changed by a script and saved there, whoever writes it (it went to Gemini as talk)
+            return self._make_3d(text)
+        if not brain and (said := self._picture(text)):  # "paint a mountain at sunrise": a real picture, in Paint
+            return said
         if route and not brain:  # a big job (code, an email, an essay): the app you picked does it, on your plan
             return self._hand_off(*route[:2])
         if not brain and self.cfg.get("ai_brain", "asked") == "always" and PC_JOB.search(fold(text)):
             brain = self._brain_app()  # brain mode always on: every PC task is planned by your app
+        asked = brain  # (you chose it; a spare one below only stands in)
+        brain = brain or self._spare_brain()
         self._request = text  # what was asked, for a drawing that comes back too thin
-        if ((live := self._blender_live()) and DRAW_EDIT.search(fold(text))
-                and live["stem"] in window_text(u32.GetForegroundWindow())):  # "make it red" with her scene in front
-            self.steps = [{"text": self._describe("blender", text), "state": "doing"}]
-            self.steps_at = time.monotonic()
-            out = self._blender(text)  # that open scene, changed by script and saved there
-            self.steps[-1]["state"] = "fail" if out.startswith(STEP_FAILS) else "done"
-            return out.split(" | ")[0] if out.startswith("Sorry") else out[:1].upper() + out[1:] + "."
+        if not (route and route[2]) and build_3d_ask(text):  # straight to Blender: no brain is needed to see that
+            return self._make_3d(text)
         windows = "; ".join(t[:40] for _, t in list_windows()[:10]) or "none"
         earlier = "".join(f"Earlier: {e}\n" for e in self.memory)  # so "now click the first one" makes sense
         known = "".join(f"The user told you to remember: {f}\n" for f in facts_about(text, k=3))  # "message my brother": who that is
         known += "".join(f"You researched this before: {e['q']}: {e['say']}\n" for e in knowledge_about(text))
         known += rules_note() + "\n" if load_rules() else ""
+        known += f"The user told you to remember: {line}\n" if (line := reply_in(self.cfg)) else ""
         self._screen_said = ""
         if (not brain and self.cfg.get("screen", True) and SCREEN_ASK.search(fold(text)) and (all_ := brains(self.cfg))
                 and not any(b[4] for b in all_)):  # you chose that this service doesn't see your screen
@@ -14631,7 +15588,15 @@ class Tracker:
         try:
             prev_acts, self._brain_active = None, brain
             for step_i in range(BRAIN_ROUNDS if brain else MAX_STEPS):
-                reply = self._brain_chat(brain, msgs) if brain else chat(self.cfg, msgs, self._say)
+                try:
+                    reply = self._brain_chat(brain, msgs) if brain else chat(self.cfg, msgs, self._say)
+                except RuntimeError as e:
+                    if not brain or self.stop_now.is_set() or str(e) == "Okay, stopped." or not (brains(self.cfg) or LOCAL_FILE.exists()):
+                        raise
+                    trace(BRAIN_NAMES[brain], "can't:", e, "| my own brain goes on")  # never a dead end
+                    self.__dict__.setdefault("_app_rest", {})[brain], brain = time.monotonic() + 90, None
+                    self._say(f"{BRAIN_NAMES[asked]} isn't ready, so I'll do it" if asked else "One moment")
+                    reply = chat(self.cfg, msgs, self._say)
                 say, acts, done = parse_plan(reply)
                 trace("plan", f"({brain or 'zehen'} round {step_i + 1})", repr(say[:60]), acts, "done" if done else "")
                 if brain and acts and acts == prev_acts:
@@ -15026,10 +15991,12 @@ class Tracker:
             msg = self.connect_browser()
             if not self.cfg.get("browser"):
                 return msg
-        self.cfg["ai_route"] = route
+        pick_brain(self.cfg, route)
         save_config(self.cfg)
+        if route in AI_APPS:
+            return f"Okay. {BRAIN_NAMES[route]} does the big jobs from now on: code, projects and Blender."
         if route in BRAIN_NAMES:
-            return (f"Okay. {BRAIN_NAMES[route]} does the work from now on, on your own plan."
+            return (f"Okay. {BRAIN_NAMES[route]} is my quick brain from now on: questions, writing, messages and pictures."
                     + (" I'll read you the answers." if self.cfg.get("ai_reply", "speak") == "speak" else ""))
         return ("Okay. Code goes to Antigravity, writing to Claude, and I do the rest." if route == "hybrid"
                 else "Okay. I'll do everything myself.")
@@ -15179,13 +16146,19 @@ class Tracker:
                "trail": [], "look": (mine or {}).get("look"), "fresh": None}
         self.ai_job = job
         try:
-            err = (self._web_send(job, prompt, first, image) if key in WEB_AI else
+            if text is None and (key == "antigravity" and agy_ready() or key == "claude" and claude_exe()):  # a whole job (a
+                # script), not a plan: the official way
+                job["agy"], job["hwnd"] = {"who": key, "prompt": prompt, "chat": "" if first else (mine or {}).get("agy", ""),
+                                           "best": False}, None  # (medium took two minutes over a 3D script)
+            err = "" if job.get("agy") else (self._web_send(job, prompt, first, image) if key in WEB_AI else
                    send_to_ai_app(key, prompt, first, ai_apps(self.apps).get(key), self._say, hide=True,
                                   model={"auto": "fast"}.get(self.cfg.get("ai_model", "auto"), self.cfg.get("ai_model")),
                                   image=image,
                                   target_h=h, job=job, chat_title=job["chat_title"]))
             if err:
                 raise RuntimeError(job.get("say") or f"I couldn't reach {name} just now.")
+            if job.get("web") and text is None and len(prompt) > 1500:
+                job["web"]["long"] = True  # a script, a whole project: it may think for a minute before the first word
             self._push_job_step(job, "Thinking…")
             done, answer, h = self._await_ai(key, text or prompt, job)
         finally:
@@ -15201,7 +16174,8 @@ class Tracker:
                 AI_TELEMETRY[key] = {**AI_TELEMETRY.get(key, {}), "no_credits_at": time.monotonic()}
             raise RuntimeError(f"{name} didn't answer: no credits left." if answer == NO_CREDITS else
                                job.get("say") or f"{name} didn't answer.")
-        self.ai_chats[key] = {"at": time.monotonic(), "title": window_text(h) if key == "antigravity" else None, "hwnd": h,
+        self.ai_chats[key] = {"at": time.monotonic(), "title": window_text(h) if h and key == "antigravity" else None, "hwnd": h,
+                              "agy": self.ai_chats.get(key, {}).get("agy", "") if job.get("agy") else "",
                               "look": job.get("look_now")}
         return answer, h, job
 
@@ -15217,6 +16191,41 @@ class Tracker:
             return str(e)
         except Exception as e:  # the browser closed half way, a page that changed...: logged, said simply
             return repr(e)
+
+    def _do_myself(self, key, request, why):
+        """The app or site that should do this can't right now: she does it herself, and says why in a few words. It is
+        left alone for a minute and a half, so the next request doesn't wait for it again."""
+        self.__dict__.setdefault("_app_rest", {})[key] = time.monotonic() + 90
+        trace(BRAIN_NAMES[key], "can't:", why, "| doing it myself")
+        if not brains(self.cfg) and not LOCAL_FILE.exists():
+            return why  # no brain of her own: what to do about it is all there is to say
+        why = re.sub(r",? then ask me again\.?$|\s*Ask me again[^.?]*[.?]?$|\s*Try again[^.]*\.?$", "", why, flags=re.I).rstrip(".") + "."
+        self._say(f"{why} I'll do it myself")
+        out = self._agent(request)
+        return f"{why} {out}" if out else ""
+
+    def _finish_myself(self, key, request, job, why):
+        """A job handed over came back without an answer (this is its watcher's thread): done by her, and said."""
+        if self.ai_job is job:
+            self.ai_job = None
+        if out := why if re.search("there in the app|waiting for you", why) else self._do_myself(key, request, why):  # (answered, only not read: not twice)
+            self._say(out)  # shown too: her voice may be off
+            if self.voice and self.cfg.get("speak_back", "smart") != "off":
+                self.voice.say(out)
+
+    def _resting(self, key):
+        """An app or site that has just failed, or has no credits left: not asked again for a while."""
+        return (time.monotonic() < getattr(self, "_app_rest", {}).get(key, 0)
+                or time.monotonic() - AI_TELEMETRY.get(key, {}).get("no_credits_at", -1e9) < 1800)
+
+    def _spare_brain(self):
+        """Who plans a PC task when no key of yours can (none at all, or its service turns you away): the AI you picked,
+        else ChatGPT or Gemini in her browser. Stronger than the offline brain, and for most people the only one they
+        have. None while a key works."""
+        if any(not resting(b[1], b[2]) for b in brains(self.cfg)):
+            return None
+        have, pick = self.ai_have(), self.cfg.get("ai_route", "hybrid")
+        return next((k for k in (pick, "gemini", "chatgpt") if k in have and k != "antigravity" and not self._resting(k)), None)
 
     def _brain_app(self):
         """Which app thinks for PC tasks when brain mode is always on: the one you picked, else whichever is here."""
@@ -15248,6 +16257,27 @@ class Tracker:
             self._drawn = (getattr(self, "_drawn", []) if here else []) + shapes  # what's on her page now
         return out
 
+    def _script_brain(self):
+        """Who writes a 3D script now: your app for big jobs through its own command (Antigravity's agy, Claude Code), which
+        gives an answer whole; else ChatGPT or Gemini in the browser (heavy_brain); None: your key. Not what has just failed."""
+        have, route, makers = {k for k in self.ai_have() if not self._resting(k)}, self.cfg.get("ai_route", "hybrid"), self._project_makers()
+        if (big := big_brain(self.cfg)) in makers:
+            return big
+        return heavy_brain(route, have) or (None if route == "zehen" or llm_endpoint(self.cfg) else  # (the browser is three times quicker at it)
+                                            next((k for k in (*WEB_AI, *makers) if k in have), None))
+
+    def _make_3d(self, text):
+        """A 3D job from what you said, shown as a step while it's made. -> what to say."""
+        self.steps, self.steps_at = [{"text": self._describe("blender", text), "state": "doing"}], time.monotonic()
+        self._say(self._describe("blender", text))
+        out = self._do("blender", text)
+        self.steps[-1]["state"] = "fail" if out.startswith(STEP_FAILS) else "done"
+        self.steps_at = time.monotonic()
+        said = "Blender isn't on this PC. It's free at blender.org: install it, and ask me again." if out.startswith("no '") else (
+            "It's ready in Blender, and saved in your ZEHEN-Projects folder.") if out.startswith("opened it in Blender") else out.split(" | ")[0] if out.startswith("Sorry") else re.sub(r", saved (?:as|in) .*", "", out[:1].upper() + out[1:]) + "."
+        self._remember(text, said)
+        return said
+
     def _blender(self, what):
         """A 3D model, scene or animation made the way a 3D artist would: the model writes a script with the 3D kit,
         Blender builds it in the background (an error goes back to the model to fix, twice at most), it's saved in
@@ -15256,7 +16286,7 @@ class Tracker:
         Never by pressing Blender's keys: those land in the wrong mode and leave a mess in the user's own scene."""
         if not find_blender():
             return "no 'Blender' on this PC: get it free from blender.org"
-        if not llm_endpoint(self.cfg) and not heavy_brain(self.cfg.get("ai_route", "hybrid"), self.ai_have()):
+        if not llm_endpoint(self.cfg) and not self._script_brain():
             return "Sorry, building in 3D needs a free key, or ChatGPT or Gemini connected in my AI APPS tab."
         live = self._blender_live()
         msg = f"Build: {what}\n(What the user said: {getattr(self, '_request', '') or what})"
@@ -15279,9 +16309,427 @@ class Tracker:
                      {"role": "user", "content": f"Blender stopped with this error:\n{err}\nSend the whole fixed script."}]
         return "Sorry, Blender couldn't build that one. | " + err[-300:]
 
+    def _project_live(self):
+        """The project she made last, kept over a restart; None when its folder is gone."""
+        if getattr(self, "_proj", None) is None:
+            with contextlib.suppress(OSError, ValueError):
+                self._proj = json.loads((DATA / "project.json").read_text(encoding="utf-8"))
+        p = getattr(self, "_proj", None)
+        return p if p and Path(p["dir"]).is_dir() else None
+
+    def _project(self, text):
+        """A project by voice: made (its folder, every file, run, fixed when it stops with an error), changed, run again, its
+        output or its folder shown. '' when the request is none of that."""
+        t, live = re.sub(ASK_LEAD, "", fold(text)), self._project_live()
+        if live:
+            latest = getattr(self, "_made", ("", 0))[0] == "project"
+            if latest and PROJECT_OPEN.fullmatch(t) or t in ("open the project folder", "open my project"):
+                self._project_show(live)
+                return f"Here's {live['name']}."
+            if PROJECT_RUN.fullmatch(t) and (latest or re.search(r"\b(?:project|program|script|website|game|code)\b", t)):
+                if re.search(r"\b(?:output|print|say|out)\b|^what", t) and live.get("out"):
+                    return "It printed: " + fit_said(live["out"], 500)
+                self.steps, self.steps_at = [{"text": f"Running {live['name']}", "state": "doing"}], time.monotonic()
+                return self._project_done(live, *self._project_try(live))
+            named = re.search(r"\b(?:" + "|".join(["project", "website", "web ?page", "page", "app", "game", "program", "script", "code",
+                                                   *(w for w in live["name"].split("-") if len(w) > 3)]) + r")\b", t)
+            if self._last_made("project", t) or named and re.match(r"(?:change|add|fix|improve|update|remove|make (?:it|the|my|our))\b", t):
+                return self._project_change(live, text)
+        big = big_brain(self.cfg)
+        if not project_ask(text) or big in self.ai_have() and big not in self._project_makers() and not self._resting(big):
+            return ""  # the app you picked can only be asked in its own window: the whole job goes there
+        return self._project_new(text)
+
+    def _project_step(self, text, state="doing"):
+        """The next line of what she is doing on it; the one before is done."""
+        for s in self.steps:
+            if s["state"] == "doing":
+                s["state"] = "done"
+        self.steps.append({"text": text, "state": state})
+        self.steps_at = time.monotonic()
+        self._say(text)
+
+    def _project_makers(self):
+        """The AI apps that can write a project in its folder themselves: the one you picked first, then Antigravity (agy), then
+        Claude Code. None of them, or ZEHEN only: the browser's AI or your key writes it, and she makes the files."""
+        route, big = self.cfg.get("ai_route", "hybrid"), big_brain(self.cfg)
+        ready = {"antigravity": lambda: "antigravity" in self.ai_have() and agy_ready(), "claude": lambda: bool(claude_exe())}
+        return [k for k in dict.fromkeys([*(k for k in ready if k == big), *ready]) if route != "zehen" and not self._resting(k) and ready[k]()]
+
+    def _project_agent(self, who, live, ask):
+        """One job for an AI app inside the project's folder: its RUN, INSTALL and SAYS lines, or None when it can't. What it
+        writes shows as it comes."""
+        folder, seen, done = Path(live["dir"]), {}, threading.Event()
+        files = lambda: {f: f.stat().st_mtime for f in folder.rglob("*") if f.is_file() and not {".venv", "node_modules", ".git"} & set(f.relative_to(folder).parts)}
+        with contextlib.suppress(OSError):
+            seen = files()
+
+        def look():
+            with contextlib.suppress(OSError):
+                fresh = [f for f, at in files().items() if seen.get(f) != at]
+                for f in fresh:
+                    seen[f] = f.stat().st_mtime
+                    self._project_step("Writing " + f.relative_to(folder).as_posix())
+
+        def watch():
+            while not done.wait(0.7):
+                look()
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        try:
+            chat = live.get("chat", "") if live.get("by") == who else ""
+            answer, live["chat"] = (agy_ask(ask, chat, self.stop_now, "medium", 900, folder) if who == "antigravity" else
+                                    claude_ask(ask, chat, self.stop_now, 900, folder))
+        except RuntimeError as e:
+            trace(BRAIN_NAMES[who], "can't build it:", e)
+            self.__dict__.setdefault("_app_rest", {})[who] = time.monotonic() + 300
+            return None
+        finally:
+            done.set()
+            watcher.join(2)
+            look()  # what came in the last moment
+        if answer == NO_CREDITS:
+            AI_TELEMETRY[who] = {**AI_TELEMETRY.get(who, {}), "no_credits_at": time.monotonic()}
+        if answer in ("", NO_CREDITS) or not files():
+            return None
+        live["by"] = who
+        p = project_lines(answer)
+        if not p["run"]:
+            p["run"] = next((n for n in ("index.html", "main.py", "app.py", "index.js") if (folder / n).exists()), "")
+            p["run"] = {"py": "python ", "js": "node "}.get(p["run"].rpartition(".")[2], "") + p["run"]
+        return p
+
+    def _project_folder(self, name, text):
+        """A new folder for it in ZEHEN-Projects (or on your desktop, in Documents...: where you said), never one that is there."""
+        said = re.search(r"\b(?:called|named|call it|name it)\s+(?:as )?([\w -]{2,40}?)(?=\s+(?:and|with|for|in|on|that|then|to|start|make|build|which)\b|[.,!?]|$)", text, re.I)
+        words = [w for w in re.findall(r"[a-z0-9]+", fold(text)) if w not in NOT_A_NAME | {"folder", "project", "start", "new", "write", "code", "that", "is", "it", "up", "set"}]
+        name = "-".join(re.findall(r"[a-z0-9]+", (said[1] if said else name or " ".join(words[:4]) or "project").lower()))[:40].strip("-") or "project"
+        name = "my-" + name if re.fullmatch(r"con|prn|aux|nul|com\d|lpt\d|blender", name) else name
+        root = Path.home() / "ZEHEN-Projects"
+        if (w := re.search(r"\b(?:on|in) (?:my |the )?(desktop|documents|downloads)\b", text, re.I)) and (at := Path.home() / w[1].title()).is_dir():
+            root = at
+        folder, n = root / name, 2
+        while folder.exists():
+            folder, n = root / f"{name}-{n}", n + 1
+        self._project_step(f"Making the folder {folder.name}")
+        folder.mkdir(parents=True)
+        self._project_show({"dir": str(folder)})
+        return folder
+
+    def _project_show(self, live):
+        """The project in front of you from the start: the Antigravity or Claude app that builds it, and its folder, where the
+        files appear one by one. Only the thinking stays in the background."""
+        folder, who = Path(live["dir"]), live.get("by") or next(iter(self._project_makers()), "")
+        with contextlib.suppress(OSError):
+            if who == "antigravity" and "antigravity" in ai_apps(self.apps):
+                os.startfile(antigravity_link(folder, live.get("run", "")))
+            elif who == "claude" and (app := ai_apps(self.apps).get("claude")):
+                launch(app)
+            if not any(fold(folder.name) in fold(t) and process_exe(h) == "explorer.exe" for h, t in list_windows()):
+                time.sleep(0.6 if who else 0)  # after the app, so the folder is on top of it
+                os.startfile(str(folder))
+
+    def _page_show(self, page):
+        """The page in your browser: reloaded where it is open already, else opened."""
+        with contextlib.suppress(OSError):
+            title = re.search(r"<title>\s*(.*?)\s*</title>", page.read_text(encoding="utf-8", errors="replace"), re.S | re.I)
+            for h, t in list_windows() if title and title[1] else []:
+                if t.startswith(title[1]) and process_exe(h) in BROWSERS:
+                    focus_window(h)
+                    time.sleep(0.4)
+                    with contextlib.suppress(LostWindow), aimed(h):
+                        pyautogui.press("f5")
+                        return
+        import webbrowser
+        webbrowser.open(page.as_uri())
+
+    def _project_new(self, text):
+        self.steps, self._request, folder = [], text, None
+        try:
+            for who in self._project_makers():
+                if not self.steps:
+                    folder = self._project_folder("", text)
+                    live = {"dir": str(folder), "name": folder.name, "run": "", "install": "", "says": "", "out": ""}
+                self._project_step(f"{BRAIN_NAMES[who]} is building it")
+                if p := self._project_agent(who, live, f"{PROJECT_RULES}{PROJECT_AGENT}\n\nBuild: {text}"):
+                    live.update(p)
+                    self._project_save(live, {})
+                    return self._project_finish(live, None, "")
+                if self.stop_now.is_set():
+                    return "Okay, stopped."
+                self.steps[-1]["state"] = "fail"
+        except OSError as e:
+            trace("project:", repr(e))
+            return "Sorry, Windows didn't let me make a folder there: it may protect it."
+        self._project_step("Writing the project")
+        msgs = [{"role": "system", "content": PROJECT_SYSTEM}, {"role": "user", "content": "Build: " + text}]
+        reply = self._heavy(msgs, 6000, PROJECT_ASK)
+        if not (p := parse_project(reply)):  # it answered in words, or cut short: once more
+            msgs += [{"role": "assistant", "content": reply}, {"role": "user", "content": "That had no '=== FILE: name ===' lines. Send the whole project in the exact form."}]
+            if not (p := parse_project(self._heavy(msgs, 6000, PROJECT_ASK))):
+                self.steps[-1]["state"] = "fail"
+                return "Sorry, I didn't get a whole project back. Ask me again, maybe a little smaller."
+        try:
+            if not self._project_empty(folder):  # (an AI app that gave up left an empty one: used)
+                folder = self._project_folder(p["folder"], text)
+            live = {"dir": str(folder), "name": folder.name, "run": p["run"], "install": p["install"], "says": p["says"], "out": ""}
+            self._project_save(live, p["files"])
+        except OSError as e:
+            trace("project:", repr(e))
+            self.steps[-1]["state"] = "fail"
+            return "Sorry, Windows didn't let me make files there: it may protect that folder."
+        return self._project_finish(live, msgs, reply)
+
+    @staticmethod
+    def _project_empty(folder):
+        return bool(folder and folder.is_dir() and not any(folder.iterdir()))
+
+    def _project_save(self, live, files):
+        folder = Path(live["dir"])
+        if files:
+            for n in files:
+                self._project_step("Writing " + n)
+        for path, body in files.items():
+            to = folder / path
+            to.parent.mkdir(parents=True, exist_ok=True)
+            to.write_text(body, encoding="utf-8", newline="\n")
+        self._proj, self._made = live, ("project", time.monotonic())
+        with contextlib.suppress(OSError):
+            DATA.mkdir(exist_ok=True)
+            (DATA / "project.json").write_text(json.dumps(live), encoding="utf-8")
+
+    def _project_change(self, live, text):
+        """A change to it: the AI sees every file and sends back the ones that change."""
+        self.steps, self._request = [], text
+        self._project_step("Changing " + live["name"])
+        for who in self._project_makers():
+            if p := self._project_agent(who, live, f"{'' if live.get('by') == who and live.get('chat') else PROJECT_RULES}{PROJECT_AGENT}\n\nThe project is in this folder"
+                                        f" already (it starts with: {live['run']}). What they want now: {text}\nChange only what that needs. SAYS is what you changed, this time."):
+                live = {**live, "run": p["run"] or live["run"], "install": p["install"], "says": p["says"]}
+                self._project_save(live, {})
+                return self._project_finish(live, None, "")
+            if self.stop_now.is_set():
+                return "Okay, stopped."
+        now, room = "", 40000
+        for f in sorted(Path(live["dir"]).rglob("*")):
+            if (f.is_file() and not {".venv", "node_modules", ".git", "__pycache__"} & set(f.relative_to(live["dir"]).parts)
+                    and f.suffix.lower() in (".html", ".css", ".js", ".ts", ".tsx", ".jsx", ".json", ".py", ".md", ".txt", ".csv", ".java", ".c", ".cpp", ".cs", ".go", ".rs", ".php", ".sql", ".yml", ".toml")
+                    and f.name != ".zehen-output.txt" and f.stat().st_size < room):
+                body = f.read_text(encoding="utf-8", errors="replace")
+                now, room = now + f"=== FILE: {f.relative_to(live['dir']).as_posix()} ===\n{body}\n", room - len(body)
+        msgs = [{"role": "system", "content": PROJECT_SYSTEM}, {"role": "user", "content": (
+            f"This project exists:\nFOLDER: {live['name']}\nRUN: {live['run']}\n{now}\n"
+            + (f"Its last run printed:\n{live['out'][-1500:]}\n" if live.get("out") else "")
+            + f"What they want now: {text}\nReply in the same form, with only the files that change or are new, each one whole.")}]
+        reply = self._heavy(msgs, 6000, PROJECT_ASK)
+        if not (p := parse_project(reply)):
+            self.steps[-1]["state"] = "fail"
+            return "Sorry, that change didn't come back whole, so I left it as it was. Ask me again."
+        live = {**live, "run": p["run"] or live["run"], "install": p["install"], "says": ""}
+        self._project_save(live, p["files"])
+        return self._project_finish(live, msgs, reply)
+
+    def _project_finish(self, live, msgs, reply):
+        """Run it; what goes wrong goes back to the AI, twice at most; then shown to you."""
+        for turn in range(3):
+            self._project_step("Running it" if not turn else "Running it again")
+            state, out = self._project_try(live)
+            if state != "error" or turn == 2 or self.stop_now.is_set():
+                break
+            self.steps[-1]["state"] = "fail"
+            trace("project error:", out[-300:])
+            self._project_step("Fixing an error")
+            if msgs is None:  # its AI app fixes it where it is
+                if not (p := self._project_agent(live["by"], live, f"Running it ({live['run']}) gave this:\n{out[-3000:]}\nFix the cause. {PROJECT_AGENT}")):
+                    break
+                live["run"], live["install"] = p["run"] or live["run"], p["install"] or live["install"]
+                self._project_save(live, {})
+                continue
+            msgs += [{"role": "assistant", "content": reply}, {"role": "user", "content": (
+                f"Running it ({live['run']}) gave this:\n{out[-1800:]}\nFix the cause. Same form, with only the files that change, each one whole.")}]
+            reply = self._heavy(msgs, 6000, PROJECT_ASK)
+            if not (p := parse_project(reply)):
+                break
+            live["run"], live["install"] = p["run"] or live["run"], p["install"] or live["install"]
+            self._project_save(live, p["files"])
+        return self._project_done(live, state, out)
+
+    def _project_try(self, live):
+        """Start it once: ("page" | "ok" | "running" | "error" | "install" | "risk" | "unknown", what it printed or why)."""
+        folder, run = Path(live["dir"]), live["run"].strip()
+        page = (re.search(r"[\w./-]+\.html?\b", run) or [""])[0].removeprefix("./")  # "open index.html in a browser"
+        if page and not re.match(r"(?:python|py|node|npm|npx)\b", run) or not run and (folder / "index.html").exists():
+            at = folder / (page or "index.html")
+            if not at.is_file():
+                return "error", f"{page} isn't there."
+            return ("error", bad) if (bad := page_errors(at)) else ("page", str(at))
+        if live.get("install") and not live.get("installed"):
+            return "install", live["install"]
+        code = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in folder.rglob("*") if f.suffix in (".py", ".js", ".ps1", ".bat", ".cmd")
+                         and not {".venv", "node_modules"} & set(f.parts))
+        if (risky := CODE_RISK.search(code)) and not live.get("trusted"):
+            return "risk", risky[0]
+        if not (cmd := project_command(run, folder)):
+            return "unknown", run
+        code, out = run_project(cmd, folder, stop=self.stop_now)
+        return ("running" if code is None else "ok" if code == 0 else "error"), out
+
+    def _project_done(self, live, state, out):
+        """It is shown (the page, its window, its output in a console) and said."""
+        folder, n = Path(live["dir"]), sum(1 for f in Path(live["dir"]).rglob("*") if f.is_file() and not {".venv", "node_modules"} & set(f.parts))
+        for s in self.steps:
+            s["state"] = "fail" if state == "error" and s is self.steps[-1] else "done" if s["state"] == "doing" else s["state"]
+        self.steps_at, live["out"] = time.monotonic(), out if state in ("ok", "running", "error") else live.get("out", "")
+        self._project_save(live, {})
+        made = f"{live['says'].rstrip('.')}. " if live.get("says") else ""
+        where = f"It's {n} files in the folder {folder.name}."
+        if state == "page":
+            self._page_show(Path(out))
+            return f"{made}I checked it, and it's open in your browser. {where} Tell me what to change."
+        if state == "running":
+            if url := re.search(r"https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?[^\s'\"]*", out):
+                import webbrowser
+                webbrowser.open(url[0].replace("0.0.0.0", "localhost"))
+            return f"{made}It's running. {where} Tell me what to change."
+        if state == "ok":
+            cmd = project_command(live["run"], folder)
+            with contextlib.suppress(OSError):  # in a console of its own, so you see what it prints and can go on with it
+                subprocess.Popen(["powershell", "-NoLogo", "-NoProfile", "-NoExit", "-Command", "& " + " ".join(
+                    "'" + a.replace("'", "''") + "'" for a in cmd)], cwd=str(folder), creationflags=0x10)  # CREATE_NEW_CONSOLE
+            printed = f" It printed: {fit_said(out, 260)}" if out else ""
+            return f"{made}It ran without errors.{printed}{'' if not out or printed[-1] in '.!?' else '.'} {where}"
+        if state == "install":
+            if not re.fullmatch(r"(?:(?:python|py) -m )?pip install [\w\s.\-\[\]=<>~,]+|npm (?:install|i)(?: [\w@/\-.^~ ]+)?", out.strip()):
+                return f"{made}{where} It needs this first: {out}. Run that yourself, then say run it."
+            what = re.sub(r".*?(?:install|npm i)\s*(?:-r\s*)?", "", out).strip() or "its packages"
+
+            def install():
+                self.steps = []
+                self._project_step(f"Getting {what}")
+                if "pip" in out:  # into the project's own folder, never into your Python
+                    got = run_powershell(f"Set-Location -LiteralPath '{str(folder).replace(chr(39), chr(39) * 2)}'; python -m venv .venv; "
+                                         f".\\.venv\\Scripts\\python.exe -m pip install --disable-pip-version-check {out.split('install', 1)[1]}", 300, self.stop_now, 3000)
+                else:
+                    got = run_powershell(f"Set-Location -LiteralPath '{str(folder).replace(chr(39), chr(39) * 2)}'; {out}", 300, self.stop_now, 3000)
+                if re.search(r"\(exit code|\(timed out|\(stopped|ERROR: ", got):
+                    trace("install:", got[-400:])
+                    return f"I couldn't get {what}. Is the internet on? Say run it, and I'll try again."
+                live["installed"] = True
+                return self._project_done(live, *self._project_try(live))
+            self._ready(install, f"getting {what}", "Okay. The files are there; say run it when you want.")
+            return f"{made}{where} It needs {what} from the internet. Say yes, and I'll get it and run it."
+        if state == "risk":
+            def go():
+                live["trusted"] = True
+                return self._project_done(live, *self._project_try(live))
+            self._ready(go, "running it", "Okay, I didn't run it. The files are there.")
+            return f"{made}{where} I haven't run it: its code can delete files or start other programs ({out}). Have a look, then say yes to run it."
+        if state == "unknown":
+            return f"{made}{where} Start it with: {out or 'see its README'}."
+        return f"{where} It still stops with an error: {fit_said(out.strip().splitlines()[-1] if out.strip() else 'it gave no reason', 200)} Say fix it, and I'll go on."
+
+    def _picture(self, text, key=None):
+        """A real picture for "paint...", "draw..." or a change to the last one, made by the image maker of ChatGPT or
+        Gemini in her browser and opened in Paint. '' when it isn't one, or none can make it now: then she draws it herself,
+        stroke by stroke."""
+        t, last, route = fold(text), getattr(self, "_pic", None), key or self.cfg.get("ai_route", "hybrid")
+        front = u32.GetForegroundWindow()
+        change = bool(last and self._last_made("picture", re.sub(ASK_LEAD, "", t)) or last and time.monotonic() - last["at"] < 1800 and DRAW_EDIT.search(t) and not NEW_PICTURE.search(t) and (
+            last["stem"] in window_text(front) or re.search(r"\b(?:picture|painting|image|drawing)\b", t)) and not re.match(ASK_LEAD + r"?(?:draw|paint|sketch) (?:a|an|me)\b", t))
+        if route == "zehen" or not (change or picture_ask(text)) or "excalidraw" in window_text(front).lower():
+            return ""
+        have = {k for k in self.ai_have() if k in WEB_AI and not self._resting(k)}
+        order = [last["key"]] if change else [route, "gemini", "chatgpt"]
+        free = [k for k in dict.fromkeys(order) if k in have and time.monotonic() > self.__dict__.setdefault("_no_pics", {}).get(k, 0)]
+        for n, key in enumerate(k for k in free for _ in range(2)):  # each twice: Gemini often refuses once and paints the second time
+            if time.monotonic() < self._no_pics.get(key, 0):
+                continue
+            if self.ai_job:
+                self._stop_ai_job()
+            job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": text, "hwnd": None, "model": "", "trail": [], "phase": ""}
+            self.ai_job, self.painting = job, True  # the buddy paints at its easel meanwhile
+            self._say(f"{BRAIN_NAMES[key]} is painting it")
+            try:
+                ask = (f"Change that picture: {text}. Keep everything else in it as it is." if change else f"Create an image. What they asked for: \"{text}\". "
+                       + ("" if PICTURE_STYLE.search(t) else "Make it look real: natural light, true proportions, depth and fine detail, like a great photograph or a master's painting. ")
+                       + "One wide picture (16:9), no text or watermark in it unless they asked.")
+                data = web_picture(key, ask + " Make it now, without asking anything.", change, job["cancel"], lambda s: self._push_job_step(job, s))
+                return self._show_picture(data, text, key)
+            except Exception as e:  # out of pictures for today, signed out, the browser gone: the next one, or by hand
+                if job["cancel"].is_set() or self.stop_now.is_set():
+                    return "Okay, stopped."
+                trace("no picture from", BRAIN_NAMES[key], repr(e)[:200])
+                if n % 2 or not WEB_FAIL.search(str(e)):
+                    self._no_pics[key] = time.monotonic() + (3600 if re.search(r"limit|tomorrow|quota|sign in|log in|can t|can't|unable", str(e), re.I) else 60)
+            finally:
+                self.painting = False
+                if self.ai_job is job:
+                    self.ai_job = None
+        if free:
+            self._say(f"{BRAIN_NAMES[free[0]]} can't make a picture just now, so I'll draw it by hand")
+        return ""
+
+    def _show_picture(self, data, text, key):
+        """The picture kept in Pictures\\ZEHEN and opened in Paint, in front; the one it replaces is closed (Paint asks if
+        you drew on it)."""
+        folder = Path.home() / "Pictures" / "ZEHEN"
+        folder.mkdir(parents=True, exist_ok=True)
+        words = [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in NOT_A_NAME | {"paint", "draw", "picture", "image", "painting", "beautiful", "real", "realistic"}]
+        path = folder / ("-".join(words[:5] or ["picture"]) + time.strftime("-%H%M%S") + ".png")
+        from PIL import Image
+        Image.open(io.BytesIO(data)).convert("RGB").save(path)
+        old = (getattr(self, "_pic", None) or {}).get("stem")
+        self._pic = {"key": key, "at": time.monotonic(), "stem": path.stem, "path": str(path)}
+        self._made = ("picture", time.monotonic())
+        try:
+            subprocess.Popen(["mspaint.exe", str(path)])
+        except OSError:
+            os.startfile(str(path))  # no Paint on this PC: the app that shows pictures
+        for _ in range(40):
+            if self._front(re.escape(path.stem)):
+                break
+            time.sleep(0.3)
+        for h, title in list_windows():
+            if old and old in title and process_exe(h) == "mspaint.exe":
+                u32.PostMessageW(h, 0x0010, 0, 0)  # WM_CLOSE
+        self._remember(text, "painted it: " + path.name)
+        return "Here it is, open in Paint, and saved in your Pictures. Tell me what to change."
+
+    def _last_made(self, kind, t):
+        """Does "make it night", "add a boat" mean what she made last (a picture, a scene, a project), up to 20 minutes ago?"""
+        made = getattr(self, "_made", None)
+        if not made or made[0] != kind or time.monotonic() - made[1] > 1200 or not MADE_EDIT.match(t):
+            return False
+        if kind == "project":  # "add a contact page", "change the name": all of that is in a project
+            return not re.search(r"\b(?:volume|brightness|reminder|alarm|wallpaper|my (?:screen|tab|calendar))\b", t)
+        return not NOT_SCENE.match(t) and not NOT_MADE.search(t)
+
+    def _scene_ask(self, text):
+        """Is this a change to the 3D scene of hers that is open: said with it in front ("add some trees"), or by the
+        name of something in it ("make our rocket move up") with another window in front?"""
+        t = re.sub(ASK_LEAD, "", fold(text))
+        if not (live := self._blender_live()) or not SCENE_EDIT.search(t) or NOT_SCENE.match(t):
+            return False
+        front = u32.GetForegroundWindow()
+        if live["stem"] in window_text(front) or self._last_made("scene", t):
+            return True
+        if process_exe(front) == "mspaint.exe":
+            return False
+        names = live["stem"]
+        with contextlib.suppress(OSError, ValueError):
+            names += " " + " ".join(o["name"] for o in json.loads(Path(live["box"] + ".scene.json").read_text(encoding="utf-8"))["objects"])
+        known = {w for w in re.findall(r"[a-z]{4,}", names.lower())} - {"camera", "ground", "water", "light", "scene", "with", "from", "that", "this"}
+        return any(w in known or w.rstrip("s") in known for w in re.findall(r"[a-z]{4,}", t))
+
     def _blender_live(self):
         """The Blender window she opened last, while it's still open (it listens for changes); else None."""
         live = getattr(self, "_blender_win", None)
+        if live is None:  # she was restarted meanwhile: the window still listens, so she goes on with it
+            with contextlib.suppress(OSError, ValueError):
+                live = json.loads((DATA / "blender" / "live.json").read_text(encoding="utf-8"))
+                if not any(live["stem"] in t and process_exe(h) == "blender.exe" for h, t in list_windows()):
+                    return None
+                return {**live, "proc": SimpleNamespace(poll=lambda: None)}
         return live if live and live["proc"].poll() is None else None
 
     def _build_3d(self, script):
@@ -15362,6 +16810,7 @@ class Tracker:
                     os.remove(box + ".done.txt")
                     if done.startswith("ZEHEN_OK"):
                         self._front(re.escape(live["stem"]))
+                        self._made = ("scene", time.monotonic())
                         return True, f"changed it in Blender, saved in {live['blend']}"
                     return False, done
                 if live["proc"].poll() is not None:
@@ -15369,7 +16818,8 @@ class Tracker:
             return False, "That Blender window closed or didn't answer: build it again as # NEW."
         folder = Path.home() / "ZEHEN-Projects" / "Blender"
         folder.mkdir(parents=True, exist_ok=True)
-        stem = folder / ("-".join(re.findall(r"[a-z0-9]+", what.lower())[:5]) + time.strftime("-%H%M%S"))
+        words = [w for w in re.findall(r"[a-z0-9]+", what.lower()) if w not in NOT_A_NAME] or ["scene"]
+        stem = folder / ("-".join(words[:5]) + time.strftime("-%H%M%S"))
         src, out = stem.with_name(stem.name + ".py"), stem.with_name(stem.name + ".blend")
         src.write_text(code + "\n", encoding="utf-8")
         try:
@@ -15386,6 +16836,9 @@ class Tracker:
         proc = subprocess.Popen([exe, str(out), "--python-expr", BLENDER_VIEW, "--", kit, box], cwd=str(folder),
                                 creationflags=0x08000000)  # no black console beside it when she runs windowless
         self._blender_win = {"proc": proc, "stem": stem.name, "box": box, "blend": str(out)}
+        self._made = ("scene", time.monotonic())
+        with contextlib.suppress(OSError):
+            (DATA / "blender" / "live.json").write_text(json.dumps({k: v for k, v in self._blender_win.items() if k != "proc"}), encoding="utf-8")
 
         def front():  # its window to the front once it's up (Windows may open it behind)
             for _ in range(40):
@@ -15396,23 +16849,28 @@ class Tracker:
         return True, (f"opened it in Blender: {ok[1]} objects"
                       + (f", playing frames {ok[2]} to {ok[3]}" if ok[4] == "True" else "") + f", saved as {out}")
 
-    def _heavy(self, msgs, max_tokens=4000):
+    def _heavy(self, msgs, max_tokens=4000, form=HEAVY_ASK):
         """A long piece of writing (a whole 3D script). The AI you picked for big jobs writes it in its own app or
         browser tab (more room, no free-minute limit; see heavy_brain); a fix continues that same chat, so it knows
         its script. ZEHEN only, none of them here, or no answer from it: your AI service's key writes it."""
         first = len(msgs) <= 2
         if first:
-            self._heavy_key = heavy_brain(self.cfg.get("ai_route", "hybrid"), self.ai_have())
+            self._heavy_key = self._script_brain()
         key = getattr(self, "_heavy_key", None)
         if key:
             prompt = ("\n\n".join(m["content"] for m in msgs if isinstance(m.get("content"), str)) if first
-                      else msgs[-1]["content"]) + HEAVY_ASK
+                      else msgs[-1]["content"]) + form
             self._say(f"Asking {BRAIN_NAMES[key]} to write it")
             h, job = None, {}
             try:
                 answer, h, job = self._app_ask(key, prompt, first)
                 return answer
             except RuntimeError as e:
+                self.__dict__.setdefault("_app_rest", {})[key] = time.monotonic() + 90
+                if first and self._script_brain():  # stuck: the next AI you have writes it
+                    return self._heavy(msgs, max_tokens, form)
+                if not brains(self.cfg):
+                    raise  # and no key to write it with either: why, said
                 self._heavy_key = None  # its fixes come from the key too, from the whole conversation
                 self._say(f"{e} I'll write it myself.")
             finally:
@@ -15424,7 +16882,7 @@ class Tracker:
         """Something is filled in and waiting: it goes only when you say yes (send it / call / save), within 2 min."""
         self.pending_action = {"run": run, "desc": desc, "no": no, "time": time.monotonic(), "ttl": 120.0}
         if self.voice:
-            self.voice.follow = True  # your yes needs no wake word
+            self.voice.follow = self.voice.expects = True  # your yes needs no wake word
 
     def _contact(self, who, field):
         """A saved email or number for a name (or the address / number itself, when that's what you said)."""
@@ -15442,6 +16900,117 @@ class Tracker:
                 time.sleep(0.4)
                 return u32.GetForegroundWindow() == h
         return False
+
+    def _think(self, system, ask):
+        """One short piece of writing, straight from a brain: the AI you picked (ChatGPT or Gemini in the browser,
+        Antigravity through agy), else your key, else one of those you connected, else the offline brain."""
+        have = {k for k in self.ai_have() if not self._resting(k) and (k in WEB_AI or k == "antigravity" and agy_ready())}
+        route = self.cfg.get("ai_route", "hybrid")
+        works = any(not resting(b[1], b[2]) for b in brains(self.cfg))
+        for key in dict.fromkeys(([route] if route in have else []) + ([] if works else [k for k in (*WEB_AI, "antigravity") if k in have])):
+            try:
+                return self._app_ask(key, f"{system}\n\n{ask}")[0]
+            except RuntimeError as e:
+                if self.stop_now.is_set() or str(e) == "Okay, stopped.":
+                    raise
+                self.__dict__.setdefault("_app_rest", {})[key] = time.monotonic() + 90
+                trace(BRAIN_NAMES[key], "can't write it:", e)
+        return chat(self.cfg, [{"role": "system", "content": system}, {"role": "user", "content": ask}], self._say, max_tokens=700)
+
+    def _write(self, c, name, ask, change=""):
+        """The words of a message, written for you (c["subject"] and c["msg"]); change = what you want different about it.
+        False when no brain could: your own words then stand."""
+        what = {"wmsg": "WhatsApp message", "sms": "text message", "mail": "email"}[c["kind"]]
+        how = c.get("how", "").replace("draft", "").strip()
+        me = next((m[1] for f in load_facts() if (m := re.match(r"(?:my name is|i am called) ([\w .]{2,40})", f, re.I))), "")
+        system = MESSAGE_SYSTEM.format(
+            what=what, who=name, style=f" Make it {how}." if how else "",
+            shape=(" The first line is 'Subject: ' and a short subject, then an empty line, then the email: a greeting, the point in a few "
+                   f"clear sentences, and a closing{' signed ' + me if me else ' without a name'}." if c["kind"] == "mail"
+                   else " Keep it to one to three short sentences unless they ask for more."))
+        said = f"What they said: {ask}"
+        if change:
+            now = (f"Subject: {c['subject']}\n\n" if c.get("subject") else "") + c["msg"]
+            said += f"\nThe {what} as it is now:\n{now}\nWhat they want changed: {change}\nWrite the whole {what} again with that change and nothing else changed."
+        self._say("Changing it" if change else f"Writing to {name}")
+        try:
+            subject, words = clean_message(self._think(system, said), c["kind"] == "mail")
+        except RuntimeError as e:
+            if self.stop_now.is_set() or str(e) == "Okay, stopped.":
+                raise
+            trace("message not written:", e)
+            return False
+        if not words or len(words) > 4000:
+            return False
+        c.update(msg=words, subject=subject or c.get("subject", ""), written=True)
+        return True
+
+    def _drafted(self, c, name, put, ready):
+        """The message is in its box, waiting: what she says, and what a change to it does (see _redraft)."""
+        self.pending_action.update(draft=c, name=name, put=put, ttl=300.0)
+        return self._read_draft(c, name) if c.get("written") else ready
+
+    @staticmethod
+    def _read_draft(c, name, lead="Here's your {what} to {name}"):
+        what = {"wmsg": "message", "sms": "text", "mail": "email"}[c["kind"]]
+        words = fit_said(re.sub(r"\s+", " ", c["msg"]), 420)
+        more = " The rest is on your screen." if len(words) < len(" ".join(c["msg"].split())) else ""
+        return f"{lead.format(what=what, name=name)}: {words.rstrip()}{'' if words.rstrip()[-1:] in '.!?' else '.'}{more} Say send it, or tell me what to change."
+
+    def _redraft(self, pending, text, t):
+        """While a message waits: "read it again", "it's perfect", "make it shorter", "add that I'm sorry". '' when you
+        said something else."""
+        c, name = pending["draft"], pending["name"]
+        t = re.sub(r"^(?:(?:hey|hello|hi|zehen)\s+)+", "", t)
+        if DRAFT_READ.fullmatch(t):
+            said = self._read_draft(c, name)
+        elif DRAFT_GOOD.fullmatch(t):
+            said = "Good. Say send it, and it goes."
+        elif DRAFT_EDIT.match(t) and (re.search(r"\b(?:make|change|write|say) it\b", t) or not (
+                parse_comm(text) or ai_switch(text) or quick_command(text, self.apps))):  # "add a reminder at 5": something new
+            before = dict(c)
+            if not self._write(c, name, c["ask"], change=text):
+                said = "I couldn't change it just now. Say send it as it is, or cancel."
+            elif not pending["put"]():
+                c.clear()
+                c.update(before)
+                said = "I couldn't get back to the message, so it's still the old one. Say send it, or cancel."
+            else:
+                said = self._read_draft(c, name, "Changed. It now says")
+        else:
+            return ""
+        pending["time"], self.pending_action = time.monotonic(), pending
+        if self.voice:
+            self.voice.follow = self.voice.expects = True
+        return said
+
+    def _put_words(self, words):
+        """The words in the chat's box replaced: only while that chat's window is really in front."""
+        h = getattr(self, "_wa_h", None)
+        if not (h and u32.IsWindow(int(h))):
+            return False
+        focus_window(h)
+        time.sleep(0.4)
+        try:
+            with aimed(h):
+                pyautogui.hotkey("ctrl", "a")
+                type_text(words)
+            return True
+        except LostWindow:
+            return False
+
+    def _phone_link(self, link, secs=20):
+        """Open an sms: or tel: link in Phone Link (your phone, connected to this PC): its window, or None."""
+        with contextlib.suppress(OSError):
+            os.startfile(link)
+            t_end = time.monotonic() + secs
+            while time.monotonic() < t_end:
+                if h := next((h for h, _ in list_windows() if process_exe(h) == "phoneexperiencehost.exe"), None):
+                    focus_window(h)
+                    time.sleep(1.0)
+                    return h
+                time.sleep(0.4)
+        return None
 
     def _comm(self, text):
         """Mail, meetings, WhatsApp and reminders by voice. '' when it's none of them, else what to say."""
@@ -15515,9 +17084,15 @@ class Tracker:
             to = self._contact(who, "email")
             if not to:
                 return f"I don't have {name}'s email yet. Say: {name}'s email is, and the address."
-            body = c.get("msg", "")
-            body = body[:1].upper() + body[1:]
-            go_url(mail_link(to, mail_subject(body) if body else "", body, self.cfg.get("mail", "gmail")))
+            c["ask"] = text
+            c["msg"] = c.get("msg", "")[:1].upper() + c.get("msg", "")[1:]
+            if c.get("write"):
+                self._write(c, name, text)
+
+            def put():
+                go_url(mail_link(to, c.get("subject") or (mail_subject(c["msg"]) if c["msg"] else ""), c["msg"], self.cfg.get("mail", "gmail")))
+                return True
+            put()
             app = "Outlook" if self.cfg.get("mail") == "outlook" else "Gmail"
 
             def send():
@@ -15526,15 +17101,62 @@ class Tracker:
                 pyautogui.hotkey("ctrl", "enter")
                 return f"Sent to {name}."
             self._ready(send, f"sending the email to {name}", "Okay, not sent. It's still open if you want to change it.")
-            return f"Your email to {name} is ready in {app}. Say send it, or cancel."
+            ready = f"Your email to {name} is ready in {app}. Say send it, or cancel."
+            return self._drafted(c, name, put, ready) if c["msg"] else ready
+        if kind in ("sms", "pcall"):  # your phone's own texts and calls, through Phone Link
+            num = self._contact(who, "phone")
+            if not num:
+                return f"I don't have {name}'s number yet. Say: {name}'s number is, and the number."
+            if kind == "pcall":
+                if not (h := self._phone_link(f"tel:+{num}")):
+                    return "I couldn't open Phone Link. Connect your phone there once, or say: call on WhatsApp."
+
+                def dial():
+                    focus_window(h)
+                    time.sleep(0.4)
+                    for k, n, ctl in ui_controls() if u32.GetForegroundWindow() == h else []:
+                        if k == "button" and re.fullmatch(r"(?:place |make )?(?:a )?(?:call|dial)", n.strip(), re.I):
+                            if not ui_press(ctl):
+                                ctl.Click()
+                            return f"Calling {name} on your phone."
+                    return "I couldn't find the call button in Phone Link. Is your phone connected there?"
+                self._ready(dial, f"calling {name} on your phone", "Okay, no call.")
+                return f"{name}'s number is in Phone Link. Say call to call now, or cancel."
+            c["ask"], c["msg"] = text, " ".join(c.get("msg", "").split())
+            if c.get("write"):
+                self._write(c, name, text)
+            if not (h := self._phone_link(f"sms:+{num}" + (f"?body={urllib.parse.quote(c['msg'])}" if c["msg"] else ""))):
+                return "I couldn't open Phone Link. Connect your phone there once, or say: send it on WhatsApp."
+            self._wa_h = h
+            if not c["msg"]:
+                self.dict_until = time.monotonic() + 25
+                return f"What should I say to {name}?"
+
+            def text_it():
+                focus_window(h)
+                time.sleep(0.4)
+                if u32.GetForegroundWindow() != h:
+                    return "I couldn't find Phone Link, so it's not sent."
+                pyautogui.press("enter")
+                return f"Sent to {name} from your phone."
+            self._ready(text_it, f"sending the text to {name}", "Okay, not sent.")
+            return self._drafted(c, name, lambda: self._put_words(c["msg"]),
+                                 f"Your text to {name} is ready in Phone Link. Say send it, or cancel.")
         if kind in ("wmsg", "wcall"):
             num = self._contact(who, "phone")
+            c["ask"] = text
+            if c.get("write") and num:
+                self._write(c, name, text)
             msg = c.get("msg", "")
             if not num:  # no saved number: find them by name in WhatsApp's own chat search
                 if not (found := self._wa_find(who)):
                     return f"I couldn't find {name} in WhatsApp. Say: {name}'s number is, and the number."
                 name = found[:1].upper() + found[1:]  # the chat it really opened, so you hear who gets it
-                if msg:
+                if c.get("write"):  # to the name as WhatsApp writes it; back to that chat when the words are there
+                    self._write(c, name, text)
+                    if not self._put_words(c["msg"]):
+                        return f"Another window came to the front, so I didn't write to {name}. Ask me again."
+                elif msg:
                     try:
                         with aimed(self._wa_h):
                             type_text(msg)
@@ -15548,6 +17170,7 @@ class Tracker:
                     if kind == "wcall":
                         return "WhatsApp calls need the WhatsApp app, and it isn't on this PC."
                     go_url(f"https://web.whatsapp.com/send?phone={num}" + (f"&text={urllib.parse.quote(msg)}" if msg else ""))
+                self._wa_h = None
             if kind == "wmsg" and not msg:  # "send a message to John": the chat is open, your words come next
                 self.dict_until = time.monotonic() + 25
                 return f"What should I say to {name}?"
@@ -15557,8 +17180,12 @@ class Tracker:
                         return "I couldn't find the WhatsApp chat, so it's not sent."
                     pyautogui.press("enter")
                     return f"Sent to {name}."
+                def put():
+                    if not self._wa_h and self._front(r"whatsapp"):  # opened by number: it is in front by now
+                        self._wa_h = u32.GetForegroundWindow()
+                    return self._put_words(c["msg"])
                 self._ready(send, f"sending the message to {name}", "Okay, not sent.")
-                return f"Your WhatsApp message to {name} is ready. Say send it, or cancel."
+                return self._drafted(c, name, put, f"Your WhatsApp message to {name} is ready. Say send it, or cancel.")
             video = bool(c.get("video"))
 
             def call():
@@ -15998,6 +17625,8 @@ class Tracker:
             prompt += "\n\n(The user asked me to remember, in case it helps: " + "; ".join(fs) + ")"
         if rules := rules_note():  # "from now on...": every brain follows them
             prompt += f"\n\n({rules})"
+        if line := reply_in(self.cfg):
+            prompt += f"\n\n({line})"
         recent = time.monotonic() - getattr(self, "_drew_at", -1e9) < 900  # "make the sun bigger", just after one
         draw = bool(DRAW_JOB.search(fold(request)) or (recent and DRAW_EDIT.search(fold(request))))
         briefed = self.__dict__.setdefault("_draw_briefed", set())
@@ -16012,6 +17641,8 @@ class Tracker:
             prompt += "\n\n(Not a drawing this time: answer in plain words, short, to be read aloud.)"
         elif not draw:  # a long chat forgets its first brief: a guide with headings would be read out whole
             prompt += AI_NUDGE
+        if key in WEB_AI and not draw:
+            prompt += WEB_HANDS
         image = None
         if self.cfg.get("screen", True) and (ON_SCREEN.search(fold(request)) or LOOK_Q.search(fold(request))):
             try:
@@ -16055,7 +17686,9 @@ class Tracker:
             print(f"[hand-off] {name}: {err}", file=sys.stderr or open(os.devnull, "w"), flush=True)
             if job["cancel"].is_set():
                 return ""  # you stopped her: nothing more to say
-            return job.get("say") or "I couldn't get to that just now. Try again in a moment."
+            if err == "another window came to the front":  # you were busy elsewhere: sending it is still yours to say
+                return job["say"]
+            return self._do_myself(key, request, job.get("say") or f"I couldn't reach {name} just now.")
         cur_title = window_text(h) if (h and key == "antigravity") else None
         keep_title = (chat_title if (chat_title and not new_chat) else cur_title)
         self.ai_chats[key] = {"at": time.monotonic(), "title": keep_title, "hwnd": h, "agy": (job.get("agy") or {}).get("chat", "")}
@@ -16073,8 +17706,9 @@ class Tracker:
         streaming each live step into the pill. Returns (finished?, answer, its window)."""
         if a := job.get("agy"):
             try:
-                answer, chat_id = agy_ask(a["prompt"], a["chat"], job["cancel"], a["best"])
-                self.ai_chats["antigravity"] = {**self.ai_chats.get("antigravity", {}), "at": time.monotonic(), "agy": chat_id}
+                answer, chat_id = (claude_ask(a["prompt"], a["chat"], job["cancel"]) if a.get("who") == "claude" else
+                                   agy_ask(a["prompt"], a["chat"], job["cancel"], a["best"]))
+                self.ai_chats[key] = {**self.ai_chats.get(key, {}), "at": time.monotonic(), "agy": chat_id}
                 return bool(answer), answer, None
             except RuntimeError as e:
                 job["say"] = str(e)
@@ -16213,16 +17847,20 @@ class Tracker:
                 self.ai_chats[key]["hwnd"] = h
             if not done:  # the app was closed before it answered
                 print(f"[hand-off] {app['name']}: closed before answering", file=sys.stderr or open(os.devnull, "w"))
-                msg = job.get("say") or "I lost track of that one. Ask me again?"
-                self._say(msg)  # shown too: her voice may be off
-                return self.voice and self.voice.say(msg)
+                return self._finish_myself(key, request, job, job.get("say") or f"{app['name']} didn't answer that one.")
             trace("done in %.0fs" % (time.monotonic() - job["t0"]), "| title:", window_text(h)[:40], "| answer:", answer[:80])
             if answer == WEB_EMPTY:  # the site finished with nothing: signed-out sessions get refused like this
-                msg = (f"{app['name']} didn't answer that one. "
-                       + (f"Signing in to {app['name']} fixes that: press SIGN IN in my AI APPS tab."
-                          if key not in self.cfg.get("web_signed", []) else "Ask me again in a moment."))
-                self._say(msg)
-                return self.voice and self.voice.say(msg)
+                return self._finish_myself(key, request, job, f"{app['name']} didn't answer that one" + (
+                    ": signing in to it helps, in my AI APPS tab." if key not in self.cfg.get("web_signed", []) else "."))
+            if key in WEB_AI and re.fullmatch(r"\W*on (?:my|your|the) pc\W*", answer, re.I):  # work for hands: hers
+                if self.ai_job is job:
+                    self.ai_job = None
+                self._hands = True
+                if out := self._agent(request):
+                    self._say(out)
+                    if self.voice and self.cfg.get("speak_back", "smart") != "off":
+                        self.voice.say(out)
+                return
             if answer == NO_CREDITS:  # her plan is used up: she says so once, then answers it herself
                 AI_TELEMETRY[key] = {**AI_TELEMETRY.get(key, {}), "no_credits_at": time.monotonic()}
                 if self.ai_job is job:
@@ -21488,6 +23126,8 @@ class HUD:
             *[(f"set_speak_{i}", lambda m=m: self._set_cfg("speak_back", m)) for i, (m, _) in enumerate(SPEAK_MODES)],
             *[(f"ai_brain_{i}", lambda m=m: self._set_cfg("ai_brain", m)) for i, (m, _) in enumerate(BRAIN_MODES)],
             *[(f"ai_model_{i}", lambda m=m: self._set_cfg("ai_model", m)) for i, (m, _) in enumerate(MODEL_MODES)],
+            *[(f"big_fam_{i}", lambda i=i: self._pick_big(family=i)) for i in range(16)],
+            *[(f"big_lvl_{i}", lambda i=i: self._pick_big(level=i)) for i in range(6)],
             ("ai_stop", self._stop_ai),
             ("ai_sync_all", lambda: self._sync_ai()),
             ("ai_reply", lambda: self._set_cfg("ai_reply", "handoff" if self.cfg.get("ai_reply", "speak") == "speak" else "speak")),
@@ -21757,14 +23397,8 @@ class HUD:
         save_config(self.cfg)
 
     def _toggle_hindi(self):
-        """Settings › Hindi hearing: Hindi and Hinglish understood. Its 480 MB come down only when you turn it on."""
-        on = not self.cfg.get("hindi", hindi_ready())
-        self.cfg["hindi"] = on
-        save_config(self.cfg)
-        if on and not hindi_ready():
-            v = self.t.voice
-            threading.Thread(target=fetch_hindi_ear, args=(v.note,) if v else (), daemon=True).start()
-            self.t._say("Getting Hindi hearing: 480 MB, in the background. I'll understand Hindi once it's in.")
+        """Settings › Hindi: Hindi and Hinglish understood and answered. Its 480 MB come down only when you turn it on."""
+        self.t._say(self.t.set_hindi(not self.cfg.get("hindi")))
 
     def _toggle_followup(self):
         self.cfg["no_follow_up"] = not self.cfg.get("no_follow_up", False)
@@ -23645,8 +25279,8 @@ class HUD:
                 ("set_screen", "Screen reading", "she reads the window for \"this\"", self.cfg.get("screen", True), True),
                 ("set_followup", "Follow-up listening", "keeps listening after her questions",
                  not self.cfg.get("no_follow_up", False), True),
-                ("set_hindi", "Hindi hearing", "Hindi & Hinglish · 480 MB, only if on" if not hindi_ready() else
-                 "Hindi & Hinglish understood", self.cfg.get("hindi", hindi_ready()), True),
+                ("set_hindi", "Hindi", "off: English only · on: 480 MB, once" if not hindi_ready() else
+                 "Hindi & Hinglish too" if self.cfg.get("hindi") else "off: English only", bool(self.cfg.get("hindi")), True),
                 ("set_talkkey", "Talk key", "Right Ctrl: tap to talk, hold to dictate", self.cfg.get("talk_key", True), True),
                 ("set_talkover", "Talk over her", "any speech interrupts; off: only \"Hey Zehen\"" if tov_ok else "needs the livekit package",
                  self.cfg.get("talk_over", False), tov_ok)):
@@ -23719,13 +25353,36 @@ class HUD:
         y = self.draw_web(c, y, w, now, job)
 
         route = self.cfg.get("ai_route", "hybrid")
-        self.card(c, y, px(200), w, "03", "WHO DOES THE BIG JOBS", CYAN)
+        big, names = big_brain(self.cfg), dict(AI_ROUTES)
+        if not hasattr(self, "_agy_here"):
+            self._agy_here = bool(agy_exe())
+        who = big or ("antigravity" if self._agy_here else "")
+        fams = {} if route == "zehen" else model_families(who) if who else {}
+        if who == "antigravity" and not fams and not getattr(self, "_agy_asked", False):
+            self._agy_asked = True  # its list, once, off the drawing
+            threading.Thread(target=agy_models, daemon=True).start()
+        pick = self.cfg.get("big_model", {}).get(who, {})
+        short = lambda f: re.sub(r"^(?:Gemini|Claude) ", "", f)
+        lines, x = [[]], 0.0  # the model chips, as many to a line as fit
+        for f in ("", *fams) if fams else ():
+            cw = px(14) + px(5.2) * len(short(f) or "Auto")
+            if x + cw > x1 - m - px(12):
+                lines, x = [*lines, []], 0.0
+            lines[-1].append((f, x, cw))
+            x += cw + px(4)
+        more = px(18) * len(lines) + px(34) if fams else 0
+        self.card(c, y, px(228) + more, w, "03", "HER TWO BRAINS", CYAN)
         cw2 = (w - 2 * m - px(30)) / 2
-        caption = {"hybrid": "auto split + fallback", "claude": "everything big", "antigravity": "everything big",
-                   "chatgpt": "everything big · browser", "gemini": "everything big · browser", "zehen": "only when asked"}
-        for i, (rid, rlabel) in enumerate(AI_ROUTES):
-            bx0, by0 = m + px(12) + (i % 2) * (cw2 + px(6)), y + px(28) + (i // 2) * px(40)
-            on, hov = route == rid, self.hot(bx0, by0, bx0 + cw2, by0 + px(34))
+        web, apps = "in my browser" if self.cfg.get("browser") else "click to connect", self.t.ai_have()
+        caption = {"hybrid": "she picks the best one", "zehen": "your API key only", "chatgpt": web, "gemini": web,
+                   **{k: "app on this PC" if k in apps or k in ai_apps(self.t.apps) else "not on this PC" for k in AI_APPS}}
+        for ly, label, what in ((y + px(33), "QUICK", "questions · writing · messages · pictures"), (y + px(85), "BIG JOBS", "code · projects · Blender")):
+            c.create_text(m + px(12), ly, text=label, anchor="w", fill=CYAN, font=self.mono(7, True))
+            c.create_text(x1, ly, text=what, anchor="e", fill=SUB, font=self.mono(7))
+        for i, rid in enumerate(("gemini", "chatgpt", "antigravity", "claude", "hybrid", "zehen")):
+            rlabel = "Automatic" if rid == "hybrid" else names[rid]
+            bx0, by0 = m + px(12) + (i % 2) * (cw2 + px(6)), y + (px(41), px(93), px(135) + more)[i // 2]
+            on, hov = (big if rid in AI_APPS else route) == rid, self.hot(bx0, by0, bx0 + cw2, by0 + px(34))
             self.cut(bx0, by0, bx0 + cw2, by0 + px(34), px(7), fill="#0a2e38" if on else CARD_HI if hov else "#061219",
                      outline=GREEN if on else SUB if hov else HAIR, tags=f"ai_route_{rid}")
             if on:
@@ -23736,14 +25393,31 @@ class HUD:
                           tags=f"ai_route_{rid}")
             if on:
                 c.create_oval(bx0 + cw2 - px(14), by0 + px(13), bx0 + cw2 - px(7), by0 + px(20), fill=GREEN, outline="")
-        how = {"hybrid": "code → Antigravity   writing → Claude   auto limit fallback",
-               "claude": "silent background Claude   (falls back if rate-limited)",
-               "antigravity": "silent background Antigravity   PC stuff → ZEHEN",
-               "chatgpt": "ChatGPT in my browser, minimized   PC stuff → ZEHEN",
-               "gemini": "Gemini in my browser, minimized   PC stuff → ZEHEN",
-               "zehen": "say \"ask Claude…\" or \"ask ChatGPT…\""}[route]
-        c.create_text(w / 2, y + px(156), text=how, fill=SUB, font=self.mono(7))
-        ry, bm = y + px(164), self.cfg.get("ai_brain", "asked")
+        if fams:
+            fy, self._big_who = y + px(133), who
+            chips = [(f, m + px(12) + bx, fy + n * px(18), cw) for n, row in enumerate(lines) for f, bx, cw in row]
+            self._big_fams = [f for f, *_ in chips]
+            for i, (f, bx, by, cw) in enumerate(chips):
+                on = pick.get("family", "") == f
+                self.cut(bx, by, bx + cw, by + px(15), px(4), fill="#0a2e38" if on else CARD_HI if self.hot(bx, by, bx + cw, by + px(15)) else "#061219",
+                         outline=GREEN if on else HAIR, tags=f"big_fam_{i}")
+                c.create_text(bx + cw / 2, by + px(8), text=short(f) or "Auto", fill=GREEN if on else TEXT, font=self.mono(7, True), tags=f"big_fam_{i}")
+            ly = fy + px(18) * len(lines) + px(3)
+            c.create_text(m + px(12), ly + px(10), text=f"{BRAIN_NAMES[who]} thinks", anchor="w", fill=SUB, font=self.mono(7))
+            levels = [v for v in fams.get(pick.get("family", ""), {}) if v] or ["Low", "Medium", "High"]
+            self._big_levels = ["", *sorted(levels, key=("Low", "Medium", "High", "XHigh", "Max").index)]
+            lw = min(px(42), (x1 - m - px(110)) / len(self._big_levels))
+            lx = x1 - lw * len(self._big_levels)
+            self.cut(lx, ly, x1, ly + px(20), px(5), fill="#061219", outline=HAIR)
+            for i, v in enumerate(self._big_levels):
+                on, bx = pick.get("level", "") == v, lx + i * lw
+                self.cut(bx + px(2), ly + px(2), bx + lw - px(2), ly + px(18), px(4), fill="#0a2e38" if on else "#061219", outline=CYAN if on else "", tags=f"big_lvl_{i}")
+                c.create_text(bx + lw / 2, ly + px(10), text=v or "Auto", fill=CYAN if on else SUB, font=self.mono(7, True), tags=f"big_lvl_{i}")
+        y += more  # what follows in the card sits under them
+        how = ("your key does everything   say \"ask Gemini…\" for one" if route == "zehen" else
+               f"quick → {names[route] if route in WEB_AI else 'automatic'}   big → {names.get(big, 'automatic')}   one stuck? the next takes over")
+        c.create_text(w / 2, y + px(180), text=how, fill=SUB, font=self.mono(7))
+        ry, bm = y + px(190), self.cfg.get("ai_brain", "asked")
         self.row(c, ry, w, "Works your PC", {"off": "the apps only answer",
                                              "asked": "it plans, ZEHEN does it",
                                              "always": "it plans every PC task"}[bm])
@@ -23759,10 +25433,10 @@ class HUD:
                          tags=f"ai_brain_{i}")
             c.create_text(bx + bw_ / 2, ry + px(15), text=label, fill=CYAN if i == cur else SUB,
                           font=self.mono(8, True), tags=f"ai_brain_{i}")
-        y += px(208)
+        y += px(236)
 
         n_mem = len(self.t.memory)
-        self.card(c, y, px(150), w, "04", "MEMORY & REPLIES", GREEN, f"{n_mem} TURNS SAVED" if n_mem else "MEMORY ON")
+        self.card(c, y, px(120 if self._agy_here else 150), w, "04", "MEMORY & REPLIES", GREEN, f"{n_mem} TURNS SAVED" if n_mem else "MEMORY ON")
         ry = y + px(26)
         for tag, label, hint, on in (
                 ("ai_reply", "Silent bg & read aloud", "runs unseen in bg and speaks the answer",
@@ -23774,27 +25448,28 @@ class HUD:
             hov = self.row(c, ry, w, label, hint, tag)
             self.switch(c, x1, ry + px(15), on, tag, hov=hov)
             ry += px(30)
-        model, known = self.cfg.get("ai_model", "auto"), self._models()
-        tier = model if model in ("auto", "fast", "best") else ""
-        pick = (known[pick_model(known, tier)] if tier in ("fast", "best") and known else model if not tier else "")
-        self.row(c, ry, w, "Model", {"auto": "Low: questions · High: code",
-                                     "fast": "the app's quickest", "best": "the app's strongest"}.get(
-                                         tier, "a model you picked") + (f" · {fit(pick, 22)}" if pick else ""))
-        cur = next((i for i, (k, _) in enumerate(MODEL_MODES) if k == tier), None)
-        bw_, bx0 = px(44), x1 - px(44) * len(MODEL_MODES)
-        self.cut(bx0, ry + px(5), x1, ry + px(25), px(5), fill="#061219", outline=HAIR)
-        if cur is not None:
-            kx = self.ease("model", bx0 + cur * bw_)
-            self.cut(kx + px(2), ry + px(7), kx + bw_ - px(2), ry + px(23), px(4), fill="#0a2e38", outline=CYAN,
-                     state="disabled")
-        for i, (k, label) in enumerate(MODEL_MODES):
-            bx = bx0 + i * bw_
-            if i != cur:
-                self.cut(bx + px(2), ry + px(7), bx + bw_ - px(2), ry + px(23), px(4), fill="#061219", outline="",
-                         tags=f"ai_model_{i}")
-            c.create_text(bx + bw_ / 2, ry + px(15), text=label, fill=CYAN if i == cur else SUB,
-                          font=self.mono(8, True), tags=f"ai_model_{i}")
-        y += px(158)
+        if not self._agy_here:  # an Antigravity without its command: its window's own menu is used
+            model, known = self.cfg.get("ai_model", "auto"), self._models()
+            tier = model if model in ("auto", "fast", "best") else ""
+            pick = (known[pick_model(known, tier)] if tier in ("fast", "best") and known else model if not tier else "")
+            self.row(c, ry, w, "Model", {"auto": "Low: questions · High: code",
+                                         "fast": "the app's quickest", "best": "the app's strongest"}.get(
+                                             tier, "a model you picked") + (f" · {fit(pick, 22)}" if pick else ""))
+            cur = next((i for i, (k, _) in enumerate(MODEL_MODES) if k == tier), None)
+            bw_, bx0 = px(44), x1 - px(44) * len(MODEL_MODES)
+            self.cut(bx0, ry + px(5), x1, ry + px(25), px(5), fill="#061219", outline=HAIR)
+            if cur is not None:
+                kx = self.ease("model", bx0 + cur * bw_)
+                self.cut(kx + px(2), ry + px(7), kx + bw_ - px(2), ry + px(23), px(4), fill="#0a2e38", outline=CYAN,
+                         state="disabled")
+            for i, (k, label) in enumerate(MODEL_MODES):
+                bx = bx0 + i * bw_
+                if i != cur:
+                    self.cut(bx + px(2), ry + px(7), bx + bw_ - px(2), ry + px(23), px(4), fill="#061219", outline="",
+                             tags=f"ai_model_{i}")
+                c.create_text(bx + bw_ / 2, ry + px(15), text=label, fill=CYAN if i == cur else SUB,
+                              font=self.mono(8, True), tags=f"ai_model_{i}")
+        y += px(128 if self._agy_here else 158)
         if getattr(self, "_mcp_linked", None) is None:
             self._mcp_linked = mcp_linked()  # a few small files, read once
         linked, note = self._mcp_linked, getattr(self, "_mcp_note", "")
@@ -23919,9 +25594,29 @@ class HUD:
         opts, cur = ["auto", *self._models()], self.cfg.get("ai_model", "auto")
         self._set_cfg("ai_model", opts[(opts.index(cur) + 1) % len(opts)] if cur in opts else "auto")
 
+    def _pick_big(self, family=None, level=None):
+        """A model chip or a thinking level under BIG JOBS: her commands to that app use it from the next job on."""
+        who, picks = self._big_who, dict(self.cfg.get("big_model", {}))
+        now = dict(picks.get(who, {}))
+        if family is not None and family < len(self._big_fams):
+            now["family"] = self._big_fams[family]
+            if now.get("level") not in model_families(who).get(now["family"], {now.get("level"): 0}):
+                now["level"] = ""
+        if level is not None and level < len(self._big_levels):
+            now["level"] = self._big_levels[level]
+        picks[who] = now
+        _BIG_PICK.clear()
+        _BIG_PICK.update(picks)
+        self._set_cfg("big_model", picks)
+        self.t._say(f"{BRAIN_NAMES[who]}: {now.get('family') or 'its best model'}{', ' + now['level'].lower() if now.get('level') else ''}")
+
     def _pick_route(self, r):
         """A route chip: ChatGPT or Gemini before the browser is connected connects it first."""
-        self._set_cfg("ai_route", r)
+        if r in AI_APPS and big_brain(self.cfg) == r:  # clicked again: off, she picks
+            self.cfg.update(ai_big="", ai_route=self.cfg.get("ai_route") if self.cfg.get("ai_route") not in AI_APPS else "hybrid")
+        else:
+            pick_brain(self.cfg, r)
+        self._set_cfg("ai_route", self.cfg["ai_route"])
         if r in WEB_AI and not self.cfg.get("browser"):
             self._connect_web()
 
@@ -24091,10 +25786,12 @@ class HUD:
                  f"{provider_of(ep[2], saved) or 'Custom'} key" + (" verified" if saved.get("verified") else ""))
         if ep and BRAIN_NOW["why"]:  # your first choice couldn't: who answers, and why
             brain = f"{BRAIN_NOW['name']} for now: {BRAIN_NOW['why'].split('(')[0].strip()}"
-        route = dict(AI_ROUTES).get(self.t.cfg.get("ai_route", "hybrid"), "Hybrid")
+        names, big = {**dict(AI_ROUTES), "hybrid": "Auto", "": "Auto"}, big_brain(self.t.cfg)
+        quick = self.t.cfg.get("ai_route", "hybrid")
+        route = "ZEHEN only" if quick == "zehen" else f"{names['' if quick in AI_APPS else quick]} · {names[big]}"
         c.create_text(m, y + used + px(5), text=fit(brain, 36 if BRAIN_NOW["why"] and ep else 22), anchor="w",
                       fill=AMBER if BRAIN_NOW["why"] and ep else GREEN if ep else SUB, font=self.mono(7 if BRAIN_NOW["why"] and ep else 9))
-        c.create_text(m, y + used + px(18), text=f"WORK GOES TO · {route.upper()}", anchor="w", fill=SUB,
+        c.create_text(m, y + used + px(18), text=f"QUICK · BIG: {route.upper()}", anchor="w", fill=SUB,
                       font=self.mono(7, True))  # who answers: "use Antigravity" by voice changes it
         x1 = w - m
         for tag, text in ((("btn_addkey", "Change key"),) if ep else (("btn_addkey", "Add key"), ("btn_getkey", "Get key"))):
@@ -25802,12 +27499,16 @@ def keep_out(tmp):
     for name, p in list(globals().items()):
         if isinstance(p, Path) and p.suffix in (".json", ".npz", ".txt", ".html", ".key") and p.parent in (DATA, Path.home()):
             globals()[name] = Path(tmp) / p.name
+    def closed(*a, **k):
+        raise WebError("a test may not open your browser")
+    globals().update(agy_exe=lambda: "", web_launch=closed)  # nor is an AI of yours ever asked: a test that needs one brings a fake
 
 
 def selftest():
     import tempfile
     keep_out(tempfile.mkdtemp(prefix="zehen-selftest-"))
     _GUIDES_LIVE[0] = False  # the same answers whatever window is in front while it runs
+    globals()["send_to_ai_app"] = lambda *a, **k: "a test never types into your AI apps"
     def hand(up, thumb_on_index=False):
         P = lambda x, y: SimpleNamespace(x=x, y=y, z=0.0)
         lm = [P(0.5, 0.5) for _ in range(21)]
@@ -26081,11 +27782,12 @@ def selftest():
             globals()["list_windows"] = real_lw
         assert did[5:] == [("open_app", "Notepad")] and "window_text" in globals(), did  # (not into this window)
         real_wt, ht._blender_live = window_text, lambda: {"stem": "a-robot-0400"}
-        ht._blender, globals()["window_text"] = (lambda what: f"changed it in Blender: {what}"), lambda h: "a-robot-0400 - Blender"
+        real_do, ht._do = ht._do, lambda kind, v: f"changed it in Blender: {v}" if kind == "blender" else "?"
+        globals()["window_text"] = lambda h: "a-robot-0400 - Blender"
         try:
             assert ht._agent("make it blue") == "Changed it in Blender: make it blue."  # her scene in front: straight there
         finally:
-            globals()["window_text"] = real_wt
+            globals()["window_text"], ht._do = real_wt, real_do
         ht.apps, real_lw, globals()["list_windows"] = [("Spotify", "s"), ("Notepad", "n")], list_windows, lambda: []
         script2 = iter(['{"say": "Here you go", "do": [{"focus_window": "Notepad"}, {"type": "Waves"}], "done": true}'])
         try:
@@ -26142,7 +27844,7 @@ def selftest():
     assert heavy_brain("hybrid", {"claude", "antigravity"}) is None and heavy_brain("claude", {"claude"}) is None
     assert heavy_brain("hybrid", {"gemini"}) == "gemini" and heavy_brain("hybrid", set()) is None
     ht, said, asked, toks = Tracker.__new__(Tracker), [], [], []  # big jobs: your app writes it, else her key
-    ht.cfg, ht._say, ht.ai_have = {"ai_route": "chatgpt"}, lambda s, frac=None: said.append(s), lambda: {"chatgpt"}
+    ht.cfg, ht._say, ht.ai_have = {"ai_route": "chatgpt", "llm": {"api_key": "gsk_" + "x" * 30}}, lambda s, frac=None: said.append(s), lambda: {"chatgpt"}
 
     def app_ask(key, prompt, first=True, image=None, text=None):
         asked.append((key, first, prompt))
@@ -26572,6 +28274,11 @@ def selftest():
         assert strip_wake_prefix("Jarvis") == ("", True)
         assert strip_wake_prefix("open notepad") == ("open notepad", False)
         assert strip_wake_prefix("Hey Zehen, open Spotify") == ("Hey Zehen, open Spotify", False)  # Zehen no longer
+        assert room_talk("Por particular, que el Cuneo?", "but would be included") and room_talk("I will be the same.", "")
+        assert room_talk("Gorgon, Marty.", "can you know when i see") and not room_talk("Calculator", "calculate her")
+        assert not room_talk("Open Notepad", "open note bad") and not room_talk("die Musik", "the music") and not room_talk("para Rahul", "power rahul")
+        assert not room_talk("Hello, can you open Blender and make a realistic mountain?", "daniel been blender and guardiola mountain")
+        assert not room_talk("गाना चलाओ", "gonna chalk")
         assert sounds_foreign("A vayú.") and not sounds_foreign("Open Notepad") and not sounds_foreign("YouTube खोलो")
         assert not sounds_foreign("Play Beyoncé's new song on Spotify")  # a whole request with a name in it is real
         assert not strip_wake_prefix("Jard is at the door.")[1] and not strip_wake_prefix("Jared is at the door.")[1]

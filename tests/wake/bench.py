@@ -198,7 +198,8 @@ def base_cfg(ph):
 def learn(voice, ph, cond, junk=False):
     """The person says it up to six times, 4.5 s apart (she talks in between). -> (voice, tries it took or 0)"""
     parts = [1.0]
-    for i in range(int(os.environ.get("TRIES", "6"))): parts += [f"{voice}_{ph}_enroll{i}", 4.5]
+    k = ALLV.index(voice)  # MIX=1: every try in another voice: further apart than any one person's
+    for i in range(int(os.environ.get("TRIES", "6"))): parts += [f"{ALLV[(k + i * 3) % len(ALLV)] if os.environ.get('MIX') == '1' else voice}_{ph}_enroll{i}", 4.5]
     fr, marks = scene(parts, cond, hash((ph, cond)) % 9999)
     taps = [e - len(np.load(D / f"{n}.npy")) / 16000 - 0.4 for n, e in marks] if os.environ.get("TAP") == "1" else ()
     v = play({"wake_phrase": "Hello"} if ph != "hello" else {}, fr, phrase=PH[ph], enroll=True, timeout=90, taps=taps)

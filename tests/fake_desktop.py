@@ -14,6 +14,7 @@ sys.argv = sys.argv[:1]
 import zehen as z  # noqa: E402
 
 TMP = Path(tempfile.mkdtemp(prefix="zehen-test-"))
+z._real_launch = z.web_launch
 z.keep_out(TMP)  # never your own settings, memory or voice samples
 z.CONFIG, z.DATA = TMP / "config.json", TMP
 z._real_save, z.save_config = z.save_config, lambda cfg, plain=False: None

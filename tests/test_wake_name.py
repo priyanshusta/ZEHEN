@@ -77,6 +77,38 @@ def test_learned_by_its_sound():
     assert not v.enrolled_now and v.enroll_left == 3 and "sounded too different" in said[-1] and "wake_phrase" not in v.cfg
 
 
+def test_three_times_heard_is_learned():
+    """What real tries looked like in the log: "hello" heard three times, 22 to 43 apart by their sound (15 was the limit),
+    with a TV's words between them. Refused again and again; now the third one heard is the last one needed."""
+    rng, said = np.random.default_rng(3), []
+
+    def clip():  # nothing like the one before it, as far as the sound comparison goes
+        t, k = np.arange(16000 + int(rng.integers(0, 8000))), rng.uniform(0.02, 0.6, 3)
+        return (sum(np.sin(t * f) for f in k) * rng.uniform(1500, 5000) * (t % int(rng.integers(1500, 5000)) < 1200) + rng.normal(size=len(t)) * 400).astype(np.int16).tobytes()
+
+    def teach(name, heard):
+        """The tries, by what an ear wrote for each. -> how many it took (0: never), and her."""
+        z.keep_out(TMP)
+        v = z.Voice.__new__(z.Voice)
+        v.cfg, v.muted, v.kws, v.enroll_hearing, v.say, v._learn_voice = {"wake_phrase": "Hey Zehen"}, False, None, False, said.append, lambda *a: None
+        v.enroll(name, timeout=90)
+        for i, words in enumerate(heard, 1):
+            v._take_sample_pcm(clip(), words, 40)
+            if v.enrolled_now:
+                return i, v
+        return 0, v
+    n, v = teach("Hello", ["hello", "hello", "hello"])
+    far = [z.dtw(a, b)[0] for a in v.tpl for b in v.tpl if a is not b]
+    assert n == 3 and v.cfg["wake_phrase"] == "Hello" and max(far) > 15, (n, far)
+    assert v.thr <= 10  # samples unlike each other never wake her by their sound alone
+    assert teach("Jarvis", ["oh", "jarvis", "jarvis", "jarvis"])[0] == 4
+    assert teach("Hello", ["hello", "and no", "hello", "hello"])[0] == 4
+    assert teach("Hello", ["hello", "hello", "and no", "a lot", "that's good", "hello"])[0] == 6  # two good ones are never thrown away
+    n, v = teach("Hello", ["and no", "", "a lot", "that's good", "open notepad", "what time is it"])
+    assert n == 0 and v.enroll_left == 3  # a TV teaches her nothing
+    z.set_wake(z.DEFAULT_WAKE)
+
+
 def test_honest_reasons():
     v, said = voice()
     v._take_sample_pcm(Name(1).say(0), "hey raju open notepad and", 90)

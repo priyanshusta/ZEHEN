@@ -165,7 +165,7 @@
           "name": "Does ZEHEN work with my Claude or Google Antigravity subscription?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes, at no extra cost and with no API key. Sign in to the Claude or Google Antigravity desktop app once, then say \"Hey Zehen, ask Claude to...\" or \"tell Antigravity to...\". ZEHEN runs it silently in the background, waits for the reply, and speaks the gist back to you. Hybrid mode routes coding to Antigravity, writing to Claude, and instant PC tasks to ZEHEN—and if a plan hits its limit, ZEHEN warns you and falls back automatically."
+            "text": "Yes, at no extra cost and with no API key. Sign in to the Claude or Google Antigravity desktop app once, then say \"Hey Zehen, ask Claude to...\" or \"tell Antigravity to...\". ZEHEN runs it silently in the background, waits for the reply, and speaks the gist back to you. Pick a quick brain (Gemini or ChatGPT in the browser) and an app for big jobs (Antigravity or Claude: code, projects, Blender); instant PC tasks stay with ZEHEN—and if a plan hits its limit, ZEHEN warns you and falls back automatically."
           }
         },
         {
@@ -208,7 +208,7 @@
             "text": "Yes, when you ask about it. For requests like \"what's on my screen\", \"summarise this page\" or \"explain this error\", ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini or OpenAI key it also sends a screenshot so the model can see layout and images. \"Click on Download now\" finds the words on screen even in pictures or apps with no accessible names. Turn it off with \"screen\": false, or keep pictures local with \"vision\": false."
           }
         },
-        {"@type": "Question", "name": "Does ZEHEN understand Hindi and Hinglish?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. English is heard in about half a second; when you speak Hindi or Hinglish, ZEHEN hears it again with a multilingual Whisper model on your PC (about 2 seconds on a laptop) and writes it in Devanagari. With a free Groq key it hears both languages online. Set \"language\" to \"en\" if you only speak English."}},
+        {"@type": "Question", "name": "Does ZEHEN understand Hindi and Hinglish?", "acceptedAnswer": {"@type": "Answer", "text": "Yes, when you turn it on (Settings › Hindi, or say “turn on Hindi”); English is the default. English is heard in about half a second; when you speak Hindi or Hinglish, ZEHEN hears it again with a multilingual Whisper model on your PC (about 2 seconds on a laptop) and writes it in Devanagari. With a free Groq key it hears both languages online. Set \"language\" to \"en\" if you only speak English."}},
         {"@type": "Question", "name": "Can ZEHEN draw?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Say \"draw a clock\" or \"ask Claude to draw a cat\". The drawing is planned as simple shapes and ZEHEN draws it stroke by stroke in Paint, or pastes it into an Excalidraw tab as real shapes, instantly."}},
         {
           "@type": "Question",
@@ -668,9 +668,9 @@ addEventListener("load", () => {
         <div><strong>03 · Silent background work</strong><span>No popup clutter — tasks run out of sight and ZEHEN speaks the answer.</span></div>
       </div>
       <div class="sub-modes">
-        <div><b>Hybrid (default)</b>Code → Antigravity · Writing → Claude · Quick PC stuff → ZEHEN.</div>
-        <div><b>One-app mode</b>Say &ldquo;use Claude&rdquo; or &ldquo;use Antigravity&rdquo; to lock onto one plan.</div>
-        <div><b>Smart limit fallback</b>Out of quota? ZEHEN warns you and switches automatically.</div>
+        <div><b>Quick brain</b>Gemini or ChatGPT in her browser: questions, writing, messages and real pictures in Paint.</div>
+        <div><b>Big jobs</b>Antigravity or Claude: code, whole projects and Blender, with the model and thinking level you pick.</div>
+        <div><b>Never stuck</b>One is out of quota or hangs? The next one takes over.</div>
       </div>
       <div class="sub-foot">
         <a href="https://claude.com/download" target="_blank" rel="noopener">Get Claude app ↗</a>
@@ -880,7 +880,7 @@ cd ZEHEN
       <details><summary>Can I control my computer as a webcam virtual mouse without gloves or Leap Motion?</summary><p>Yes. ZEHEN uses MediaPipe to track 21 landmarks per hand from any standard laptop or USB webcam and drives the real Windows mouse cursor, clicks, dragging, scrolling, zoom, app switching, and air-writing. No gloves, IR sensors, or depth cameras are required.</p></details>
       <details><summary>Does ZEHEN work offline with a local LLM or Ollama?</summary><p>Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-to-text (Moonshine and <code>faster-whisper</code>), neural TTS (Kokoro 82M), and planning via the built-in 1.1 GB Qwen3 1.7B model all run offline. You can also point the <code>llm</code> config at any local OpenAI-compatible server such as Ollama or LM Studio.</p></details>
       <details><summary>Can ZEHEN see my screen?</summary><p>Yes, when you ask about it. For requests like &quot;what's on my screen&quot;, &quot;summarise this page&quot; or &quot;explain this error&quot;, ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini or OpenAI key it also sends a screenshot so the model can see layout and images. &quot;Click on Download now&quot; finds the words on screen even in pictures or apps with no accessible names. Turn it off with &quot;screen&quot;: false, or keep pictures local with &quot;vision&quot;: false.</p></details>
-<details><summary>Does ZEHEN understand Hindi and Hinglish?</summary><p>Yes. English is heard in about half a second; when you speak Hindi or Hinglish, ZEHEN hears it again with a multilingual Whisper model on your PC (about 2 seconds on a laptop) and writes it in Devanagari. With a free Groq key it hears both languages online. Set &quot;language&quot; to &quot;en&quot; if you only speak English.</p></details>
+<details><summary>Does ZEHEN understand Hindi and Hinglish?</summary><p>Yes, when you turn it on (Settings › Hindi, or say “turn on Hindi”); English is the default. English is heard in about half a second; when you speak Hindi or Hinglish, ZEHEN hears it again with a multilingual Whisper model on your PC (about 2 seconds on a laptop) and writes it in Devanagari. With a free Groq key it hears both languages online. Set &quot;language&quot; to &quot;en&quot; if you only speak English.</p></details>
       <details><summary>Can ZEHEN draw?</summary><p>Yes. Say &quot;draw a clock&quot; or &quot;ask Claude to draw a cat&quot;. The drawing is planned as simple shapes and ZEHEN draws it stroke by stroke in Paint, or pastes it into an Excalidraw tab as real shapes, instantly.</p></details>
       <details><summary>Is ZEHEN really free and private?</summary><p>Yes. Camera frames are never saved, shown, or uploaded. All telemetry, ads, and accounts are absent. Using the offline Qwen3 model keeps 100% of voice and system context on your device.</p></details>
       <details><summary>It does not wake when I say "Hey Zehen" — how do I fix it?</summary><p>Say the name her pill shows (<code>SAY "HEY ZEHEN"</code>) at the start of what you say, not mid-sentence. Prefer another name? Open Settings › Wake word › CHANGE, type it (for example &quot;Hey Jarvis&quot;) and say it three times: any name works, heard on your PC with no key and no internet. If it misses you, say <code>"learn my voice"</code>: three samples of how you say it make it much surer, whatever your accent. With a TV on, or from across the room, tap Right Ctrl and just talk.</p></details>

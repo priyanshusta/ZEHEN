@@ -89,6 +89,25 @@ A small Windows acrylic pill displays live hand state, wake waveform, and spoken
 </tr>
 </table>
 
+## Say It, and It's Done
+
+What ZEHEN does with one sentence, who does the thinking, and what it needs. Ask "what do you need?" and she checks your PC and tells you.
+
+| You say | What happens | It needs |
+|---|---|---|
+| "Paint a lion resting under a tree" | Gemini or ChatGPT makes a real picture; it opens in Paint and is kept in your Pictures | Gemini or ChatGPT, signed in once in her browser |
+| "Make it sunset with an orange sky" | The same picture, changed | The same |
+| "Draw a flowchart of the login" | Drawn live in Paint or Excalidraw, stroke by stroke | Nothing more |
+| "Open Blender and make a realistic mountain" | A real 3D scene opens in Blender: ridges, rock, snow, fir trees, sky and camera | [Blender](https://www.blender.org) (free) |
+| "Animate a rocket launch", then "make it red and add big fire" | It plays in Blender; each change is made in the scene you have open and shown through its camera | The same |
+| "Make a folder called shop and start a website project" | Antigravity or Claude Code writes the files in the new folder, she runs it, sends errors back to be fixed, and opens the result | Antigravity, or Claude Code, or a free key. Python or Node to run programs |
+| "Add a contact page", "what's the output?", "run it again" | The project you have open is changed, run and shown again | The same |
+| "Draft a nice message to Mom that I'll be late" | She opens the chat, writes it, reads it to you and waits. "Make it shorter", "add that I'm sorry", then "send it" | WhatsApp for Windows |
+| "Write an email to Rahul about leave tomorrow" | The same, in Gmail or Outlook | His address, told to her once |
+| "Call Mom", "send an SMS to Dad", "call Dad on my phone" | WhatsApp, or your own phone through Windows Phone Link. She asks before she calls or sends | Phone Link for SMS and phone calls |
+
+Nothing is sent, called or bought without your yes.
+
 ## Why ZEHEN
 
 Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robotic `pyttsx3` voices, and most "virtual mouse" repositories are raw 50-line OpenCV demos with jittery cursors and constant misclicks. ZEHEN combines real HCI smoothing with a genuine multi-step desktop agent in a single file ([`zehen.py`](zehen.py)).
@@ -143,7 +162,7 @@ Models are stored locally in `%USERPROFILE%\.zehen`:
 | Moonshine v2 base (quantized, via `sherpa-onnx`) | 141 MB | Her English ear: the text is ready about 0.1 s after you stop | MIT |
 | Wake-name keyword spotter (`sherpa-onnx` zipformer, 3.3M parameters) | 5.5 MB | Hears the wake name you type, like "Hey Jarvis", in anyone's voice, with no training | Apache-2.0 |
 | Whisper `base.en` (`faster-whisper`) | 145 MB | English when Hindi hearing is on and Moonshine isn't sure, or if Moonshine can't load (`"ear": "whisper"` makes it her only ear) | MIT |
-| Whisper `small` (`faster-whisper`, downloaded only when you turn on Settings › Hindi hearing) | 480 MB | Hindi &amp; Hinglish: used only when the English ear can't make sense of what you said (~2 s on CPU) | MIT |
+| Whisper `small` (`faster-whisper`, downloaded only when you turn on Settings › Hindi) | 480 MB | Hindi &amp; Hinglish: used only when the English ear can't make sense of what you said (~2 s on CPU) | MIT |
 | Silero VAD v6.3 (`16k` ONNX) | 1.3 MB | Knows when you start and stop talking (near-zero end-of-speech delay) | MIT |
 | Smart Turn v3.2 (CPU ONNX) | 8.7 MB | Hears from how you speak, not only the silence, that you have finished | BSD-2-Clause |
 | openWakeWord feature models + your `hey_zehen.onnx` (optional) | 2.4 MB + 0.2 MB | Trained "Hey Zehen" detector: [train it in Colab](tools/train_hey_zehen.md) | Apache-2.0 |
@@ -257,7 +276,11 @@ Already pay for **Claude** (Pro or Max) or **Google Antigravity**? ZEHEN can han
 ```
 
 - **How it works:** Antigravity gets the job through `agy`, Google's own command tool that comes with it: no window is touched and nothing is typed. For Claude (and for Antigravity when `agy` isn't signed in), ZEHEN types your request into the desktop app on your PC, waits for the answer, and speaks it back; that is a switch in the AI APPS tab, off for new users, because the app's makers may object to it (off, your question is copied for you to send). The app keeps working out of sight; if it is closed, ZEHEN opens it in the background. If you have the app open on screen, ZEHEN leaves your window alone.
-- **Who does what:** in **Hybrid** mode (the default), code goes to Antigravity, writing and thinking go to Claude, and ZEHEN does quick PC tasks itself, instantly. Pick **Claude**, **Antigravity** or **ZEHEN only** in the panel's **AI APPS** tab, or just say it.
+- **Two brains, your choice (AI APPS tab, or just say "use Gemini"):**
+  - **Quick:** Gemini or ChatGPT in her own browser window, on your free sign-in. Questions, writing, messages and pictures.
+  - **Big jobs:** Antigravity or Claude. Code, projects and Blender. Under it are the models your plan really has and how hard they think (Low, Medium, High): she uses exactly what you pick.
+  - **Automatic:** she picks. **ZEHEN only:** your own API key does everything.
+  - If one gets stuck, is out of credits or isn't open, the next one takes over.
 - **Thinking until it's done:** the pill shows `THINKING` with a timer until the answer arrives. Say "stop" or press stop to cancel.
 - **Out of credits?** ZEHEN tells you, then answers with your API key or the offline brain, so you are never stuck.
 - **They can work your PC too (brain mode):** "ask Claude to open Spotify and play lo-fi". Claude or Antigravity plans the steps, ZEHEN does them, and reports back what happened (with a small screenshot only when the app asks to look or a step failed), until it's done. It is built to spare your plan: a typical task uses about 800 tokens. **AI APPS › Works your PC:** Off, Asked (default: only when you say "ask Claude to…") or Always (every PC task).
@@ -395,7 +418,8 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 | `no_follow_up` | `false` | Set to `true` to require `"Zehen"` before every follow-up reply |
 | `greeting` | `true` | Set to `false` to disable the startup voice greeting |
 | `speak_back` | `"smart"` | When she talks back: `"smart"` answers questions and speaks up when something needs you, but does tasks quietly; `"always"`; or `"off"` (still asks before risky actions). Also in Settings, or say "talk less" / "always talk back" / "work silently" |
-| `language` | `"auto"` | `"auto"` hears English at full speed and Hindi or Hinglish with the multilingual model; `"en"` English only; `"hi"` always Hindi. Hindi hearing (480 MB) downloads only after you turn it on in Settings › Controls (`hindi: true`) |
+| `hindi` | `false` | English only by default. `true` (Settings › Hindi, or say "turn on Hindi"): Hindi and Hinglish are heard and answered too; a 480 MB model comes down once |
+| `language` | `"auto"` | `"auto"` follows the Hindi switch; `"en"` always English; `"hi"` always Hindi |
 | `wake_threshold` | `0.5` | How sure the trained "Hey Zehen" detector must be (raise to `0.6`–`0.7` for fewer false wakes) |
 | `wake_phrase` | `"Hey Zehen"` | Your own wake phrase: set it in **Settings › Wake word › CHANGE**, then say it three times |
 | `wake` | `["zane"]` | Extra wake spellings for the older Vosk check |
@@ -405,7 +429,8 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 | `screen` | `true` | Set to `false` so ZEHEN never reads your screen |
 | `auto_update` | `true` | Installed copies update themselves from GitHub Releases; `false` turns it off |
 | `vision` | `true` | Set to `false` to never send a screenshot, even to a vision-capable key (OCR text is still used) |
-| `ai_route` | `"hybrid"` | Who does big jobs: `"hybrid"`, `"claude"`, `"antigravity"` or `"zehen"` (ZEHEN only) |
+| `ai_route` | `"hybrid"` | The quick brain: `"hybrid"` (she picks), `"gemini"`, `"chatgpt"` or `"zehen"` (your key only) |
+| `ai_big` | `""` | The app for big jobs: `"antigravity"`, `"claude"` or `""` (she picks) |
 | `llm` | None | `{ "api_key", "base_url", "model" }` for cloud APIs or local OpenAI-compatible servers |
 
 ## Privacy &amp; Security

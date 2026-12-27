@@ -248,21 +248,6 @@
   if (matchMedia("(prefers-reduced-motion: reduce)").matches || net.saveData || /2g|3g/.test(net.effectiveType || "") ||
       navigator.deviceMemory <= 2 || navigator.hardwareConcurrency <= 2) document.documentElement.classList.add("lite");
 })();
-// the tab icon is the buddy, alive: once the page has loaded, a strip of 48 frames of 32 px is cut into data URLs and shown
-// at 12 fps; a lite page keeps the still icon
-addEventListener("load", () => {
-  if (document.documentElement.classList.contains("lite")) return;
-  const strip = new Image();
-  strip.onload = () => {
-    const c = document.createElement("canvas"), g = c.getContext("2d"), frames = [];
-    c.width = c.height = 32;
-    for (let k = 0; k < strip.width / 32; k++) { g.clearRect(0, 0, 32, 32); g.drawImage(strip, -32 * k, 0); frames.push(c.toDataURL()); }
-    const link = document.querySelector('link[rel="icon"]');
-    let n = 0;
-    setInterval(() => { if (!document.hidden) link.href = frames[n = (n + 1) % frames.length]; }, 1000 / 12);
-  };
-  strip.src = "media/favicon-frames.png";
-});
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -323,7 +308,11 @@ addEventListener("load", () => {
 
   /* the reticle: ZEHEN's cursor ring */
   .reticle { position: relative; aspect-ratio: 1; width: min(430px, 100%); justify-self: center; }
-  .reticle svg { width: 100%; height: 100%; overflow: visible; }
+  /* each ring is a layer of its own: its glow is drawn once and the GPU turns it, so it stays smooth while the page works
+     (clipped to their box, or a turning layer's corners would widen the page on a phone) */
+  .rings { position: absolute; inset: 0; overflow: hidden; }
+  .rings svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .spin, .pulse { will-change: transform; }
   .spin { transform-origin: 50% 50%; animation: spin 14s linear infinite; }
   .spin.rev { animation-duration: 22s; animation-direction: reverse; }
   .pulse { transform-origin: 50% 50%; animation: pulse 2.8s ease-in-out infinite; }
@@ -431,7 +420,7 @@ addEventListener("load", () => {
     border-radius: 50%; pointer-events: none; z-index: 1000; animation: ripple .28s cubic-bezier(.23,1,.32,1) forwards; }
   @keyframes ripple { from { scale: .1; opacity: 1; } to { scale: 1; opacity: 0; } }
   /* on the whole site, the visitor's mouse is the buddy: its tip is exactly where you point */
-  .cursor { position: fixed; left: 0; top: 0; width: 44px; height: 44px; z-index: 1000; opacity: 0; transition: opacity .2s; }
+  .cursor { position: fixed; left: 0; top: 0; width: 44px; height: 44px; z-index: 1000; opacity: 0; transition: opacity .2s; will-change: transform; }
   .cursor.live { opacity: 1; }
   .cursor .body { width: 100%; height: 100%; transform-origin: 13% 13%; transition: scale .16s cubic-bezier(.23,1,.32,1); }
   .cursor.over .body { scale: 1.12; }
@@ -629,22 +618,28 @@ addEventListener("load", () => {
       </div>
     </div>
     <div class="reticle in d3" aria-hidden="true">
-      <svg viewBox="0 0 400 400">
-        <defs><filter id="glow"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
-        <g class="spin" fill="none" stroke="#007a8a" stroke-width="2">
+      <div class="rings">
+        <svg class="spin" viewBox="0 0 400 400" fill="none" stroke="#007a8a" stroke-width="2">
           <circle cx="200" cy="200" r="188" stroke-dasharray="2 10"/>
           <path d="M200 30 A170 170 0 0 1 347 115" stroke="#00e5ff" stroke-width="3"/>
           <path d="M53 285 A170 170 0 0 1 53 115"/>
-        </g>
-        <g class="spin rev" fill="none" stroke="#00e5ff" stroke-width="5" filter="url(#glow)">
-          <path d="M200 70 A130 130 0 0 1 313 135"/><path d="M313 265 A130 130 0 0 1 200 330"/><path d="M87 265 A130 130 0 0 1 87 135"/>
-        </g>
-        <g class="pulse" filter="url(#glow)">
-          <circle cx="200" cy="200" r="64" fill="none" stroke="#00e5ff" stroke-width="4"/>
-          <circle cx="200" cy="200" r="9" fill="#00e5ff"/>
-        </g>
-        <g stroke="#003a44" stroke-width="1"><line x1="200" y1="0" x2="200" y2="120"/><line x1="200" y1="280" x2="200" y2="400"/><line x1="0" y1="200" x2="120" y2="200"/><line x1="280" y1="200" x2="400" y2="200"/></g>
-      </svg>
+        </svg>
+        <svg class="spin rev" viewBox="0 0 400 400">
+          <defs><filter id="glow"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+          <g fill="none" stroke="#00e5ff" stroke-width="5" filter="url(#glow)">
+            <path d="M200 70 A130 130 0 0 1 313 135"/><path d="M313 265 A130 130 0 0 1 200 330"/><path d="M87 265 A130 130 0 0 1 87 135"/>
+          </g>
+        </svg>
+        <svg class="pulse" viewBox="0 0 400 400">
+          <g filter="url(#glow)">
+            <circle cx="200" cy="200" r="64" fill="none" stroke="#00e5ff" stroke-width="4"/>
+            <circle cx="200" cy="200" r="9" fill="#00e5ff"/>
+          </g>
+        </svg>
+        <svg viewBox="0 0 400 400">
+          <g stroke="#003a44" stroke-width="1"><line x1="200" y1="0" x2="200" y2="120"/><line x1="200" y1="280" x2="200" y2="400"/><line x1="0" y1="200" x2="120" y2="200"/><line x1="280" y1="200" x2="400" y2="200"/></g>
+        </svg>
+      </div>
       <span class="label" style="right:-2%;top:6%">PINCH ▸ CLICK</span>
       <span class="label" style="left:2%;top:6%">TRACKING</span>
     </div>
@@ -947,7 +942,10 @@ cd ZEHEN
   // the light on the name follows your mouse, and finds what only some people know is written there
   const big = document.querySelector(".bigname");
   big.dataset.x = String.fromCharCode(78, 79, 79, 82);
+  let bigSeen = false;  // it is at the very bottom: until it shows, moving the mouse costs nothing here
+  new IntersectionObserver(es => bigSeen = es[es.length - 1].isIntersecting).observe(big);
   addEventListener("pointermove", e => {
+    if (!bigSeen) return;
     const r = big.getBoundingClientRect();
     big.style.setProperty("--mx", (e.clientX / innerWidth * 100).toFixed(1) + "%");
     big.style.setProperty("--sx", ((e.clientX - r.left) / r.width * 100).toFixed(1) + "%");
@@ -997,7 +995,8 @@ cd ZEHEN
     document.body.appendChild(c);
     document.documentElement.classList.add("buddy-on");
     const pupils = c.querySelector(".pupils"), chip = c.querySelector(".chip");
-    let x = -100, y = -100, vx = 0, vy = 0, gx = 0, gy = 0, moved = 0, over = null;
+    let x = -100, y = -100, vx = 0, vy = 0, gx = 0, gy = 0, moved = 0, over = null, eyes = "", looking = 0;
+    const wake = () => looking ||= requestAnimationFrame(look);
     function hover(target) {
       const inGame = !!(target && target.closest && target.closest("#swing"));
       c.classList.toggle("in-game", inGame);
@@ -1016,8 +1015,9 @@ cd ZEHEN
       c.classList.add("live");
       c.classList.toggle("flip", x > innerWidth - 240);
       hover(e.target);
+      wake();
     }, { passive: true });
-    addEventListener("scroll", () => hover(document.elementFromPoint(x, y)), { passive: true });  // the page moved under it
+    addEventListener("scroll", () => { hover(document.elementFromPoint(x, y)); wake(); }, { passive: true });  // the page moved under it
     document.addEventListener("pointerleave", () => c.classList.remove("live"));
     addEventListener("pointerdown", e => {  // a click: a ripple, and it squints happily
       if (e.target && e.target.closest && e.target.closest("#swing")) return;
@@ -1027,16 +1027,18 @@ cd ZEHEN
     });
     addEventListener("click", () => over && over.tagName === "SUMMARY" &&
       setTimeout(() => chip.querySelector(".txt").textContent = say(over)[0], 0));
-    (function look() {  // eyes: at what you're about to click, else the way you're moving, else up at you
+    function look(now) {  // eyes: at what you're about to click, else the way you're moving, else up at you; then they rest
       let tx = 0, ty = -.35;
       if (over) { const r = over.getBoundingClientRect(); tx = r.left + r.width / 2 - (x + 18); ty = r.top + r.height / 2 - (y + 19); }
-      else if (performance.now() - moved < 400) { tx = vx; ty = vy; }
+      else if (now - moved < 400) { tx = vx; ty = vy; }
       const d = Math.hypot(tx, ty) || 1, k = Math.min(1, d / 6) * 2.4;
       gx += (tx / d * k - gx) * .22; gy += (ty / d * k - gy) * .22;
-      pupils.setAttribute("transform", `translate(${gx.toFixed(2)} ${gy.toFixed(2)})`);
       vx *= .9; vy *= .9;
-      requestAnimationFrame(look);
-    })();
+      const at = `translate(${gx.toFixed(2)} ${gy.toFixed(2)})`, rest = at === eyes && now - moved >= 400;
+      if (at !== eyes) pupils.setAttribute("transform", eyes = at);
+      looking = rest ? 0 : requestAnimationFrame(look);
+    }
+    wake();
     if (!still) (function blink() {  // now and then it blinks
       setTimeout(() => { c.classList.add("blink"); setTimeout(() => { c.classList.remove("blink"); blink(); }, 110); },
                  2600 + Math.random() * 3800);

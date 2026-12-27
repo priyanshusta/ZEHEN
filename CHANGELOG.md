@@ -2,6 +2,12 @@
 
 All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.com), versions: [SemVer](https://semver.org).
 
+## [Unreleased]
+
+### Changed
+- Site: the tab icon is still again, and the page is lighter for it. The hero's turning circle and the buddy cursor run as
+  layers of their own, so they stay smooth and cost almost nothing while the page rests.
+
 ## [0.6.0] - 2026-12-27
 
 ### Added

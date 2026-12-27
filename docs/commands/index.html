@@ -23,29 +23,6 @@
 <meta name="theme-color" content="#03070a">
 <link rel="icon" type="image/png" sizes="96x96" href="../media/favicon.png">
 <link rel="apple-touch-icon" sizes="180x180" href="../media/apple-touch-icon.png">
-<script>
-// a slow or metered connection, a low-end device, or reduced motion: the page stays still and light ("lite")
-(() => {
-  const net = navigator.connection || {};
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches || net.saveData || /2g|3g/.test(net.effectiveType || "") ||
-      navigator.deviceMemory <= 2 || navigator.hardwareConcurrency <= 2) document.documentElement.classList.add("lite");
-})();
-// the tab icon is the buddy, alive: once the page has loaded, a strip of 48 frames of 32 px is cut into data URLs and shown
-// at 12 fps; a lite page keeps the still icon
-addEventListener("load", () => {
-  if (document.documentElement.classList.contains("lite")) return;
-  const strip = new Image();
-  strip.onload = () => {
-    const c = document.createElement("canvas"), g = c.getContext("2d"), frames = [];
-    c.width = c.height = 32;
-    for (let k = 0; k < strip.width / 32; k++) { g.clearRect(0, 0, 32, 32); g.drawImage(strip, -32 * k, 0); frames.push(c.toDataURL()); }
-    const link = document.querySelector('link[rel="icon"]');
-    let n = 0;
-    setInterval(() => { if (!document.hidden) link.href = frames[n = (n + 1) % frames.length]; }, 1000 / 12);
-  };
-  strip.src = "../media/favicon-frames.png";
-});
-</script>
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",

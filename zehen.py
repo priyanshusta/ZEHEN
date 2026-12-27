@@ -625,6 +625,7 @@ STABLE_FRAMES = 3                  # a gesture must hold this many frames before
 CLICK_LOCK_S = 0.15                # cursor freezes this long when a pinch starts, so clicks land where aimed
 HOLD_S = 0.8                       # seconds to hold palm / three fingers before they fire
 TUTORIAL_SPEECH = [
+    "First, can I hear you? Say anything you like. I listen on this PC only, until you say my name.",
     "Let's begin. Raise your index finger and keep the rest of your hand relaxed. Move slowly, and the cursor follows your knuckle.",
     "Now pinch your thumb and index finger together, quickly, as if picking up a grain of rice. That's a click.",
     "Pinch twice, fast. That's a double click. It opens apps, files and folders.",
@@ -638,9 +639,10 @@ TUTORIAL_SPEECH = [
     "Now let me learn your voice, so I wake only for you. Want to call me something else? Tap Choose my name. "
     "Otherwise, say Zehen, three times, with a short pause between each.",
     "Now the fun part. Say Zehen, then ask me something. Try: open Notepad.",
+    "Last one: pick a brain for me. A free key takes a minute, and it makes me much smarter. Or your own AI app, or the offline brain.",
 ]
-TUTORIAL_END = ("That's everything. One more thing makes me much smarter: open the AI apps tab and connect Claude, "
-                "Antigravity or Codex, or add a ChatGPT or Gemini key in Settings. Say Zehen whenever you need me.")
+TUTORIAL_END = ("That's everything. You can connect Claude, Antigravity or Codex in the AI apps tab any time. "
+                "Say Zehen whenever you need me.")
 PRAISE = ["Nice.", "Perfect.", "Smooth.", "There you go.", "Well done."]
 CLOSE_S = 5.0                      # the open panel (Home tab) folds back after this long unused
 SCROLL_SPEED = 400 if sys.platform == "win32" else 10  # Windows wheel units are 120 per notch
@@ -693,7 +695,8 @@ GUIDE = [("point", "☝", "Index finger up", "Move cursor"),
 LABELS = {"point": "MOVE", "pinch": "GRAB", "rpinch": "RIGHT CLICK", "scroll": "SCROLL", "three": "WRITING PAD",
           "palm": "LAUNCHER", "fist": "PAUSED", "zoom": "ZOOM", "swipe": "SWITCH", "double": "OPEN"}
 # (active gesture, seconds held, instruction, hint)
-TUTORIAL = [("point", 1.0, "Raise your index finger ☝", "Move your hand: the cursor follows your knuckle."),
+TUTORIAL = [("mic", 0.0, "Can I hear you? 🎙", "Say anything. I listen on this PC only, until you say my name."),
+            ("point", 1.0, "Raise your index finger ☝", "Move your hand: the cursor follows your knuckle."),
             ("pinch", 0.05, "Pinch thumb + index 🤏", "A quick pinch is a click."),
             ("double", 0.0, "Pinch twice quickly 🤏🤏", "That's a double-click: opens apps, files and folders."),
             ("pinch", 0.8, "Pinch, hold and move", "That's drag: grab a file or window and carry it."),
@@ -704,7 +707,8 @@ TUTORIAL = [("point", 1.0, "Raise your index finger ☝", "Move your hand: the c
             ("palm", HOLD_S, "Open palm 🖐, hold", "The launcher: your apps, open windows and controls."),
             ("three", HOLD_S, "Three fingers up, hold ✍", "The writing pad: pinch and write, it types for you."),
             ("enroll", 0.0, "Teach me your voice 🎙", "Say “Zehen” three times, with a short pause between."),
-            ("voice", 0.0, "Say “Zehen” 🎙", "Then ask: “open Notepad”. It does it, then answers out loud.")]
+            ("voice", 0.0, "Say “Zehen” 🎙", "Then ask: “open Notepad”. It does it, then answers out loud."),
+            ("brain", 0.0, "Pick a brain for me 🧠", "A free key makes me much smarter. You can change it any time.")]
 KEY_ROWS = ["1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM",
             ["ESC", "TAB", "CAPS", "SPACE", "BACK", "ENTER", "WIN", "✕"]]
 SPECIAL = {"SPACE": "space", "BACK": "backspace", "ENTER": "enter", "ESC": "esc", "TAB": "tab",
@@ -2338,26 +2342,96 @@ _stt_lock, _tts_lock = threading.Lock(), threading.Lock()
 _espeak_lock = threading.Lock()  # espeak-ng (words to sounds) isn't thread-safe: one sentence at a time, whoever asks
 
 
-def fetch(url, dest, unzip=False, progress=lambda done, size: None):
-    """Download once into ~/.zehen. Refuses up front when the disk can't hold it."""
-    DATA.mkdir(exist_ok=True)
-    part = dest.with_suffix(f".{threading.get_ident()}.part")
+# the published size and SHA-256 of the big files (a folder: the size of all its files)
+WHOLE = {"kokoro-v1.0.int8.onnx": (92361271, "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb"),
+         "voices-v1.0.bin": (28214398, "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"),
+         "Qwen3-1.7B-Q4_K_M.gguf": (1107409472, "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897"),
+         "whisper-base.en/model.bin": (145216508, "2a166925539a16005f14ff328359f9b9adb9dc4fb631bb3b227526862e93e2ef"),
+         "whisper-small/model.bin": (483546902, "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"),
+         "vosk-model-small-en-us-0.15": (70898967, "")}
+_FETCHING = {}  # file -> the lock of whoever is downloading it
+
+
+def whole(p):
+    """Is this download here, and all of it? A connection closed early used to leave a short file that counted as done."""
+    known = WHOLE.get(p.name) or WHOLE.get(f"{p.parent.name}/{p.name}")
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ZEHEN"}), timeout=30) as r:
-            size, free = int(r.headers.get("Content-Length", 0)), shutil.disk_usage(DATA).free
-            if free < size + 5e8:
-                raise RuntimeError(f"Needs {(size + 5e8) / 1e9:.1f} GB free on this drive, you have {free / 1e9:.1f} GB")
-            with open(part, "wb") as f:
-                while chunk := r.read(1 << 20):
-                    f.write(chunk)
-                    progress(f.tell(), size)
-        if unzip:
-            with zipfile.ZipFile(part) as z:
-                z.extractall(DATA)
-        else:
-            part.replace(dest)
-    finally:
-        part.unlink(missing_ok=True)
+        if p.is_dir():
+            return not known or sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) == known[0]
+        return p.stat().st_size == known[0] if known else p.exists()
+    except OSError:
+        return False
+
+
+def fetch(url, dest, unzip=False, progress=lambda done, size: None):
+    """Download once into ~/.zehen. A connection that drops goes on where it stopped: three tries now, and again the
+    next time she starts. What arrives is checked, its length always and its SHA-256 where it is known (WHOLE), and it
+    only counts as there once it is whole. Refuses up front when the disk can't hold it."""
+    DATA.mkdir(exist_ok=True)
+    asked = time.time()
+    with _FETCHING.setdefault(str(dest), threading.Lock()):
+        if dest.exists() and dest.stat().st_mtime > asked:
+            return  # another thread wanted it too, and has just brought it
+        part, mark = dest.with_name(dest.name + ".part"), dest.with_name(dest.name + ".part.id")
+        for again in (2, 5, 0):
+            try:
+                _fetch_part(url, part, mark, progress)
+                break
+            except (OSError, http.client.HTTPException) as e:
+                if not again or isinstance(e, urllib.error.HTTPError) and e.code not in (408, 416, 429, 500, 502, 503, 504):
+                    raise
+                trace("download stopped, going on:", dest.name, repr(e)[:80])
+                time.sleep(again)
+        known = WHOLE.get(dest.name) or WHOLE.get(f"{dest.parent.name}/{dest.name}")
+        try:
+            if known and known[1] and not unzip:
+                with open(part, "rb") as f:
+                    if hashlib.file_digest(f, "sha256").hexdigest() != known[1]:
+                        raise RuntimeError("The download came out damaged. Try again")
+            if unzip:  # into a folder of its own first: a half-unpacked model never counts as there
+                tmp = DATA / (dest.name + ".new")
+                shutil.rmtree(tmp, ignore_errors=True)
+                with zipfile.ZipFile(part) as z:
+                    z.extractall(tmp)
+                shutil.rmtree(dest, ignore_errors=True)
+                (tmp / dest.name).replace(dest)
+                shutil.rmtree(tmp, ignore_errors=True)
+            else:
+                part.replace(dest)
+                os.utime(dest)
+        finally:
+            part.unlink(missing_ok=True)
+            mark.unlink(missing_ok=True)
+
+
+def _fetch_part(url, part, mark, progress):
+    """One try at a download into part, going on from what is already there if it is still the same file (mark: its
+    size and version). OSError when the connection ended early: what came stays, for the next try."""
+    have = part.stat().st_size if part.exists() and mark.exists() else 0
+    ask = {"User-Agent": "ZEHEN", **({"Range": f"bytes={have}-"} if have else {})}
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(url, headers=ask), timeout=30)
+    except urllib.error.HTTPError as e:
+        if e.code == 416:  # nothing after what we have: start over
+            mark.unlink(missing_ok=True)
+        raise
+    with r:
+        goes_on = have and getattr(r, "status", 200) == 206
+        size = int((r.headers.get("Content-Range") or "").rpartition("/")[2] or 0) if goes_on else int(r.headers.get("Content-Length") or 0)
+        same = f"{size} {r.headers.get('ETag') or ''}"
+        if goes_on and mark.read_text() != same:
+            mark.unlink(missing_ok=True)
+            raise OSError("the file changed: from the start")
+        free = shutil.disk_usage(DATA).free
+        if free < size - (have if goes_on else 0) + 5e8:
+            raise RuntimeError(f"Needs {(size + 5e8) / 1e9:.1f} GB free on this drive, you have {free / 1e9:.1f} GB")
+        mark.write_text(same)
+        with open(part, "ab" if goes_on else "wb") as f:
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                progress(f.tell(), size)
+            if size and f.tell() != size:
+                raise OSError("the download stopped early")
 
 
 def _unload_when_idle():
@@ -2503,7 +2577,7 @@ def local_llm(note=lambda s, frac=None: None, load=True):
                               creationflags=0x08000000).returncode:
                 raise RuntimeError("Couldn't install the offline brain: paste a free key instead")
             importlib.invalidate_caches()
-        if not LOCAL_FILE.exists():
+        if not whole(LOCAL_FILE):
             fetch(LOCAL_URL, LOCAL_FILE, progress=lambda d, n: note(
                 f"Downloading brain {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None))
         if not load:
@@ -2543,7 +2617,7 @@ def fetch_whisper(name, note=lambda s, frac=None: None, label="hearing"):
     folder = DATA / ("whisper-" + name)
     folder.mkdir(parents=True, exist_ok=True)
     for f in WHISPER_FILES:
-        if not (folder / f).exists():
+        if not whole(folder / f):
             fetch(WHISPER_URL % name + f, folder / f, progress=lambda d, n: note(
                 f"Downloading {label} {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None))
     return folder
@@ -3481,7 +3555,7 @@ def tts_engine():
             from kokoro_onnx import Kokoro
             import onnxruntime as ort
             for name in KOKORO_FILES:
-                if not (DATA / name).exists():
+                if not whole(DATA / name):
                     fetch(KOKORO_URL + name, DATA / name)
             so = ort.SessionOptions()  # left alone, one sentence kept ~5.5 cores busy, much of it spin-waiting
             so.intra_op_num_threads = min(4, max(1, physical_cores() - 1))  # a core stays free for her ears, the HUD
@@ -11706,7 +11780,7 @@ class Voice:
         vosk.SetLogLevel(-1)
         if self.setup is not None:
             self.setup.core.wait()
-        if not VOSK_DIR.exists():
+        if not whole(VOSK_DIR):
             fetch(VOSK_URL, VOSK_DIR, unzip=True)
         model = vosk_model()
         self._vad = SileroStreamVAD()
@@ -11760,6 +11834,8 @@ class Voice:
                 return False
             if self.state in ("loading", "off"):
                 self.state, self.error = "idle", ""
+                if self.enroll_deadline:  # a name typed while her ears were still coming: its time starts now
+                    self.enroll_deadline = time.monotonic() + self.enroll_timeout
             self._told_mic = ""
             self._drain(q)
             self._vad.reset()
@@ -12457,7 +12533,7 @@ class Voice:
             if time.monotonic() >= self.tts_retry:
                 tts = None
                 try:
-                    if _tts is not None or all((DATA / f).exists() for f in KOKORO_FILES):
+                    if _tts is not None or all(whole(DATA / f) for f in KOKORO_FILES):
                         tts = tts_engine()
                     else:  # never a 120 MB download while you wait for an answer
                         self.tts_retry = time.monotonic() + 60
@@ -12728,7 +12804,7 @@ def _fetch_all(base, folder, files, label):
     def run(note):
         folder.mkdir(parents=True, exist_ok=True)
         for i, f in enumerate(files):
-            if not (folder / f).exists():
+            if not whole(folder / f):
                 fetch(base + f, folder / f, progress=lambda d, n, i=i: note(
                     f"{label} {d / 1e6:.0f}/{n / 1e6:.0f} MB", (i + (d / n if n else 0)) / len(files)))
     return run
@@ -12742,7 +12818,7 @@ def setup_items(cfg):
                     check=lambda: all((EAR_DIR / f).exists() for f in EAR_FILES), run=fetch_ear)
                if moonshine_wanted(cfg) else
                dict(key="hearing", name="Hearing (Whisper)", core=True,
-                    check=lambda: all((whisper_dir / f).exists() for f in WHISPER_FILES),
+                    check=lambda: all(whole(whisper_dir / f) for f in WHISPER_FILES),
                     run=_fetch_all(WHISPER_URL % name, whisper_dir, WHISPER_FILES, "Hearing")))
     items = [
         dict(key="packages", name="Python packages", core=True, check=lambda: not _missing_packages(),
@@ -12752,11 +12828,11 @@ def setup_items(cfg):
                  f"Hand model {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None)))]
     if cfg.get("voice", True):
         items += [
-            dict(key="wake", name="Wake word (Vosk)", core=True, check=VOSK_DIR.exists,
+            dict(key="wake", name="Wake word (Vosk)", core=True, check=lambda: whole(VOSK_DIR),
                  run=lambda note: fetch(VOSK_URL, VOSK_DIR, unzip=True, progress=lambda d, n: note(
                      f"Wake word {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None))),
             dict(key="voice", name="Her voice (Kokoro)", core=True,
-                 check=lambda: all((DATA / f).exists() for f in KOKORO_FILES),
+                 check=lambda: all(whole(DATA / f) for f in KOKORO_FILES),
                  run=_fetch_all(KOKORO_URL, DATA, KOKORO_FILES, "Voice")),
             dict(key="vad", name="Speech detector (Silero v6.3)", core=False, check=SILERO_FILE.exists,
                  run=fetch_silero),
@@ -12764,7 +12840,7 @@ def setup_items(cfg):
             dict(key="brain", name="Offline brain (Qwen3)", core=False,
                  skip=lambda: ("using your key" if llm_endpoint(cfg) else  # 1.1 GB: only when you asked for it
                                "" if cfg.get("offline_brain") or LOCAL_FILE.exists() else "say: get the offline brain"),
-                 check=lambda: LOCAL_FILE.exists() and _llama_ready(),
+                 check=lambda: whole(LOCAL_FILE) and _llama_ready(),
                  run=lambda note: local_llm(note, load=False))]
     return items
 
@@ -20626,6 +20702,8 @@ class HUD:
             ("btn_pause", self.toggle_pause), ("btn_min", self.toggle_open),
             ("btn_open_pill", self.open_panel),
             ("btn_quit", self.quit), ("btn_tut", self.restart_tutorial), ("btn_skip", self.skip_tutorial),
+            ("btn_tkey", lambda: self._tut_brain("key")), ("btn_tapp", lambda: self._tut_brain("app")),
+            ("btn_toff", lambda: self._tut_brain("offline")), ("btn_micset", lambda: os.startfile("ms-settings:privacy-microphone")),
             ("btn_voice", lambda: self.t.voice and self.t.voice.listen_now()),
             ("btn_cam", lambda: self.t.set_camera(not self.t.camera_on)),
             ("btn_addkey", lambda: self.open_key_dialog()),
@@ -21061,21 +21139,59 @@ class HUD:
         win.update_idletasks()
         win.geometry(f"+{(self.W - win.winfo_width()) // 2}+{(self.H - win.winfo_height()) // 3}")
 
+    def _tut_can(self, g):
+        """Can this step be tried here? The voice ones need a microphone, a brain is only asked for when there is none,
+        and gestures need the camera."""
+        if g == "brain":
+            return not (llm_endpoint(self.t.cfg) or LOCAL_FILE.exists() or self.cfg.get("offline_brain"))
+        return bool(self.t.voice) if g in ("mic", "voice", "enroll") else self.t.camera_on
+
+    def _tut_done(self, g, hold, s, now):
+        """Has the step on the card been done?"""
+        v = self.t.voice
+        if g == "mic":  # a third of a second of sound that isn't her own voice
+            heard = v.ready.is_set() and v.state in ("idle", "listening") and v.level > 0.22 and now - self.step_start > 0.5
+            self._mic_n = getattr(self, "_mic_n", 0) + 1 if heard else 0 if v.state == "speaking" else getattr(self, "_mic_n", 0)
+            return self._mic_n > 8
+        if g == "enroll":  # taught, or its time ran out: never stuck there
+            return v.enrolled_now or self.spoken == self.tut and not v.enroll_left
+        if g == "voice":  # a real wake or a tap: her own voice doesn't tick it off
+            return v.state in ("listening", "thinking")
+        if g == "brain":
+            return False  # chosen: the step can't be tried any more, and goes (see _tut_can)
+        return s.active == g and s.since >= self.step_start and now - s.since >= hold
+
+    def _tut_brain(self, what):
+        """The brain step's buttons."""
+        if what == "key":
+            webbrowser.open(KEY_PAGE)
+            return self.open_key_dialog()
+        if what == "offline":
+            self.t._say(self.t._agent("get the offline brain"))
+        self.tut += 1  # an AI app, or later
+        self.step_start = time.monotonic()
+        if what == "app":
+            self.cfg["tutorial_done"], self.tut = True, None
+            save_config(self.cfg)
+            self.tab = "ai"
+            self.open_panel()
+
     def restart_tutorial(self):
         self.tut, self.step_start, self.spoken = 0, time.monotonic(), None
 
     def narrate(self, now):
         """The tutorial out loud, step by step, so you can watch your hand instead of reading."""
         v = self.t.voice
-        if not v or not self.cfg.get("tutorial_voice", True) or not v.ready.is_set() or now < self.great_until:
+        if not v or not v.ready.is_set() or now < self.great_until:
             return
-        if self.spoken != self.tut:
+        if self.spoken != self.tut and self.tut < len(TUTORIAL):  # (its ending is said by _tick, once she is quiet)
             self.spoken = self.tut
-            text = say_wake(TUTORIAL_SPEECH[self.tut] if self.tut < len(TUTORIAL) else TUTORIAL_END, self.cfg)
-            v.say((random.choice(PRAISE) + " " if self.praise else "") + text)
+            text = say_wake(TUTORIAL_SPEECH[self.tut], {**self.cfg, "wake_phrase": v.enroll_name()})
+            if self.cfg.get("tutorial_voice", True):
+                v.say((random.choice(PRAISE) + " " if self.praise else "") + text)
             self.praise = False
-            if self.tut < len(TUTORIAL) and TUTORIAL[self.tut][0] == "enroll":
-                v.enroll()  # listens as soon as she has finished speaking
+            if TUTORIAL[self.tut][0] == "enroll" and not v.enroll_left:
+                v.enroll()  # listens as soon as she has finished speaking (a name you already chose stays)
 
     def skip_tutorial(self):
         """Past the tutorial. Learning your voice there has no end of its own, so it ends with it: while she waits for
@@ -21152,23 +21268,23 @@ class HUD:
         if self.show_ev and k32.WaitForSingleObject(ctypes.c_void_p(self.show_ev), 0) == 0:
             self.open_panel()  # you started her again: here she is
         if self.tut is not None and now > self.great_until:
+            while self.tut < len(TUTORIAL) and not self._tut_can(TUTORIAL[self.tut][0]):
+                self.tut += 1  # nothing to try here: all of them at once, so none is read out
+            v = self.t.voice
             if self.tut == len(TUTORIAL):
-                self.tut = None
-                self.cfg["tutorial_done"] = True
-                save_config(self.cfg)
-            else:
-                g, hold = TUTORIAL[self.tut][:2]
+                busy = v and v.state in ("listening", "thinking", "speaking")
+                if not self.great_until or not busy:  # finished, not skipped: her closing line, never over your first request
+                    if self.great_until and v and self.cfg.get("tutorial_voice", True):
+                        v.say(say_wake(TUTORIAL_END, self.cfg))
+                    self.tut = None
+                    self.cfg["tutorial_done"] = True
+                    save_config(self.cfg)
+            elif self._tut_done(*TUTORIAL[self.tut][:2], s, now):
                 # the gesture must start after the step appeared, so one long pinch can't pass two steps
-                voice = self.t.voice
-                if not (voice if g in ("voice", "enroll") else self.t.camera_on):
-                    self.tut += 1  # nothing to try: no voice on this PC, or the camera is off (gestures need it)
-                elif (voice and voice.enrolled_now if g == "enroll" else
-                      voice and voice.state in ("listening", "thinking", "speaking") if g == "voice" else
-                        s.active == g and s.since >= self.step_start and now - s.since >= hold):
-                    self.tut += 1
-                    self.praise = True
-                    self.great_until = now + (3.0 if self.tut == len(TUTORIAL) else 1.0)
-                    self.step_start = self.great_until
+                self.praise = TUTORIAL[self.tut][0] != "enroll" or v.enrolled_now
+                self.tut, self._mic_n = self.tut + 1, 0
+                self.great_until = now + (3.0 if self.tut == len(TUTORIAL) else 1.0)
+                self.step_start = self.great_until
         if self.tut is not None:
             self.narrate(now)
         self._easing = False  # set again by anything still gliding this frame
@@ -22091,8 +22207,8 @@ class HUD:
             return "working"  # Claude or Antigravity is on it: the wave keeps rippling until she reads the answer
         if self.t.mcp_active(now) and state in ("idle", "off", "loading"):
             return "working"  # an AI app is using her through MCP: the glow, the wave and the buddy say so
-        if self.t.setup is not None and self.t.setup.running and state in ("loading", "idle", "off"):
-            return "working"  # fetching what's missing: the wave ripples
+        if self.t.setup is not None and self.t.setup.running and state in ("loading", "off"):
+            return "working"  # fetching what's missing: the wave ripples ("idle" already hears you: it says so)
         return state
 
     def wake_now(self):
@@ -23242,8 +23358,13 @@ class HUD:
         else:
             name = self.t.voice.enroll_name() if self.t.voice else wake_phrase(self.cfg)  # a name being taught shows
             title, hint = (x.replace("Zehen", name) for x in TUTORIAL[self.tut][2:])
-        steps = [i for i, x in enumerate(TUTORIAL)  # the steps this PC can do (voice only: no gestures)
-                 if (self.t.voice if x[0] in ("voice", "enroll") else self.t.camera_on)]
+        at, v = TUTORIAL[self.tut][0] if self.tut < len(TUTORIAL) else "", self.t.voice
+        deaf = at in ("mic", "enroll", "voice") and v and not v.ready.is_set()
+        if deaf and v.state == "off" and v.error:
+            title, hint = "I can't hear you yet", v.error[:1].upper() + v.error[1:]
+        elif deaf:  # nothing is asked of you before she can hear it
+            title, hint = "Getting my ears ready…", "Then I'll ask for your voice. It's one download, the first time."
+        steps = [i for i, x in enumerate(TUTORIAL) if self._tut_can(x[0])]  # the steps this PC can do (voice only: no gestures)
         done = sum(i < self.tut for i in steps)
         self.chip(m, y, w - m, y + px(124), px(12), fill=CHIP, outline=GREEN if great else HAIR)
         c.create_text(m + px(12), y + px(14), text=f"TUTORIAL {min(done + 1, len(steps))}/{len(steps)}"
@@ -23254,8 +23375,20 @@ class HUD:
                       anchor="nw", fill=GREEN if great else CYAN, font=self.font(15, True), width=w - 2 * m - px(24))
         c.create_text(m + px(12), y + px(58), text=hint, anchor="nw", fill="#9fdce6", font=self.font(11),
                       width=w - 2 * m - px(24))
-        if self.tut < len(TUTORIAL) and TUTORIAL[self.tut][0] == "enroll" and self.t.voice:  # your own name for her
+        if at == "enroll" and not deaf:  # your own name for her
             self.button(c, w - m - px(140), y + px(97), w - m - px(12), y + px(119), "✎ CHOOSE MY NAME", "set_wake")
+        if deaf and v.state == "off" and "blocks" in v.error:
+            self.button(c, w - m - px(140), y + px(97), w - m - px(12), y + px(119), "MIC SETTINGS ↗", "btn_micset")
+        if at == "mic" and not deaf:  # how loud you are, live
+            x0, x1, cy = w - m - px(140), w - m - px(12), y + px(108)
+            c.create_line(x0, cy, x1, cy, fill=HAIR, width=px(6), capstyle="round")
+            bar = c.create_line(x0, cy, x0, cy, fill=GREEN, width=px(6), capstyle="round")
+            self._live_parts.append(lambda now: c.coords(bar, x0, cy, x0 + (x1 - x0) * min(1.0, v.level * 1.6), cy))
+        if at == "brain" and not great:
+            bw, gap = (w - 2 * m - px(24) - px(16)) / 3, px(8)
+            for k, (tag, text, col) in enumerate((("btn_tkey", "FREE KEY ↗", GREEN), ("btn_tapp", "MY AI APP", CYAN), ("btn_toff", "OFFLINE 1.1 GB", CYAN))):
+                bx = m + px(12) + k * (bw + gap)
+                self.button(c, bx, y + px(76), bx + bw, y + px(100), text, tag, col)
         for k, i in enumerate(steps):  # progress dots
             cx = m + px(16) + k * px(15)
             c.create_oval(cx - 4, y + px(108) - 4, cx + 4, y + px(108) + 4, outline=CYAN,

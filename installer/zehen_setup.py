@@ -58,6 +58,8 @@ def get(url, on_bytes=None):
                 told = time.monotonic()
                 on_bytes(len(buf), total)
         on_bytes(len(buf), total)
+        if total and len(buf) != total:  # a connection closed early gives no error of its own
+            raise OSError("the download stopped early")
         return bytes(buf)
 
 
@@ -354,7 +356,8 @@ def uninstall(remove_data):
         pass
     if remove_data:  # downloaded voices, models and settings
         shutil.rmtree(Path.home() / ".zehen", ignore_errors=True)
-        (Path.home() / ".zehen.json").unlink(missing_ok=True)
+        for f in (".zehen.json", ".zehen.bak", ".zehen.broken"):  # her settings, with your keys, and their copies
+            (Path.home() / f).unlink(missing_ok=True)
     # this exe lives in HOME and is running: a short-lived cmd removes the folder once we've exited
     subprocess.Popen(f'cmd /c timeout /t 2 /nobreak >nul & rmdir /s /q "{HOME}"', creationflags=NO_WINDOW)
 
@@ -603,7 +606,7 @@ class App:
         self.spin.pack(side="left", padx=(0, 8))
         self.status = tk.Label(line, bg=BG, fg=TEXT, font=("Segoe UI", 10), anchor="w", justify="left",
                                text=("Removes ZEHEN, its shortcuts and its entry in Settings > Apps." if uninstalling else
-                                     "No admin needed. Takes a few minutes the first time."))
+                                     "No admin needed. Downloads about 0.5 GB the first time, a few minutes."))
         self.status.pack(side="left", fill="x", expand=True)
         self.pct = tk.Label(line, text="", bg=BG, fg=VIOLET, font=("Segoe UI", 11, "bold"))
         self.pct.pack(side="right")

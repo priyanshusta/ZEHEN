@@ -226,6 +226,27 @@ def test_listening_is_not_hidden_by_a_download():
     assert h.voice_mode(1.0) == "working"
 
 
+def test_check_yourself():
+    """The microphone, her files and her brain, really tried and said in plain words."""
+    t, started, real = z.Tracker(None, {}, start=False), [], (z.setup_items, z.verify_key, z.load_config)
+    t.voice, t.setup = types.SimpleNamespace(state="idle", error="", deaf_line=lambda now: ""), types.SimpleNamespace(start=lambda: started.append(1))
+    z.setup_items = lambda cfg: [{"name": "Her voice (Kokoro)", "check": lambda: not gone}]
+    z.load_config = lambda: dict(t.cfg)
+    try:
+        gone, t.cfg = [], {"llm": {"api_key": "gsk_" + "x" * 30}}
+        z.verify_key = lambda *a, **k: {"ok": True, "message": "Verified."}
+        assert t._agent("check yourself") == "All good. I hear you, my files are all here and Groq answers.", t._agent("check yourself")
+        z.verify_key = lambda *a, **k: {"ok": False, "message": "That key was turned down."}
+        gone, t.voice.state, t.voice.error = [1], "off", "no microphone found"
+        said = t._agent("run a self check please")
+        assert said.startswith("I can't hear you: no microphone found; I'm fetching what was missing: her voice") and "Groq doesn't: That key" in said, said
+        assert started == [1]
+        gone, t.cfg, t.voice.state = [], {}, "idle"
+        assert "no brain for hard questions yet" in t._agent("are you working")
+    finally:
+        z.setup_items, z.verify_key, z.load_config = real
+
+
 if __name__ == "__main__":
     import sys
     sys.stdout.reconfigure(encoding="utf-8")

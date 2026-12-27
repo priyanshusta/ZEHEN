@@ -13384,6 +13384,36 @@ class Tracker:
         self._remember(ask, text)
         return ""
 
+    def check_self(self):
+        """"Check yourself": the microphone, her voice, her files and her brain, each really tried, in one or two plain
+        sentences. What she can put right alone she does: a missing file is fetched, the microphone's page is opened."""
+        good, bad, v = [], [], self.voice
+        why = "my ears are off on this PC" if not v else v.error if v.state == "off" else v.deaf_line(time.monotonic())
+        if why:
+            bad.append("I can't hear you: " + why)
+            if "blocks" in why and sys.platform == "win32":
+                os.startfile("ms-settings:privacy-microphone")
+        else:
+            good.append("I hear you")
+        missing = [i["name"].split(" (")[0].lower() for i in (setup_items(self.cfg) if v else []) if not i.get("skip", str)() and not i["check"]()]
+        if missing and self.setup:
+            self.setup.start()
+            bad.append(f"I'm fetching what was missing: {', '.join(missing)}")
+        elif not missing:
+            good.append("my files are all here")
+        if ep := llm_endpoint(self.cfg):
+            llm = self.cfg.get("llm", {})
+            name = provider_of(ep[2], llm) or "your AI service"
+            r = verify_key(ep[2], name if name in PROVIDER_DEFAULTS else "Custom", ep[0], ep[1])
+            good.append(f"{name} answers") if r["ok"] else bad.append(f"{name} doesn't: {r['message'].rstrip('.')}")
+        elif whole(LOCAL_FILE) and _llama_ready():
+            good.append("my offline brain is ready")
+        else:
+            bad.append("I have no brain for hard questions yet: add a free key in my panel, or say, get the offline brain")
+        ok = (", ".join(good[:-1]) + " and " + good[-1] if len(good) > 1 else "".join(good))
+        ok = ok[:1].upper() + ok[1:] + "." if ok else ""
+        return ("All good. " + ok) if not bad else " ".join([f"{'; '.join(bad)}.".replace("..", "."), ok]).strip()
+
     def _debug_inbox(self):
         """Debug only (ZEHEN_DEBUG=1): each line written to ~/.zehen/ask.txt runs as if typed in her box, so a test
         drives the real app end to end, the same path as a request you type."""
@@ -13707,6 +13737,10 @@ class Tracker:
         if re.search(r"\bwhat (?:can|do) you do\b|\bwhat you can do\b|\bwhat can i ask you\b|\bwhat are you able to do\b|"
                      r"\bwhat can zehen do\b|\byour (?:features|abilities|skills)\b", t):
             return CAN_DO
+        if re.fullmatch(r"(?:please )?(?:(?:check|test|diagnose|examine) yourself|(?:run|do) (?:a |your )?(?:self|health) ?(?:check|test)|"
+                        r"self ?(?:check|test)|are you (?:working|ok|okay|alright)(?: (?:properly|fine|correctly|well))?)(?: now| please)?", t):
+            self._say("Checking myself")
+            return self.check_self()
         if t in PLEASANT:  # "thanks", "okay", "cool": no reply, and certainly no chat
             return ""
         if self.dictating() and (r := self._dictate(text)) is not None:
@@ -20715,6 +20749,7 @@ class HUD:
             ("set_glow", self._toggle_glow),
             ("set_glow_preview", self._preview_glow),
             ("set_voice", self._cycle_voice),
+            ("set_check", lambda: threading.Thread(target=lambda: self.t._tell("check yourself", self.t.check_self()), daemon=True).start()),
             ("set_voice_test", lambda: self.t.voice and self.t.voice.say(f"Hi, I'm {HER_NAME}. Ready when you are.")),
             ("set_speed", self._cycle_speed),
             ("set_mic", self._cycle_mic),
@@ -22887,7 +22922,7 @@ class HUD:
         y += px(188)
 
         # 04 · CONTROLS
-        self.card(c, y, px(180), w, "04", "CONTROLS", GREEN)
+        self.card(c, y, px(180), w, "04", "CONTROLS", GREEN, "CHECK HER ▸", "set_check")
         tov_ok = bool(self.t.voice and self.t.voice.aec)
         ry = y + px(26)
         for tag, label, hint, on, ok in (

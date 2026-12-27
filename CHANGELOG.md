@@ -2,7 +2,7 @@
 
 All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.com), versions: [SemVer](https://semver.org).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-27
 
 ### Added
 - Two brains to pick under AI APPS: a quick one (Gemini or ChatGPT in her browser) for questions, writing, messages and

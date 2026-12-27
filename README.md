@@ -6,7 +6,7 @@
 
 **The free, open-source J.A.R.V.I.S. for Windows 10 and 11. ZEHEN is not just a voice assistant: it is a J.A.R.V.I.S.-style AI agent that runs your whole PC. It opens apps and files, clicks, types, fills forms, reads your screen, knows the shortcuts of 46 apps, writes code and draws, step by step until the job is done. Ask by voice ("Hey Zehen", in English, Hindi or Hinglish), let Claude, Codex, Cursor or Antigravity drive it over MCP, or point with your hands. It runs on the Claude, Antigravity, ChatGPT or Gemini you already use, a free key, or fully offline: no API key needed.**
 
-**New in 0.5.13: faster where you feel it.** She wakes to the name you choose the first time, hears English about 0.1 s after you stop, stops the moment you take the keyboard or mouse, and answers your AI apps through a 0.4 MB native bridge (about 4.5 MB of memory instead of 38 MB). She still knows 46 apps and 1,577 of their real shortcuts, so "make it bold", "new slide" or "go to inbox" just happen.
+**New in 0.6.0: say it, and it's done.** Real pictures in Paint, whole 3D scenes with people and animations in Blender, complete coding projects (folder, code, run, result) and messages she writes, reads back and sends only when you say so. Two brains to pick: Gemini or ChatGPT in the browser for quick things, Antigravity or Claude for big jobs, no API key needed. Her wake name is learned in three tries. Full list in the [changelog](CHANGELOG.md).
 
 <a href="https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe"><img src="https://img.shields.io/badge/%E2%AC%87%20Download%20for%20Windows-free%20%C2%B7%20one%20click-00e5ff?style=for-the-badge&labelColor=08121a" alt="Download ZEHEN for Windows 10 and 11: free, installs in one click" height="40"></a>
 

@@ -14048,7 +14048,6 @@ class Tracker:
         mine = [k for k in (g or {}).get("keys", {}) if 4 < len(k) < 22][:4]
         every = ["set a 10 minute timer", "volume 50", "open a new tab", "what's on my screen", "remind me at 5 to call mom", "close this window"]
         said = [*mine, *every[:6 - len(mine)]]
-        self.steps, self.steps_at = [{"text": f"“{s}”", "state": "done"} for s in said], time.monotonic()
         return f"{'In ' + g['app'] + ', say' if g and mine else 'Say'}: " + ", ".join(said[:-1]) + f", or {said[-1]}."
 
     def report_problem(self):
@@ -21368,13 +21367,10 @@ class BuddyArt:
                      full(lambda m: cv2.fillPoly(m, [np.round(star * 16).astype(np.int32)], 255, cv2.LINE_AA, 4)), 1 - f)
 
 
-def step_rows(steps, keep=3):
-    """The task list kept short: the step she's on and the two before it. Returns (how many earlier steps fold into
-    one "+N earlier" line, the rows shown). Steps not started yet stay out of it."""
-    k = next((i for i, x in enumerate(steps) if x["state"] == "doing"),
-             max((i for i, x in enumerate(steps) if x["state"] != "todo"), default=0))
-    i0 = max(0, k + 1 - keep)
-    return i0, steps[i0:k + 1]
+def step_now(steps):
+    """Which step the thin line under the pill shows: the one she's on, else the last one she did."""
+    return next((i for i, x in enumerate(steps) if x["state"] == "doing"),
+                max((i for i, x in enumerate(steps) if x["state"] != "todo"), default=0))
 
 
 def panel_folds(ours, moved, clicked_out, child, since, inside):
@@ -22159,82 +22155,56 @@ class HUD:
         self.flow.show(img, x, y, now)
 
     def draw_steps(self, c, y, now):
-        """The task list under the pill for anything with two or more steps, kept short: the step she's on and the
-        two before it, older ones as one "+N earlier" line. A spinner on the step she's doing, a tick when it worked,
-        a cross when it didn't. The card grows and shrinks smoothly and its rows glide up as steps come; 4 s after
-        the job (between its rounds she's still on it) it folds away."""
+        """Anything with two or more steps, as one thin line under the pill: what she's on now (a spinner; a tick when it
+        worked, a cross when it didn't), how far along (3/6), and a hair of progress along its foot. The next step
+        slides up into its place; 4 s after the job (between its rounds she's still on it) the line folds away."""
         st, px, e, v = list(self.t.steps), self.px, self._ease, self.t.voice
         if any(x["state"] in ("todo", "doing") for x in st) or (v and v.state == "thinking" and e.get("steps_h", 0) >= 1):
             self._steps_busy = now
         stay = now - max(self.t.steps_at, getattr(self, "_steps_busy", -99.0)) < 4.0
         ai_plan = self.t.mcp and self.t.steps_at <= self.t.mcp["last"]  # an AI app's: its own live view, gone with it
         if self.t.mcp_active(now) or ai_plan or len(st) < 2 or not (stay or e.get("steps_h", 0) >= 1):
-            e.update(steps_h=0, steps_bar=0)  # the next list grows out of nothing, its bar from empty
+            e.update(steps_h=0, steps_bar=0)  # the next one grows out of nothing, its progress from empty
             e.pop("steps_top", None)
-            e.pop("steps_more", None)
+            e.pop("steps_w", None)
             return y
+        at, rh, k = step_now(st), px(22), 1.0 if reduce_motion() else 0.25
+        done = sum(x["state"] == "done" for x in st)
+        text = lambda x: fit(x["text"], 30)
+        w = self.ease("steps_w", min(px(230), px(60 + 4.9 * len(text(st[at])))), k)  # as wide as its words
+        top = self.ease("steps_top", at * rh, k)  # the steps, slid so that the one she's on shows
+        h = self.ease("steps_h", rh if stay else 0, k)
         x1 = getattr(self, "cap_x", self.W - px(16))
-        x0, rh, head, k = x1 - px(270), px(24), px(30), 1.0 if reduce_motion() else 0.25
-        i0, rows = step_rows(st)
-        more = self.ease("steps_more", px(16) if i0 else 0, k)  # room for the "+N earlier" line
-        top = self.ease("steps_top", i0 * rh, k)  # the rows, scrolled so the step she's on is the last
-        h = self.ease("steps_h", head + (px(16) if i0 else 0) + len(rows) * rh + px(8) if stay else 0, k)
-        ink = functools.partial(mix, PAPER)  # a colour faded into the card: ink(col, 0) is gone, ink(col, 1) is col
-
-        def seen(a, b, lo, hi):  # how much of a..b shows in lo..hi: 0 (or less) at half out, 1 all in
-            return min(1.0, 2 * (min(b, hi) - max(a, lo)) / (b - a) - 1)
-        c.create_polygon(round_pts(x0, y, x1, y + round(h), px(12)), fill=PAPER, outline=LINE_L)  # the panel's own card
-        f = seen(y, y + head, y, y + h - px(4))  # the header, gone before the card is too short for it
-        if f > 0:
-            done = sum(x["state"] == "done" for x in st)
-            c.create_line(x0 + px(14), y + 1, x0 + px(44), y + 1, fill=ink(L_CYAN, f), width=px(2), capstyle="round")
-            c.create_text(x0 + px(14), y + px(15), text="TASK", anchor="w", fill=ink(L_CYAN, f), font=self.mono(8, True))
-            c.create_text(x1 - px(12), y + px(15), text=f"{done}/{len(st)} DONE", anchor="e",
-                          fill=ink("#4ade80" if done == len(st) else SLATE, f), font=self.mono(8, True))
-            bar0, bar1 = x0 + px(56), x1 - px(84)  # progress, easing toward the share of steps done
-            fill = self.ease("steps_bar", (bar1 - bar0) * done / len(st))
-            c.create_line(bar0, y + px(15), bar1, y + px(15), fill=ink(LINE_L, f), width=px(3))
-            if fill > 1:
-                c.create_line(bar0, y + px(15), bar0 + fill, y + px(15), fill=ink("#4ade80", f), width=px(3))
-        lo, hi = y + head + more, y + h - px(8)  # the rows' window: under the header, above the card's foot
-        cx, r, prev = x0 + px(22), px(6), None
-        for i, x in enumerate(st[:i0 + len(rows)]):
-            rt = lo + i * rh - top
-            f = seen(rt, rt + rh, lo, hi)  # half out of the window: gone; it fades in or out as it glides
+        x0, ink = x1 - w, functools.partial(mix, PAPER)  # ink(col, 0) is gone into the line, ink(col, 1) is col
+        c.create_polygon(round_pts(x0, y, x1, y + round(h), min(px(9), h / 2)), fill=PAPER, outline=LINE_L)
+        cx, r = x0 + px(13), px(4.5)
+        for i in range(max(0, at - 1), min(len(st), at + 2)):
+            rt, x = y + i * rh - top, st[i]
+            f = min(1.0, 2 * (min(rt + rh, y + h) - max(rt, y)) / rh - 1)  # 0 (or less) when half out, 1 all in
             if f <= 0:
-                prev = None
                 continue
             cy, stt = rt + rh / 2, x["state"]
             if stt == "doing":  # a turning arc: she's on it
                 ang = 0 if reduce_motion() else (now * 420) % 360
-                c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=ink(LINE_L, f), width=px(2))
-                c.create_arc(cx - r, cy - r, cx + r, cy + r, start=-ang, extent=110, style="arc",
-                             outline=ink("#fbbf24", f), width=px(2))
-            elif stt == "done":
-                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=ink("#1f3b33", f), outline=ink("#4ade80", f))
-                c.create_line(cx - r * 0.45, cy, cx - r * 0.1, cy + r * 0.38, cx + r * 0.5, cy - r * 0.4,
-                              fill=ink("#4ade80", f), width=px(2))
+                c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=ink(LINE_L, f), width=px(1.6))
+                c.create_arc(cx - r, cy - r, cx + r, cy + r, start=-ang, extent=110, style="arc", outline=ink("#fbbf24", f), width=px(1.6))
             elif stt == "fail":
-                c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=ink("#3b2230", f), outline=ink("#fb7185", f))
-                c.create_line(cx - r * 0.4, cy - r * 0.4, cx + r * 0.4, cy + r * 0.4, fill=ink("#fb7185", f), width=px(2))
-                c.create_line(cx - r * 0.4, cy + r * 0.4, cx + r * 0.4, cy - r * 0.4, fill=ink("#fb7185", f), width=px(2))
+                for s in (1, -1):
+                    c.create_line(cx - r * 0.6, cy - s * r * 0.6, cx + r * 0.6, cy + s * r * 0.6, fill=ink("#fb7185", f), width=px(1.6))
             else:
-                c.create_oval(cx - r, cy - r, cx + r, cy + r, outline=ink(LINE_L, f), width=px(1.5))
-            if prev:  # the thread from the step before
-                c.create_line(cx, prev[0] + r + px(2), cx, cy - r - px(2),
-                              fill=ink("#4ade80" if prev[1] == "done" else LINE_L, f))
-            prev = (cy, stt)
-            col = {"doing": INK, "done": SLATE, "fail": "#fb7185"}.get(stt, SLATE)
-            c.create_text(cx + px(16), cy, text=fit(x["text"], 34), anchor="w", fill=ink(col, f),
-                          font=self.font(10, stt == "doing"))
-        f = seen(lo - px(16), lo, y + head, hi)
-        if i0 and f > 0:  # the older steps, as one line; a step gliding up slips under it
-            c.create_rectangle(x0 + px(2), y + head, x1 - px(2), min(lo, y + h - px(12)), fill=PAPER, outline="")
-            c.create_line(cx, lo - px(12), cx, lo + px(4), fill=ink(LINE_L, f), dash=(2, 2))
-            c.create_text(cx + px(16), lo - px(8), text=f"+{i0} earlier", anchor="w", fill=ink(SLATE, f),
+                c.create_line(cx - r * 0.8, cy, cx - r * 0.2, cy + r * 0.6, cx + r * 0.9, cy - r * 0.6,
+                              fill=ink("#4ade80" if stt == "done" else SLATE, f), width=px(1.6))
+            c.create_text(cx + px(10), cy, text=text(x), anchor="w", fill=ink("#fb7185" if stt == "fail" else INK if stt == "doing" else SLATE, f),
                           font=self.font(9))
+        f = min(1.0, 2 * h / rh - 1)
+        if f > 0:
+            c.create_text(x1 - px(9), y + h / 2, text=f"{done}/{len(st)}", anchor="e", fill=ink("#4ade80" if done == len(st) else SLATE, f),
+                          font=self.mono(8, True))
+            bar = self.ease("steps_bar", (w - px(18)) * done / len(st), k)
+            if bar > 1:
+                c.create_line(x0 + px(9), y + h - 1, x0 + px(9) + bar, y + h - 1, fill=ink("#4ade80", f), width=px(1.6))
         self.steps_box = (x0, y, x1, y + h)
-        return y + h + px(10) * min(1.0, h / head)
+        return y + h + px(8) * min(1.0, h / rh)
 
     def draw_icon(self, c, kind, x, y, col):
         """Small line icons drawn on the canvas, so they match the HUD on every Windows font: tap, play, type, scroll,
@@ -26729,10 +26699,8 @@ def selftest():
     lt.stop_now.clear()
     assert lt.steps == []
     seven = [{"text": f"Step {i}", "state": "done"} for i in range(7)]
-    assert step_rows(seven) == (4, seven[4:])  # kept short: "+4 earlier", then the last three
     on = [dict(x, state=s) for x, s in zip(seven, ["done"] * 3 + ["doing"] + ["todo"] * 3)]
-    assert step_rows(on) == (1, on[1:4]) and step_rows(seven[:2]) == (0, seven[:2])  # never the ones still to come
-    assert step_rows([dict(x, state="todo") for x in seven[:3]]) == (0, [dict(seven[0], state="todo")])
+    assert step_now(on) == 3 and step_now(seven) == 6 and step_now([dict(x, state="todo") for x in seven[:3]]) == 0
 
     class _Canvas:  # remembers the words drawn, draws nothing
         def __init__(self):
@@ -26747,17 +26715,17 @@ def selftest():
     for i in range(60):  # it grows out of nothing and settles
         cv = _Canvas()
         ys.append(card.draw_steps(cv, 50, 100.0 + i / 60))
-    assert cv.words == ["TASK", "7/7 DONE", "Step 4", "Step 5", "Step 6", "+4 earlier"], cv.words
-    assert ys == sorted(ys) and ys[-1] == ys[-2] == 50 + 30 + 16 + 3 * 24 + 8 + 10, ys  # smoothly, no jumps
-    if not reduce_motion():  # a new step: the rows glide up, the oldest fading as it goes, the new one fading in
+    assert cv.words == ["Step 6", "7/7"], cv.words  # one thin line: the last step and how many are done
+    assert ys == sorted(ys) and ys[-1] == ys[-2] == 50 + 22 + 8, ys  # smoothly, no jumps
+    if not reduce_motion():  # a new step slides up into its place
         lt.steps = seven + [{"text": "Step 7", "state": "doing"}]
         cv = _Canvas()
         card.draw_steps(cv, 50, 101.0)
-        assert cv.words[2:] == ["Step 4", "Step 5", "Step 6", "+5 earlier"], cv.words
+        assert cv.words == ["Step 6", "7/8"], cv.words
         for i in range(30):
             cv = _Canvas()
             card.draw_steps(cv, 50, 101.0 + i / 60)
-        assert cv.words[2:] == ["Step 5", "Step 6", "Step 7", "+5 earlier"], cv.words
+        assert cv.words == ["Step 7", "7/8"], cv.words
         lt.steps = seven
     ys = []
     for i in range(60):  # 4 s after the last step it folds away, never growing on the way

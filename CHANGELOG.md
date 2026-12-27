@@ -37,7 +37,8 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 - A long job that hits your key's free limit waits out the minute instead of falling back to the small offline brain.
 - Shopping and phone numbers follow your Windows region: Amazon.in and +91 in India.
 - Research and shopping catch more ways of asking, and an answer is said out loud, never typed into your window.
-- The task card stays short, and the panel folds away when you click outside it or open something.
+- What she is doing shows as one thin line under the pill (the step she's on and 3/6) instead of a card with a list, and
+  the panel folds away when you click outside it or open something.
 - Learning your wake phrase takes only real samples, with the real recording time counting down on the pill.
 
 ### Fixed

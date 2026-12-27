@@ -106,7 +106,7 @@ def test_what_can_i_say():
         said = t._agent("What can I say?")
     finally:
         z._GUIDES_LIVE[0] = False
-    assert said.startswith("In Word, say: ") and said.count(",") >= 5 and len(t.steps) == 6, said
+    assert said.startswith("In Word, say: ") and said.count(",") >= 5 and not t.steps, said  # said and shown as words, never as a list of tasks
     d.w[1].exe, d.w[1].title = "something.exe", "Something"
     assert t._agent("what can I say here").startswith("Say: set a 10 minute timer")
 

@@ -99,6 +99,7 @@ What ZEHEN does with one sentence, who does the thinking, and what it needs. Ask
 | "Make it sunset with an orange sky" | The same picture, changed | The same |
 | "Draw a flowchart of the login" | Drawn live in Paint or Excalidraw, stroke by stroke | Nothing more |
 | "Open Blender and make a realistic mountain" | A real 3D scene opens in Blender: ridges, rock, snow, fir trees, sky and camera | [Blender](https://www.blender.org) (free) |
+| "Make two men fighting in a boxing ring with people watching" | Whole, moving people (they walk, run, wave, dance, fight, sit) and animals, never loose parts | The same |
 | "Animate a rocket launch", then "make it red and add big fire" | It plays in Blender; each change is made in the scene you have open and shown through its camera | The same |
 | "Make a folder called shop and start a website project" | Antigravity or Claude Code writes the files in the new folder, she runs it, sends errors back to be fixed, and opens the result | Antigravity, or Claude Code, or a free key. Python or Node to run programs |
 | "Add a contact page", "what's the output?", "run it again" | The project you have open is changed, run and shown again | The same |

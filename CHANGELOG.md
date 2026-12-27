@@ -16,6 +16,8 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
   your Pictures; "make it sunset" changes that picture. Shapes and diagrams are still drawn live.
 - Messages written for you: "draft a nice message to Mom that I'll be late". She writes it into the chat, reads it to you,
   changes it as often as you like, and sends it only when you say so. Emails too, and SMS and phone calls through Phone Link.
+- Whole people and animals in 3D, one body each, that walk, run, wave, talk, sit, dance, fight, kick or jump: a man, a
+  woman, a child, a dog, a horse, a lion, an elephant and more, and crowds of a hundred.
 - Her 3D kit has real land (mountains, hills, islands, forests), fire, smoke and explosions, and a sky with depth.
 - "Is Blender ready?" and "What do you need?" say what each big job needs and what is missing.
 - Real 3D in Blender: "make a red sports car in Blender", "build a robot waving its arm". She builds it with her
@@ -40,6 +42,7 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 - Gemini's answers froze half way: Chrome stops drawing a minimized window. Her browser now stays awake while she reads.
 - "Open Blender and make..." went to the AI you picked as a chat instead of to Blender, and changes to an open scene too.
 - A sign-in window left open, a refusal or a hung answer ended the request. She now does it with the next brain she has.
+- The pill says what she is doing ("Building it", "Painting it"), not which AI she asks.
 - After "say send it, or cancel" she listens for your answer without her name.
 - Real voices were refused while learning a name: the check of their sound had been set on computer voices.
 - When the cloud ear says "too many requests" it is left alone for a while, and the ears on the PC do the work.

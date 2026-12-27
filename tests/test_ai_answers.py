@@ -47,7 +47,7 @@ def test_claude_is_read_only_when_it_answered():
     said, _, t = claude(["Your ideas, amplified", "Privacy-first AI that helps you create.", "Continue with Google", "Continue with email"])
     assert said == ["Claude needs you to sign in. Open it, sign in. Here is your email."] and t.mine, said  # why, and she does it herself
     said, secs, t = claude(["Good evening, Sam", "How can I help you today?", "Opus 5.5"])
-    assert said == ["My message didn't reach Claude. Here is your email."] and secs < 60 and t.mine, (said, secs)
+    assert said == ["Here is your email."] and secs < 60 and t.mine, (said, secs)
     # it thinks for 40 s before its first word: she waits, and says the answer, not "Done."
     said, secs, _ = claude(lambda s: [ASK] + (["Subject: Running late.", "I will be there by ten."] if s > 40 else []))
     assert said == ["Subject: Running late. I will be there by ten."] and 40 < secs < 50, (said, secs)
@@ -124,7 +124,7 @@ def test_antigravity():
     t, secs = antigravity(work)
     assert t.spoken == ["Fixed it."] and secs > 3600, (t.spoken, secs)
     t, _ = antigravity([text("Welcome"), box], voice=False)
-    assert t.shown[-1] == "Antigravity didn't answer that one. Here is your email."  # done by her, and with her voice off shown on the pill
+    assert t.shown[-1] == "Here is your email."  # done by her, and with her voice off shown on the pill
 
 
 def test_esc_while_it_opens():

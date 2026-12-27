@@ -23,6 +23,7 @@ sound, open your microphone, read your settings or use your keys.
 | `test_app_brains.py` | ChatGPT, Gemini and the AI apps as her two brains: who does what, the model you pick, real pictures, 3D changes, and the next one taking over |
 | `test_messages.py` | Messages, emails, texts and calls: written, read to you, changed, and sent only when you say so |
 | `test_projects.py` | A project by voice: folder, files, run, errors fixed, output said; dangerous code waits for your yes |
+| `test_kit3d.py` | Her 3D toolbox in real Blender: people and animals whole in every movement, land, fire, smoke (skipped without Blender) |
 | `test_voice.py` | The real listening loop on a pretend microphone: plugging in, muting, dictation, "stop" while she works |
 | `test_mcp.py` | Both MCP bridges against the real app side: stuck commands, long jobs, Stop, Esc |
 | `test_update.py` | An update that can't start goes back by itself |

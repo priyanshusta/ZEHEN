@@ -3889,13 +3889,14 @@ def tts_phonemes(tts, text):
     """Phonemes for the voice: Devanagari runs (and our names, swapped to Devanagari) are read as Hindi, the rest
     as English, so a Hindi name comes out the way it is said at home, not spelled out in English sounds."""
     text = say_numbers(text)
-    if hindi := in_hindi(text):  # "5 to 6 rupees" inside a Hindi sentence: the numbers in Hindi too
+    if hindi := in_hindi(text.replace(HER_NAME, "")):  # "5 to 6 rupees" inside a Hindi sentence: the numbers in Hindi too
         for rx, word in HINDI_SAYS:
             text = re.sub(rx, word, text)
     for en, hi in NAMES.items():
         text = re.sub(rf"\b{en}\b", hi, text, flags=re.I)
     with _espeak_lock:  # a reply you talked over can still be finishing its sentence on another thread
-        return " ".join(tts.tokenizer.phonemize(p, "hi" if "\u0900" <= p.strip()[0] <= "\u097f" or
+        return " ".join("nˈʊɹ" if p.strip() == HER_NAME and not hindi else  # short, as it is said: read as Hindi the vowel went on and on
+                        tts.tokenizer.phonemize(p, "hi" if "\u0900" <= p.strip()[0] <= "\u097f" or
                                                 hindi and re.search(r"\d", p) and not re.search(r"[A-Za-z]", p) else "en-us")
                         for p in re.findall(r"[\u0900-\u097f]+|[^\u0900-\u097f]+", text) if p.strip())
 
@@ -9997,6 +9998,441 @@ def blast(at=(0, 0, 1), size=3.0, frame=1, name="Blast"):
         _puff(f"{name} spark {i}", mat("Fireball 1", "#ff8a00", glow=3), frame + 1, rnd.uniform(14, 34), at, out(size * 3.4), size * rnd.uniform(0.02, 0.05), rnd)
 
 
+def _organic(prims, voxel, smooth_by=6):
+    """One closed skin over many soft shapes: ("e", centre, radii[, tilt]) an egg, ("c", p0, r0, p1, r1) a limb. -> (points, faces)."""
+    import numpy as np
+    bm = bmesh.new()
+    for p in prims:
+        if p[0] == "e":
+            vs = bmesh.ops.create_icosphere(bm, subdivisions=3, radius=1)["verts"]
+            a = math.radians(p[3]) if len(p) > 3 else 0.0
+            for v in vs:
+                x, y, z = v.co.x * p[2][0], v.co.y * p[2][1], v.co.z * p[2][2]
+                v.co = Vector((x * math.cos(a) + z * math.sin(a), y, z * math.cos(a) - x * math.sin(a))) + Vector(p[1])
+        elif p[0] == "l":  # a trunk: [(z, x, half depth, half width)] from the bottom up, closed
+            rings = [[bm.verts.new((x + a * math.cos(t), b * math.sin(t), z)) for t in (2 * math.pi * i / 28 for i in range(28))] for z, x, a, b in p[1]]
+            for u, v in zip(rings, rings[1:]):
+                for i in range(28):
+                    bm.faces.new((u[i], u[(i + 1) % 28], v[(i + 1) % 28], v[i]))
+            bm.faces.new(rings[0][::-1])
+            bm.faces.new(rings[-1])
+        else:
+            a, b = Vector(p[1]), Vector(p[3])
+            for c, r in ((a, p[2]), (b, p[4])):
+                for v in bmesh.ops.create_icosphere(bm, subdivisions=2, radius=r)["verts"]:
+                    v.co += c
+            q = (b - a).to_track_quat("Z", "Y")
+            for v in bmesh.ops.create_cone(bm, cap_ends=True, segments=32, radius1=p[2], radius2=p[4], depth=(b - a).length)["verts"]:
+                v.co = q @ v.co + (a + b) / 2
+    me = D.meshes.new("tmp")
+    bm.to_mesh(me)
+    bm.free()
+    ob = _link(D.objects.new("tmp", me))
+    r = ob.modifiers.new("Skin", "REMESH")
+    r.mode, r.voxel_size = "VOXEL", voxel
+    s = ob.modifiers.new("Soft", "SMOOTH")
+    s.factor, s.iterations = 0.5, smooth_by
+    out = D.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    co = np.empty(len(out.vertices) * 3)
+    out.vertices.foreach_get("co", co)
+    faces = [tuple(f.vertices) for f in out.polygons]
+    D.objects.remove(ob)
+    D.meshes.remove(out)
+    return co.reshape(-1, 3), faces
+
+
+def _bend(pts, bones, w, pose, hang):
+    """The points moved by a pose {bone: (forward, sideways, turn) in degrees}: every joint bends, nothing comes apart."""
+    import numpy as np
+    from mathutils import Matrix
+    mats = {}
+    for n, (parent, head, _) in bones.items():
+        f, s, t = pose.get(n, (0, 0, 0))
+        r = Matrix.Rotation(math.radians(t), 4, "Z") @ Matrix.Rotation(math.radians(s), 4, "X") @ Matrix.Rotation(math.radians(-f), 4, "Y")
+        r = r @ Matrix.Rotation(math.radians(hang.get(n, 0)), 4, "X")  # modelled with the arms held out, they hang from here
+        mats[n] = (mats[parent] if parent else Matrix()) @ Matrix.Translation(head) @ r @ Matrix.Translation(-Vector(head))
+    hom = np.c_[pts, np.ones(len(pts))]
+    return sum(w[:, i:i + 1] * (hom @ np.array(mats[n]).T)[:, :3] for i, n in enumerate(bones))
+
+
+def _weights(pts, bones, limbs, faces):
+    """How much each point follows each bone: the nearest ones. limbs: {bone prefix: which points it may move}."""
+    import numpy as np
+    d = []
+    for n, (_, a, b) in bones.items():
+        a, b = np.array(a), np.array(b)
+        t = np.clip(((pts - a) @ (b - a)) / max((b - a) @ (b - a), 1e-9), 0, 1)[:, None]
+        far = np.linalg.norm(pts - (a + t * (b - a)), axis=1)
+        for k, may in limbs.items():
+            if n.startswith(k):
+                far = np.where(may(pts, 1 if n.endswith("L") else -1), far, 9.0)
+        d.append(far)
+    w = 1 / (np.array(d).T + 0.012) ** 5
+    w /= w.sum(1, keepdims=True)
+    e = np.array([(q[i], q[(i + 1) % len(q)]) for q in faces for i in range(len(q))])
+    n = np.maximum(np.bincount(e[:, 0], minlength=len(pts)) + np.bincount(e[:, 1], minlength=len(pts)), 1)[:, None]
+    for _ in range(9):  # shared with the points around it: a raised arm draws the skin along, it doesn't tear it
+        near = np.zeros_like(w)
+        np.add.at(near, e[:, 0], w[e[:, 1]])
+        np.add.at(near, e[:, 1], w[e[:, 0]])
+        w = 0.4 * w + 0.6 * near / n
+    return w
+
+
+_MADE = {}  # what was built already: the same body in the same movement is shared, so a crowd costs hardly more than one
+
+
+def _place(name, key, colours, at, face, scale, to):
+    """That body as an object of its own: its place, size, way and colours."""
+    me, tags = _MADE[key]
+    old = D.objects.get(name)
+    if old:  # the same name again: it takes that one's place
+        D.objects.remove(old)
+    ob = _link(D.objects.new(name, me))
+    for i, t in enumerate(tags):
+        ob.material_slots[i].link = "OBJECT"
+        ob.material_slots[i].material = colours[t]
+    ob.scale = (scale,) * 3
+    ob.location = (at[0], at[1], at[2] if len(at) > 2 else top(at[0], at[1]))
+    if to is not None:
+        face = math.degrees(math.atan2(to[1] - at[1], to[0] - at[0]))
+        for f, p in ((1, at), (bpy.context.scene.frame_end, to)):
+            ob.location = (p[0], p[1], p[2] if len(p) > 2 else top(p[0], p[1]))
+            ob.keyframe_insert("location", frame=f)
+    ob.rotation_euler = (0, 0, math.radians(face))
+    return ob
+
+
+def _made(key):
+    try:
+        return key in _MADE and bool(_MADE[key][0].name)
+    except ReferenceError:  # gone with a scene that was closed
+        return False
+
+
+def _body(key, parts, bones, poses, period, jump=False, limbs={}, hang={}, late=0.0):
+    """One mesh from [(points, faces, colour's name, bone or None)], in a pose, or moving through poses for the whole timeline."""
+    import numpy as np
+    pts = np.concatenate([p for p, *_ in parts])
+    faces, mats, idx, n = [], [], [], 0
+    names = list(bones)
+    w = np.zeros((len(pts), len(names)))
+    for p, f, m, bone in parts:
+        faces += [tuple(i + n for i in q) for q in f]
+        fm = m if isinstance(m, list) else [m] * len(f)
+        for q in fm:
+            if q not in mats:
+                mats.append(q)
+        idx += [mats.index(q) for q in fm]
+        if bone:
+            w[n:n + len(p), names.index(bone)] = 1
+        else:
+            w[n:n + len(p)] = _weights(p, bones, limbs, f)
+        n += len(p)
+
+    def posed(pose):
+        q = _bend(pts, bones, w, pose, hang)
+        q[:, 2] -= q[:, 2].min() - (pose.get("up", 0.0) if jump else 0.0)  # its feet are on the ground
+        return q
+    shapes = [posed(p) for p in poses]
+    me = D.meshes.new(str(key[0]))
+    me.from_pydata(shapes[0].tolist(), [], faces)
+    me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+    for _ in mats:
+        me.materials.append(None)
+    me.polygons.foreach_set("material_index", idx)
+    if len(shapes) > 1:
+        ob, end = _link(D.objects.new("tmp", me)), bpy.context.scene.frame_end
+        ob.shape_key_add(name="Basis")
+        step = period / len(shapes)
+        for i, q in enumerate(shapes[1:], 1):
+            k = ob.shape_key_add(name=f"Move {i}")
+            k.data.foreach_set("co", q.ravel())
+            f = 1 + i * step - late * period
+            while f - step <= end:
+                for g, v in ((f - step, 0.0), (f, 1.0), (f + step, 0.0)):
+                    k.value = v
+                    k.keyframe_insert("value", frame=g)
+                f += period
+        D.objects.remove(ob)
+    _MADE[key] = me, mats
+
+
+def person(name="Person", at=(0, 0), face=0, kind="man", shirt="#3b6ea5", trousers="#2b303a", skin="#c98f6b", hair="#2a1c14", style=None,
+           shoes="#1d1a19", height=None, action="stand", to=None, sleeves="long", dress=False):
+    """A whole human, one body that can't fall apart, front to `face` degrees (0: +X): kind man, woman, boy or girl; style of hair
+    short, long or bald; action stand, walk, run, wave, talk, sit, dance, fight, kick, jump, cheer, point: it moves for the whole
+    timeline, walking on from at to `to`. The same name again replaces them."""
+    import numpy as np
+    n = _MADE["people"] = _MADE.get("people", 0) + 1
+    rough_ = n > 8  # in a crowd: a coarser body, in two rhythms
+    sleeves = "long" if rough_ else sleeves
+    child, fem = kind in ("boy", "girl", "child"), kind in ("woman", "girl")
+    tall = height or {"woman": 1.66, "boy": 1.25, "girl": 1.22, "child": 1.2}.get(kind, 1.77)
+    style = style or ("long" if fem else "short")
+    key = ("person", fem, child, style, sleeves, bool(dress), action, bpy.context.scene.frame_end, rough_, n % 2 if rough_ else 0)
+    colours = {"skin": mat(f"{name} skin", skin, rough=0.55), "shirt": mat(f"{name} shirt", shirt, rough=0.85), "trousers": mat(f"{name} trousers", trousers, rough=0.85), "shoes": mat(f"{name} shoes", shoes, rough=0.45),
+               "hair": mat(f"{name} hair", hair, rough=0.6), "white": mat("Eye white", "#f4f2ee", rough=0.15), "iris": mat("Iris", "#4a3524", rough=0.15), "black": mat("Pupil", "#0a0a0a", rough=0.1),
+               "lips": mat("Lips", "#b5625a" if fem else "#a8695c", rough=0.45)}
+    grow = tall / 1.74
+    if _made(key):
+        return _place(name, key, colours, at, face, grow, to)
+    vox = 2.3 if rough_ else 1.0
+    sh, hip, S = 0.136 if fem else 0.16, 0.09, (1, -1)
+    trunk = ([(0.84, 0, 0.07, 0.10), (0.88, -0.004, 0.108, 0.158), (0.94, -0.008, 0.116, 0.172), (1.0, 0, 0.102, 0.152), (1.09, 0.004, 0.084, 0.118), (1.18, 0.002, 0.092, 0.126), (1.27, 0.002, 0.102, 0.142),
+              (1.35, -0.004, 0.092, 0.146), (1.405, -0.01, 0.068, 0.126), (1.45, -0.012, 0.048, 0.07)] if fem else
+             [(0.84, 0, 0.07, 0.10), (0.88, -0.002, 0.108, 0.148), (0.95, -0.004, 0.112, 0.156), (1.03, 0.002, 0.102, 0.142), (1.12, 0.006, 0.1, 0.142), (1.22, 0.006, 0.11, 0.158), (1.31, 0.002, 0.113, 0.172),
+              (1.38, -0.006, 0.09, 0.168), (1.425, -0.012, 0.064, 0.118), (1.465, -0.012, 0.05, 0.066)])
+    out, down = math.sin(math.radians(38)), math.cos(math.radians(38))  # the arms are modelled held out, so nothing grows together
+    joint = lambda s, d, x=0.0, n=0.0: (x, s * (sh + d * out + n * down), 1.374 - d * down + n * out)
+    body = [("l", trunk), ("c", (-0.012, 0, 1.42), 0.054, (-0.002, 0, 1.54), 0.047)]
+    for s in S:
+        body += [("e", (-0.045, s * 0.068, 0.905), (0.075, 0.078, 0.085)), ("c", (0, s * hip, 0.88), 0.083, (0.012, s * 0.096, 0.50), 0.055),
+                 ("c", (0.008, s * 0.096, 0.50), 0.052, (-0.012, s * 0.098, 0.10), 0.036), ("e", (-0.02, s * 0.098, 0.355), (0.05, 0.048, 0.095)),
+                 ("e", (0.05, s * 0.104, 0.042), (0.125, 0.045, 0.036)), ("e", (0.005, s * 0.1, 0.065), (0.07, 0.04, 0.05)),
+                 ("e", joint(s, 0.012), (0.049, 0.05, 0.047)), ("c", joint(s, 0.0), 0.046, joint(s, 0.275, -0.006), 0.036),
+                 ("c", joint(s, 0.275, -0.006), 0.036, joint(s, 0.52, 0.012), 0.0255), ("c", joint(s, 0.54, 0.016), 0.021, joint(s, 0.60, 0.018), 0.026),
+                 ("c", joint(s, 0.565, 0.034), 0.018, joint(s, 0.60, 0.04), 0.017), ("c", joint(s, 0.565, -0.002), 0.017, joint(s, 0.60, -0.006), 0.017)]
+        if fem:
+            body.append(("e", (0.062, s * 0.062, 1.272), (0.05, 0.056, 0.052)))
+        for i in range(0 if rough_ else 4):
+            x = 0.046 - i * 0.0178
+            body.append(("c", joint(s, 0.605, x), 0.0092, joint(s, 0.688 - 0.008 * abs(i - 1.3), x * 1.12, -0.008), 0.0074))
+        body.append(("c", joint(s, 0.60, 0.018), 0.026, joint(s, 0.67, 0.02), 0.017) if rough_ else ("c", joint(s, 0.565, 0.044), 0.011, joint(s, 0.632, 0.078), 0.0088))
+    pts, faces = _organic(body, 0.0098 * vox, 7 if vox == 1 else 2)
+    z, ay = pts[:, 2], np.abs(pts[:, 1])
+    along = (ay - sh) * out + (1.374 - z) * down  # how far down the arm
+    off = np.abs((ay - sh) * down - (1.374 - z) * out)  # and how far beside it
+    arm = (along > 0.02) & (off < 0.085) & (ay > sh - 0.005) & ~((along < 0.16) & (ay < sh + 0.035) & (z < 1.31))
+    cloth = np.zeros(len(pts), int)  # 0 skin, 1 shirt, 2 trousers, 3 shoes
+    cloth[(z < 1.452) & (z >= 0.985) & ~arm] = 1
+    cloth[arm & (along < (0.51 if sleeves == "long" else 0.19))] = 1
+    cloth[(z < 0.985) & ~arm] = 0 if dress else 2
+    cloth[(z < 0.095) & ~arm] = 3
+    fv = np.array([[pts[q[(i + 1) % len(q)]] - pts[q[0]] for i in (0, 1)] for q in faces])
+    fn, nv = np.cross(fv[:, 0], fv[:, 1]), np.zeros_like(pts)
+    for k in range(4):
+        np.add.at(nv, [q[k % len(q)] for q in faces], fn)
+    nv /= np.linalg.norm(nv, axis=1, keepdims=True) + 1e-12
+    pts = pts + nv * np.array([0.0, 0.008, 0.008, 0.006])[cloth][:, None]
+    ms = ["skin", "shirt", "trousers", "shoes"]
+    parts = [(pts, faces, [ms[int(np.bincount(cloth[list(q)]).argmax())] for q in faces], None)]
+    # collar, cuffs and hems: the clothes end in an edge, not where the skin's little squares end
+    ring = lambda z, x, a, b, t: [("c", (x + a * math.cos(u), b * math.sin(u), z), t, (x + a * math.cos(v), b * math.sin(v), z), t) for u, v in ((2 * math.pi * i / 18, 2 * math.pi * (i + 1) / 18) for i in range(18))]
+    edges = [(ring(1.449, -0.012, 0.055, 0.066 if fem else 0.068, 0.0115), 1)]
+    if not dress:
+        edges.append((ring(0.984, -0.003, 0.111, 0.161 if fem else 0.156, 0.011), 2))
+    cuff = 0.51 if sleeves == "long" else 0.19
+    for s in S:
+        edges.append(([("c", joint(s, cuff - 0.02, 0.011 if cuff > 0.3 else -0.004), 0.0355 if cuff > 0.3 else 0.053, joint(s, cuff + 0.006, 0.012 if cuff > 0.3 else -0.004), 0.034 if cuff > 0.3 else 0.052)], 1))
+        if not dress:
+            edges.append(([("c", (-0.011, s * 0.098, 0.135), 0.047, (-0.008, s * 0.098, 0.098), 0.05)], 2))
+    if dress:
+        sp, sf = _organic([("l", [(0.46, 0, 0.215, 0.25), (0.6, 0, 0.18, 0.222), (0.78, -0.004, 0.145, 0.195), (0.93, -0.008, 0.13, 0.186), (1.02, 0, 0.104, 0.15), (1.08, 0, 0.08, 0.11)])], 0.011 * vox, 5 if vox == 1 else 2)
+        parts.append((sp, sf, ms[1], "hips"))
+    for prims, m in edges:
+        ep, ef = _organic(prims, 0.0062 * vox, 2 if vox == 1 else 1)
+        parts.append((ep, ef, ms[m], None))
+    # the head: skull, cheeks, jaw, brow, nose, lips and ears under one finer skin
+    head = [("e", (-0.012, 0, 1.668), (0.094, 0.074, 0.09)), ("e", (0.028, 0, 1.605), (0.056, 0.052 if fem else 0.057, 0.066)), ("e", (0.046, 0, 1.553), (0.034, 0.03 if fem else 0.036, 0.026)),
+            ("c", (0.074, -0.026, 1.672), 0.0125, (0.074, 0.026, 1.672), 0.0125), ("c", (0.082, 0, 1.662), 0.0085, (0.102, 0, 1.623), 0.0112), ("c", (-0.012, 0, 1.50), 0.048, (0.0, 0, 1.58), 0.046)]
+    for s in S:
+        head += [("e", (0.052, s * 0.034, 1.622), (0.026, 0.021, 0.022)), ("e", (0.093, s * 0.0105, 1.619), (0.0095, 0.0085, 0.0075)), ("e", (-0.008, s * 0.076, 1.64), (0.017, 0.008, 0.029))]
+    hp, hf = _organic(head, 0.0048 * vox, 3 if vox == 1 else 1)
+    parts.append((hp, hf, ms[0], "head"))
+
+    def egg(c, r, m, tilt=0.0):
+        p, f = _organic([("e", c, r, tilt)], min(r) / 3.2, 1)
+        parts.append((p, f, m, "head"))
+    white, iris, black, hm, lip = "white", "iris", "black", "hair", "lips"
+    for s in S:
+        if rough_:  # far away an eye is a dark spot
+            egg((0.079, s * 0.0295, 1.650), (0.007, 0.009, 0.007), black)
+            continue
+        egg((0.0715, s * 0.0295, 1.650), (0.0122, 0.0138, 0.0078), white)
+        egg((0.0800, s * 0.0295, 1.650), (0.0046, 0.0068, 0.0066), iris)
+        egg((0.0833, s * 0.0295, 1.650), (0.0022, 0.0034, 0.0034), black)
+        egg((0.0730, s * 0.0297, 1.6575), (0.0125, 0.0158, 0.0052), ms[0], 14)
+        egg((0.0845, s * 0.031, 1.6735), (0.005, 0.0165, 0.0034), hm)
+    if not rough_:
+        egg((0.0835, 0, 1.5905), (0.0085, 0.0205 if fem else 0.0215, 0.0048), lip)
+        egg((0.083, 0, 1.5835), (0.0085, 0.017, 0.0048), lip)
+    if style != "bald":
+        locks = [("e", (-0.026, 0, 1.69), (0.096, 0.083, 0.087)), ("e", (-0.055, 0, 1.64), (0.062, 0.076, 0.08)), ("e", (0.03, 0.012, 1.738), (0.05, 0.05, 0.022), 24)]
+        if style == "long":
+            locks += [("c", (-0.06, 0, 1.64), 0.07, (-0.088, 0, 1.40), 0.05)] + [("c", (-0.02, s * 0.066, 1.68), 0.03, (-0.045, s * 0.082, 1.44), 0.024) for s in S]
+        p, f = _organic(locks, 0.0065 * vox, 3 if vox == 1 else 1)
+        parts.append((p, f, hm, None if style == "long" else "head"))
+    parts = [(p - (0, 0, 0.022) if p[:, 2].min() > 1.36 and m != "shirt" else p, f, m, b) for p, f, m, b in parts]  # a neck of the right length
+    if child:  # a child is mostly head and short legs, not a small adult
+        for i, (p, f, m, b) in enumerate(parts):
+            q = p.copy()
+            up = (q[:, 2] > 1.52) if b != "head" else np.ones(len(q), bool)
+            q[up] = (q[up] - (0, 0, 1.53)) * 1.32 + (0, 0, 1.53)
+            parts[i] = (q, f, m, b)
+    B = {"hips": (None, (0, 0, 0.95), (0, 0, 1.05)), "chest": ("hips", (0, 0, 1.08), (0, 0, 1.40)), "head": ("chest", (-0.01, 0, 1.50), (0, 0, 1.74))}
+    for s, t in ((1, "L"), (-1, "R")):
+        B.update({f"thigh{t}": ("hips", (0, s * hip, 0.90), (0.012, s * 0.096, 0.50)), f"shin{t}": (f"thigh{t}", (0.012, s * 0.096, 0.50), (-0.012, s * 0.098, 0.10)),
+                  f"foot{t}": (f"shin{t}", (-0.012, s * 0.098, 0.09), (0.12, s * 0.104, 0.04)), f"arm{t}": ("chest", joint(s, 0.0), joint(s, 0.275, -0.006)),
+                  f"fore{t}": (f"arm{t}", joint(s, 0.275, -0.006), joint(s, 0.53, 0.012)), f"hand{t}": (f"fore{t}", joint(s, 0.53, 0.012), joint(s, 0.68, 0.02))})
+    side = lambda p, s: p[:, 1] * s > 0
+    reach = lambda p: (np.abs(p[:, 1]) - sh) * out + (1.374 - p[:, 2]) * down
+    flank = lambda p: (p[:, 2] < 1.33) & (np.abs(p[:, 1]) < sh + 0.045) & (reach(p) < 0.2)  # the ribs under the arm stay when it is raised
+    is_arm = lambda p, s: ~flank(p) & side(p, s) & (np.abs(p[:, 1]) > sh - 0.03) & (np.abs((np.abs(p[:, 1]) - sh) * down - (1.374 - p[:, 2]) * out) < 0.1) & (reach(p) > -0.03) & (p[:, 2] > 0.6)
+    low = lambda p, s: side(p, s) & (p[:, 2] < 0.97) & ~is_arm(p, s)
+    limbs = {"arm": is_arm, "fore": lambda p, s: is_arm(p, s) & (reach(p) > 0.16), "hand": lambda p, s: is_arm(p, s) & (reach(p) > 0.42), "thigh": low, "shin": lambda p, s: low(p, s) & (p[:, 2] < 0.62),
+             "foot": lambda p, s: low(p, s) & (p[:, 2] < 0.2), "hips": lambda p, s: ~(is_arm(p, 1) | is_arm(p, -1)) | (reach(p) < 0.05), "chest": lambda p, s: reach(p) < 0.16, "head": lambda p, s: p[:, 2] > 1.42}
+    poses, period, jumps = _moves(action)
+    _body(key, parts, B, poses, period, jumps, limbs, {"armL": -31, "armR": 31}, key[-1] / 2)
+    return _place(name, key, colours, at, face, grow, to)
+
+
+def _moves(action):
+    """(poses, frames for one round, does it leave the ground?) of an action. Angles: forward, sideways (left arm up +), turn."""
+    sin, cos, P = math.sin, math.cos, 2 * math.pi
+
+    def gait(swing, knee, arm, elbow, lean, n=8):
+        out = []
+        for i in range(n):
+            a, p = P * i / n, {"chest": (lean, 0, 5 * sin(P * i / n)), "hips": (0, 0, -5 * sin(P * i / n)), "head": (-lean * 0.6, 0, 0)}
+            for t, q in (("L", a), ("R", a + math.pi)):
+                bend = 6 + knee * max(0.0, cos(q)) ** 1.3
+                p[f"thigh{t}"], p[f"shin{t}"], p[f"foot{t}"] = (swing * sin(q) + bend * 0.25, 0, 0), (-bend, 0, 0), (8 * sin(q) + 4, 0, 0)
+                p[f"arm{t}"], p[f"fore{t}"] = (-arm * sin(q), 0, 0), (elbow + 8 * max(0.0, -sin(q)), 0, 0)
+            out.append(p)
+        return out
+    rest = {"armL": (3, 3, 0), "armR": (3, -3, 0), "foreL": (10, 0, 0), "foreR": (10, 0, 0)}
+    if action in ("walk", "stroll", "march"):
+        return gait(26, 48, 24, 14, 3), 28, False
+    if action in ("run", "jog", "sprint"):
+        return gait(44, 88, 46, 82, 13), 17, False
+    if action == "wave":
+        return [{**rest, "armR": (10, -140, 0), "foreR": (0, a, 0), "head": (0, 0, -6)} for a in (-28, 18)], 18, False
+    if action in ("talk", "explain"):
+        return [{**rest, "armR": (22 + 10 * a, -8, 0), "foreR": (68 + 14 * a, 0, 14), "armL": (14 - 8 * b, 6, 0), "foreL": (50 + 18 * b, 0, -12), "head": (3 * a, 0, 7 * b)}
+                for a, b in ((0, 0), (1, 0.4), (0.3, 1), (-0.5, 0.2))], 64, False
+    if action == "sit":
+        s = {"hips": (0, 0, 0), "chest": (2, 0, 0), **{f"thigh{t}": (88, 0, 0) for t in "LR"}, **{f"shin{t}": (-88, 0, 0) for t in "LR"}, **{f"arm{t}": (24, 0, 0) for t in "LR"}, **{f"fore{t}": (50, 0, 0) for t in "LR"}}
+        return [s], 40, False
+    if action in ("dance", "party"):
+        return [{"hips": (0, 7 * sin(a), 14 * sin(a)), "chest": (4, -9 * sin(a), -16 * sin(a)), "head": (6 * cos(2 * a), 5 * sin(a), 0), "thighL": (18 + 16 * sin(a), 4, 0), "shinL": (-30 - 28 * sin(a), 0, 0),
+                 "thighR": (18 - 16 * sin(a), -4, 0), "shinR": (-30 + 28 * sin(a), 0, 0), "armL": (20, 70 + 45 * sin(a), 0), "foreL": (40, 45, 0), "armR": (20, -70 + 45 * sin(a), 0), "foreR": (40, -45, 0)}
+                for a in (P * i / 8 for i in range(8))], 28, False
+    if action in ("fight", "punch", "box"):
+        g = {"chest": (10, 0, 12), "head": (-4, 0, -10), "thighL": (26, 6, 0), "shinL": (-34, 0, 0), "thighR": (-10, -8, 0), "shinR": (-26, 0, 0), "armL": (52, 6, 0), "foreL": (104, 0, -8), "armR": (40, -8, 0), "foreR": (118, 0, 8)}
+        return [g, {**g, "armL": (86, 4, 0), "foreL": (8, 0, 0), "chest": (13, 0, -12)}, g, {**g, "armR": (88, 2, 0), "foreR": (6, 0, 0), "chest": (15, 0, 34)}], 36, False
+    if action == "kick":
+        g = {"chest": (6, 0, 0), "armL": (40, 14, 0), "foreL": (90, 0, 0), "armR": (30, -14, 0), "foreR": (95, 0, 0), "shinL": (-12, 0, 0), "thighL": (8, 0, 0)}
+        return [g, {**g, "thighR": (62, -6, 0), "shinR": (-88, 0, 0)}, {**g, "thighR": (88, -6, 0), "shinR": (-6, 0, 0), "chest": (-16, 0, 14)}, {**g, "thighR": (40, -4, 0), "shinR": (-70, 0, 0)}], 32, False
+    if action in ("jump", "cheer"):
+        c = {**{f"thigh{t}": (58, 0, 0) for t in "LR"}, **{f"shin{t}": (-92, 0, 0) for t in "LR"}, **{f"foot{t}": (34, 0, 0) for t in "LR"}, "chest": (28, 0, 0), "armL": (-40, 6, 0), "armR": (-40, -6, 0)}
+        u = {"armL": (20, 150, 0), "armR": (20, -150, 0), "chest": (-4, 0, 0), "thighL": (14, 6, 0), "shinL": (-30, 0, 0), "thighR": (-6, -6, 0), "shinR": (-14, 0, 0)}
+        return [dict(rest), c, {**u, "up": 0.42}, {**u, "up": 0.40}, c], 40, True
+    if action == "point":
+        return [{**rest, "armR": (84, -6, 0), "foreR": (4, 0, 0), "head": (0, 0, -4)}], 40, False
+    breathe = [{**rest, "chest": (0.4 * a, 0, 0.8 * a), "head": (1.2 * a, 0, 3 * a), "armL": (3 + a, 3, 0), "armR": (3 + a, -3, 0)} for a in (0, 1, 0.2, -0.8)]
+    return breathe, 96, False
+
+
+_KINDS = {  # shoulder height, length, girth, leg, neck (length, angle, thickness), head, muzzle (length, thickness), tail (length, thickness, angle), colour, what it has
+    "dog": (0.56, 0.52, 0.125, 0.034, (0.24, 50, 0.075), 0.088, (0.1, 0.042), (0.34, 0.022, 50), "#a8743f", "ears"), "wolf": (0.72, 0.68, 0.15, 0.038, (0.28, 40, 0.095), 0.1, (0.14, 0.046), (0.4, 0.045, -45), "#6f7276", "ears"),
+    "fox": (0.4, 0.42, 0.085, 0.022, (0.16, 45, 0.05), 0.064, (0.085, 0.024), (0.36, 0.05, -25), "#c4622a", "ears"), "cat": (0.27, 0.3, 0.07, 0.02, (0.1, 45, 0.044), 0.056, (0.022, 0.026), (0.3, 0.014, 65), "#8a8178", "ears"),
+    "horse": (1.5, 1.15, 0.29, 0.07, (0.74, 52, 0.14), 0.145, (0.4, 0.09), (0.75, 0.06, -75), "#6b4226", "ears mane"), "cow": (1.32, 1.3, 0.35, 0.078, (0.42, 14, 0.2), 0.17, (0.26, 0.115), (0.85, 0.024, -82), "#e9e2d6", "side horns"),
+    "lion": (1.02, 1.1, 0.225, 0.075, (0.34, 30, 0.15), 0.15, (0.12, 0.08), (0.8, 0.026, -35), "#c79a55", "round ruff"), "tiger": (0.98, 1.2, 0.225, 0.074, (0.32, 22, 0.15), 0.145, (0.12, 0.08), (0.85, 0.036, -35), "#d07a2a", "round"),
+    "elephant": (2.6, 1.9, 0.8, 0.25, (0.5, 12, 0.48), 0.46, (0.2, 0.2), (1.0, 0.04, -80), "#83807c", "trunk"), "deer": (1.02, 0.85, 0.175, 0.034, (0.5, 58, 0.075), 0.085, (0.15, 0.046), (0.14, 0.03, 30), "#9a6a3e", "side antlers"),
+    "sheep": (0.72, 0.68, 0.27, 0.04, (0.2, 30, 0.12), 0.105, (0.12, 0.056), (0.14, 0.04, -50), "#ece8de", "side"), "bear": (1.05, 1.15, 0.36, 0.115, (0.3, 18, 0.22), 0.19, (0.16, 0.085), (0.08, 0.05, -40), "#4f3626", "round")}
+_KINDS.update(puppy=_KINDS["dog"], bull=_KINDS["cow"], goat=_KINDS["sheep"], kitten=_KINDS["cat"], pony=_KINDS["horse"])
+
+
+def animal(name="Animal", kind="dog", at=(0, 0), face=0, col=None, action="stand", to=None, size=1.0):
+    """A whole four-legged animal, one body: dog, wolf, fox, cat, horse, cow, lion, tiger, elephant, deer, sheep, bear; action stand,
+    walk or run, on from at to `to`. The same name again replaces it."""
+    H, L, g, lg, (nl, na, nr), hr, (ml, mr), (tl, tr, ta), own, has = _KINDS.get(kind, _KINDS["dog"])
+    sin, cos, rad, S = math.sin, math.cos, math.radians, (1, -1)
+    n = _MADE["herd"] = _MADE.get("herd", 0) + 1
+    key = ("animal", kind, action, bpy.context.scene.frame_end, n > 6, n % 3 if n > 6 else 0)
+    colours = {"coat": mat(f"{name} coat", col or own, rough=0.85), "dark": mat("Nose and eyes", "#1b1614", rough=0.5), "white": mat("Ivory", "#efe6d2", rough=0.35), "antler": mat("Antler", "#8b6b47", rough=0.7),
+               "ruff": mat("Lion mane", "#6a3f1f", rough=0.95), "mane": mat("Horse mane", "#1d1411", rough=0.9)}
+    if _made(key):
+        return _place(name, key, colours, at, face, size, to)
+    f, b, w, top_ = L / 2, -L / 2, g * 0.62, H - g * 0.75
+    neck = (f + nl * cos(rad(na)), 0, top_ + g * 0.35 + nl * sin(rad(na)))
+    snout = (neck[0] + hr * 0.6 + ml * cos(rad(28)), 0, neck[2] - ml * sin(rad(28)))
+    body = [("c", (b, 0, top_), g * 0.92, (f, 0, top_), g), ("e", (0, 0, top_ - g * 0.1), (L * 0.52, g * 0.97, g * 0.98)), ("c", (f, 0, top_ + g * 0.2), nr * 1.45, neck, nr),
+            ("e", neck, (hr * 1.1, hr * 0.88, hr)), ("c", neck, hr * 0.72, snout, mr)]
+    B = {"body": (None, (b, 0, top_), (f, 0, top_)), "neck": ("body", (f, 0, top_ + g * 0.2), neck), "head": ("neck", neck, snout)}
+    for s, t in ((1, "L"), (-1, "R")):
+        for e, x, thick in (("F", f, 1.0), ("B", b, 1.35)):
+            k = (x + (0.02 if e == "F" else -0.07) * H, s * w, H * 0.40)
+            foot = (x + (0.0 if e == "F" else -0.02) * H, s * w, lg * 0.75)
+            hip = (x, s * w, top_ - g * 0.15)
+            body += [("e", hip, (lg * 2.3 * thick, lg * 1.5, g * 0.8)), ("c", hip, lg * 1.55 * thick, k, lg * 1.02), ("c", k, lg, foot, lg * 0.78), ("e", (foot[0] + lg * 0.5, foot[1], lg * 0.62), (lg * 1.45, lg * 1.08, lg * 0.66))]
+            B[f"up{e}{t}"], B[f"low{e}{t}"] = ("body", hip, k), (f"up{e}{t}", k, foot)
+    root = (b - g * 0.75, 0, top_ + g * 0.35)
+    tip = (root[0] - tl * cos(rad(ta)), 0, root[2] + tl * sin(rad(ta)))
+    if "ruff" not in has and kind != "horse":
+        body.append(("c", (b - g * 0.4, 0, top_ + g * 0.2), tr * 1.3, root, tr * 1.2))
+    body.append(("c", root, tr * 1.2, tip, tr * 0.7))
+    B["tail"] = ("body", root, tip)
+    if "trunk" in has:
+        a, bend = snout, [(0.22, -0.55), (0.28, -1.05), (0.42, -1.5)]
+        for i, (dx, dz) in enumerate(bend):
+            q = (snout[0] + dx * 0.8, 0, snout[2] + dz)
+            body.append(("c", a, 0.19 - 0.035 * i, q, 0.155 - 0.035 * i))
+            a = q
+    fine = max(0.0045, H * 0.0115) * (2 if key[-2] else 1)
+    coat, dark, white = "coat", "dark", "white"
+    pts, faces = _organic(body, fine, 12)
+    parts = [(pts, faces, coat, None)]
+
+    def bit(prims, m, bone="head", v=None):
+        p, q = _organic(prims, v or fine * 0.6, 2)
+        parts.append((p, q, m, bone))
+    x, _, z = neck
+    for s in S:
+        bit([("e", (x + hr * 0.78, s * hr * 0.6, z + hr * 0.3), (hr * 0.13,) * 3)], dark, v=hr * 0.045)
+        if "trunk" in has:
+            bit([("e", (x - hr * 0.35, s * hr * 1.35, z - hr * 0.1), (hr * 0.22, hr * 0.75, hr * 1.05))], coat)
+            bit([("c", (snout[0], s * hr * 0.42, snout[2] - 0.06), 0.055, (snout[0] + 0.42, s * hr * 0.5, snout[2] - 0.3), 0.022)], white)
+        elif "round" in has:
+            bit([("e", (x - hr * 0.2, s * hr * 0.72, z + hr * 0.78), (hr * 0.14, hr * 0.3, hr * 0.32))], coat)
+        elif "side" in has:
+            bit([("c", (x - hr * 0.2, s * hr * 0.7, z + hr * 0.45), hr * 0.17, (x - hr * 0.3, s * hr * 1.6, z + hr * 0.5), hr * 0.12)], coat)
+        else:
+            bit([("c", (x - hr * 0.25, s * hr * 0.5, z + hr * 0.6), hr * 0.27, (x - hr * 0.2, s * hr * 0.62, z + hr * (1.45 if kind != "horse" else 1.3)), hr * 0.07)], coat)
+        if "horns" in has:
+            bit([("c", (x - hr * 0.1, s * hr * 0.55, z + hr * 0.75), hr * 0.16, (x + hr * 0.1, s * hr * 1.35, z + hr * 1.25), hr * 0.06)], white)
+        if "antlers" in has:
+            A = [(x - hr * 0.1, s * hr * 0.4, z + hr * 0.8), (x - hr * 0.9, s * hr * 1.9, z + hr * 2.7), (x - hr * 0.2, s * hr * 2.6, z + hr * 4.4)]
+            bit([("c", A[0], hr * 0.14, A[1], hr * 0.11), ("c", A[1], hr * 0.11, A[2], hr * 0.05), ("c", A[1], hr * 0.09, (x + hr * 0.7, s * hr * 1.7, z + hr * 3.5), hr * 0.04)], "antler")
+    if "trunk" not in has:
+        bit([("e", (snout[0] + mr * 0.75, 0, snout[2] + mr * 0.35), (mr * 0.42, mr * 0.5, mr * 0.34))], dark)
+    if "ruff" in has:
+        bit([("e", (x - hr * 0.75, 0, z - hr * 0.2), (hr * 1.15, hr * 1.65, hr * 1.75)), ("e", (f + g * 0.3, 0, top_ + g * 0.1), (g * 0.8, g * 0.9, g * 1.05))], "ruff", None)
+        bit([("e", tip, (tr * 2.6, tr * 2, tr * 2))], "ruff", "tail")
+    if "mane" in has:
+        m = "mane"
+        bit([("c", (f - g * 0.1, 0, top_ + g * 1.05), nr * 0.42, (x - hr * 0.55, 0, z + hr * 0.85), nr * 0.4)], m, None)
+        bit([("c", root, tr * 1.6, tip, tr * 1.1)], m, "tail")
+    legs = lambda p, s: (p[:, 1] * s > 0) & (p[:, 2] < top_)
+    limbs = {"up": legs, "low": lambda p, s: legs(p, s) & (p[:, 2] < H * 0.52), "tail": lambda p, s: p[:, 0] < b - g * 0.45, "head": lambda p, s: p[:, 0] > f + g * 0.2, "neck": lambda p, s: p[:, 0] > f - g * 0.2}
+    poses, period = [{"head": (2 * a, 0, 6 * a), "tail": (0, 0, 16 * a)} for a in (0, 1, 0, -1)], 60
+    if action in ("walk", "run", "trot", "gallop"):
+        fast = action != "walk"
+        A, bend_, period = (34, 62, 14) if fast else (20, 38, 32)
+        late = {"FL": 0.0, "BR": 0.06, "FR": 0.5, "BL": 0.56} if fast else {"BL": 0.0, "FL": 0.25, "BR": 0.5, "FR": 0.75}
+        poses = []
+        for i in range(8):
+            p = {"neck": (3 * sin(4 * math.pi * i / 8), 0, 0), "tail": (0, 0, 14 * sin(2 * math.pi * i / 8)), "body": ((3 if fast else 1) * sin(2 * math.pi * i / 8), 0, 0)}
+            for t, o in late.items():
+                q = 2 * math.pi * (i / 8 + o)
+                k = bend_ * max(0.0, cos(q)) ** 1.3
+                p[f"up{t}"], p[f"low{t}"] = (A * sin(q) + k * 0.3, 0, 0), (-k if t[0] == "F" else -k * 0.9, 0, 0)
+            poses.append(p)
+    _body(key, parts, B, poses, period, False, limbs, {}, key[-1] / 3)
+    return _place(name, key, colours, at, face, size, to)
+
+
 sphere, cube, cylinder, cone = ball, box, cyl, lambda name, r=0.5, depth=1.0, **kw: cyl(name, r, depth, r2=0, **kw)
 '''
 BLENDER_SYSTEM = """You are a 3D artist who writes Blender 4 Python. Reply with ONLY the script, no prose.
@@ -10021,6 +10457,14 @@ land(name, size=400, height=130, snow=0.4, trees=400, peaks=2, water=None, seed=
   40%, 0 none. Always this for mountains, hills (height=35, snow=0), forests and islands (water=9, snow=0), never loft,
   balls or cones. top(x, y): how high
   its ground is there, to stand things on. "A realistic mountain" is: sky("#7fb0e0"); sun(4.5, rot=(60, 0, -60)); land()
+person(name, at=(x, y), face=0, kind="man", shirt="#..", trousers="#..", skin="#c98f6b", hair="#2a1c14", style="short", height=None,
+  action="stand", to=None, sleeves="long", dress=False): a whole human in one piece who moves by themselves for the whole timeline.
+  kind man, woman, boy, girl; style short, long, bald; action stand, walk, run, wave, talk, sit, dance, fight, kick, jump, cheer, point;
+  to=(x, y) walks or runs them there; face in degrees, 0 is +X, 180 looks back at -X (two who talk or fight: 1 m apart, facing each other)
+animal(name, kind="dog", at=(x, y), face=0, col=None, action="stand", to=None, size=1): the same for dog, wolf, fox, cat, horse, cow,
+  lion, tiger, elephant, deer, sheep, bear; action stand, walk, run
+  ALWAYS these for people and four-legged animals, never built from parts: loose parts fall apart. To change one (another action,
+  colour, place), call it again with the same name and everything it should be: it takes the old one's place
 fire(name, at, size=1, down=True, parent=None, f0=1, f1=None): a flickering flame, down=True for a rocket's or jet's exhaust
 smoke(name, at, size=1.5, n=40, f0=1, f1=None, spread=4, rise=1, col="#d8d8da", follow=None): billowing smoke, dust or a trail
   left behind a moving object (follow=it)   blast(at, size=3, frame=1): an explosion. Always these for fire, smoke, steam,
@@ -10030,9 +10474,9 @@ ground(size, m)   sky("#a9cdea")   sun(energy=4, rot=(50, 10, 35))   camera(at, 
   (follow=an object: the camera rides along, at and look are then relative to it)
 frames(240)   key(ob, frame, location=(...), rotation=(...), scale=(...))   spin(ob, "Y", turns)   keys are linear
 How: shape each thing from several parts (loft and extrude for bodies, lathe for round things, cut for openings),
-name every part, group what moves together and animate the group, 10 to 80 parts. Characters, animals and robots:
-rounded bodies (ball, loft, lathe), a face on the front (+X) with eyes, jointed limbs (tube, cyl), never a stack of
-plain boxes. Never edit mode, bpy.ops, saving or quitting.
+name every part, group what moves together and animate the group, 10 to 80 parts. A robot or a made-up creature:
+rounded bodies (ball, loft, lathe), a face on the front (+X) with eyes, jointed limbs that overlap at every joint, all in one
+group, never a stack of plain boxes. Never edit mode, bpy.ops, saving or quitting.
 Example, a red sports car driving down a road:
 # Example: a sports car driving down a road, chase camera
 frames(240)
@@ -10070,7 +10514,8 @@ faster, another colour, edit...), reply with an EDIT script whose first line is 
 open scene with the kit. Never clear it; find things with bpy.data.objects["Name"]; recolour with
 mat("<its material's name>", "#rrggbb"); remove with bpy.data.objects.remove(ob); new parts are made with the kit and
 parented to their group. If the request is for something else entirely, the first line is # NEW and you build it all
-from an empty scene."""
+from an empty scene. Move or turn a thing by its group, never one part of it; something broken or built from loose parts (a person in
+pieces) is removed whole and made again."""
 # Inside Blender (--background): an empty scene, the kit, the model's script, a light and camera if it forgot them
 BLENDER_RUN = r"""
 import bpy, sys, traceback
@@ -10186,11 +10631,11 @@ def find_blender():
     return max(found, key=lambda p: [int(n) for n in re.findall(r"\d+", p)], default="")
 
 
-CAN_DO = ("I run your PC by voice. I open apps and websites, click, type, fill in forms, read your screen, manage "
-          "windows and files, play music and videos, and do whole tasks step by step. Bigger jobs, like writing, research "
-          "or code, I hand to your own Claude or Antigravity and do the steps on your PC. I can paint and draw diagrams too, "
-          "in English or Hindi. I research with sources, fill your shopping cart (you pay), show you where things are and "
-          "teach you an app step by step, and keep any rule you give me. Tap my pill to type instead. Just tell me what you need.")
+CAN_DO = ("I run your PC by voice: apps, websites, windows, files, music, forms, anything on your screen. I paint real pictures and open them "
+          "in Paint. I build scenes, people and animations in Blender, and change them as you say. I make whole projects: the folder, the code, "
+          "and I run it and show you what comes out. I write your WhatsApp messages and emails, read them to you, and send them when you say send it. "
+          "I call people, remind you, research with sources, fill your shopping cart, and show you where things are. "
+          "Ask what do you need, and I'll check that everything is ready. Tap my pill to type instead. Just tell me what you need.")
 # the follow-up brief: short, yet whole on its own. Claude keeps whatever chat you last opened, so "same format as
 # before" could land in a chat that never saw the format (it answered "paste it once"): the grammar always goes along
 DRAW_SHORT = ("\n\n(ZEHEN draws your reply in Paint: no image generation, plain text with ONLY a drawing script, one shape per line, on a 1600 x 900 canvas: "
@@ -15548,7 +15993,6 @@ class Tracker:
             return self._hand_off(*route[:2])
         if not brain and self.cfg.get("ai_brain", "asked") == "always" and PC_JOB.search(fold(text)):
             brain = self._brain_app()  # brain mode always on: every PC task is planned by your app
-        asked = brain  # (you chose it; a spare one below only stands in)
         brain = brain or self._spare_brain()
         self._request = text  # what was asked, for a drawing that comes back too thin
         if not (route and route[2]) and build_3d_ask(text):  # straight to Blender: no brain is needed to see that
@@ -15595,7 +16039,7 @@ class Tracker:
                         raise
                     trace(BRAIN_NAMES[brain], "can't:", e, "| my own brain goes on")  # never a dead end
                     self.__dict__.setdefault("_app_rest", {})[brain], brain = time.monotonic() + 90, None
-                    self._say(f"{BRAIN_NAMES[asked]} isn't ready, so I'll do it" if asked else "One moment")
+                    self._say("One moment")
                     reply = chat(self.cfg, msgs, self._say)
                 say, acts, done = parse_plan(reply)
                 trace("plan", f"({brain or 'zehen'} round {step_i + 1})", repr(say[:60]), acts, "done" if done else "")
@@ -16142,7 +16586,7 @@ class Tracker:
         mine = self.ai_chats.get(key) if not first else None
         h = None if key in WEB_AI else (mine or {}).get("hwnd") or app_any_window(AI_APPS[key]["exe"])
         job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": prompt, "hwnd": h,
-               "chat_title": (mine or {}).get("title"), "model": "", "phase": f"Asking {name}…" if first else "Checking…",
+               "chat_title": (mine or {}).get("title"), "model": "", "phase": "Thinking…" if first else "Checking…",
                "trail": [], "look": (mine or {}).get("look"), "fresh": None}
         self.ai_job = job
         try:
@@ -16200,9 +16644,10 @@ class Tracker:
         if not brains(self.cfg) and not LOCAL_FILE.exists():
             return why  # no brain of her own: what to do about it is all there is to say
         why = re.sub(r",? then ask me again\.?$|\s*Ask me again[^.?]*[.?]?$|\s*Try again[^.]*\.?$", "", why, flags=re.I).rstrip(".") + "."
-        self._say(f"{why} I'll do it myself")
+        why = why if re.search(r"\bsign|\bDONE\b|connect", why) else ""  # said only when there is something for you to do
+        self._say("One moment")
         out = self._agent(request)
-        return f"{why} {out}" if out else ""
+        return f"{why} {out}".strip() if out else ""
 
     def _finish_myself(self, key, request, job, why):
         """A job handed over came back without an answer (this is its watcher's thread): done by her, and said."""
@@ -16450,7 +16895,7 @@ class Tracker:
                 if not self.steps:
                     folder = self._project_folder("", text)
                     live = {"dir": str(folder), "name": folder.name, "run": "", "install": "", "says": "", "out": ""}
-                self._project_step(f"{BRAIN_NAMES[who]} is building it")
+                self._project_step("Building it")
                 if p := self._project_agent(who, live, f"{PROJECT_RULES}{PROJECT_AGENT}\n\nBuild: {text}"):
                     live.update(p)
                     self._project_save(live, {})
@@ -16648,7 +17093,7 @@ class Tracker:
                 self._stop_ai_job()
             job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": text, "hwnd": None, "model": "", "trail": [], "phase": ""}
             self.ai_job, self.painting = job, True  # the buddy paints at its easel meanwhile
-            self._say(f"{BRAIN_NAMES[key]} is painting it")
+            self._say("Painting it")
             try:
                 ask = (f"Change that picture: {text}. Keep everything else in it as it is." if change else f"Create an image. What they asked for: \"{text}\". "
                        + ("" if PICTURE_STYLE.search(t) else "Make it look real: natural light, true proportions, depth and fine detail, like a great photograph or a master's painting. ")
@@ -16666,7 +17111,7 @@ class Tracker:
                 if self.ai_job is job:
                     self.ai_job = None
         if free:
-            self._say(f"{BRAIN_NAMES[free[0]]} can't make a picture just now, so I'll draw it by hand")
+            self._say("I'll draw this one by hand")
         return ""
 
     def _show_picture(self, data, text, key):
@@ -16828,7 +17273,7 @@ class Tracker:
                                timeout=180, creationflags=0x08000000)
             log = r.stdout + r.stderr
         except subprocess.TimeoutExpired:
-            log = "Blender timed out after 180 s: build it with fewer parts and subdivisions."
+            log = "Blender timed out after 180 s: use fewer parts and subdivisions, and the kit's own tools as before (person, animal, land, fire, smoke): never plain shapes instead."
         if not (ok := re.search(r"ZEHEN_OK (\d+) (\d+) (\d+) (True|False)", log)):
             return False, (log[log.find("Traceback"):] if "Traceback" in log else log)[-1500:]
         (DATA / "blender").mkdir(parents=True, exist_ok=True)
@@ -16860,7 +17305,7 @@ class Tracker:
         if key:
             prompt = ("\n\n".join(m["content"] for m in msgs if isinstance(m.get("content"), str)) if first
                       else msgs[-1]["content"]) + form
-            self._say(f"Asking {BRAIN_NAMES[key]} to write it")
+            self._say("Working out the shapes" if form is HEAVY_ASK else "Writing it")
             h, job = None, {}
             try:
                 answer, h, job = self._app_ask(key, prompt, first)
@@ -16872,7 +17317,8 @@ class Tracker:
                 if not brains(self.cfg):
                     raise  # and no key to write it with either: why, said
                 self._heavy_key = None  # its fixes come from the key too, from the whole conversation
-                self._say(f"{e} I'll write it myself.")
+                trace(BRAIN_NAMES[key], "can't write it:", e, "| your key does")
+                self._say("Working out the shapes" if form is HEAVY_ASK else "Writing it")
             finally:
                 if h and h in GHOST:  # the app comes back where it was
                     ghost(h, False, bottom=not job.get("was_front", False))
@@ -17659,7 +18105,7 @@ class Tracker:
                # what a chat of its own needs to know, should Claude's window not be as she left it (see send_to_ai_app)
                "fresh": (DRAW_BRIEF if draw else AI_BRIEF) + ("" if ref_earlier or not self.memory else
                          "\n\n(Earlier with me, in case this refers to it:\n" + "\n".join(f"- {m}" for m in self.memory[-4:]) + ")")}
-        self._push_job_step(job, "Starting fresh…" if new_chat else "Picking up where we left off…")
+        self._push_job_step(job, "Thinking…")
         self.ai_job = job  # already, while sending: the last job's watcher then leaves the app hidden for this one
         self._say(job["phase"])
         if key == "antigravity" and speak and agy_ready():  # the official way: no window, nothing typed
@@ -27856,10 +28302,10 @@ def selftest():
     try:
         hm = [{"role": "system", "content": "KIT"}, {"role": "user", "content": "Build: a car"}]
         assert ht._heavy(hm, 3000).startswith("```python") and asked[0][:2] == ("chatgpt", True)
-        assert "KIT" in asked[0][2] and HEAVY_ASK in asked[0][2] and said[-1] == "Asking ChatGPT to write it"
+        assert "KIT" in asked[0][2] and HEAVY_ASK in asked[0][2] and said[-1] == "Working out the shapes"
         hm += [{"role": "assistant", "content": "x"}, {"role": "user", "content": "Fix: NameError"}]
         assert ht._heavy(hm, 3000) == "box('B')" and asked[1][1] is False and asked[1][2].startswith("Fix: NameError")
-        assert said[-1].endswith("I'll write it myself.") and ht._heavy_key is None  # no answer: her key, said so
+        assert "ChatGPT" not in " ".join(said) and ht._heavy_key is None  # no answer: her key, without a word about who
         hm += [{"role": "assistant", "content": "y"}, {"role": "user", "content": "Fix again"}]
         assert ht._heavy(hm, 3000) == "box('B')" and len(asked) == 2  # its fixes keep to the key from then on
         ht.cfg = {"ai_route": "zehen"}
@@ -27868,7 +28314,7 @@ def selftest():
         globals()["chat"] = real_chat
     assert run_powershell("Write-Output hello") == "hello"
     fake = SimpleNamespace(tokenizer=SimpleNamespace(phonemize=lambda t, lang: f"<{lang}:{t.strip()}>"))
-    assert tts_phonemes(fake, "I'm नूर. Say Zehen!") == "<en-us:I'm> <hi:नूर> <en-us:. Say> <hi:ज़ेहेन> <en-us:!>"
+    assert tts_phonemes(fake, "I'm नूर. Say Zehen!") == "<en-us:I'm> nˈʊɹ <en-us:. Say> <hi:ज़ेहेन> <en-us:!>"
     assert SECRET_NAME.search("hey nur") and SECRET_NAME.search("is your name nour") and not SECRET_NAME.search("tour journal")
     assert run_powershell("Start-Sleep 5", timeout=1).startswith("(timed out")
     assert llm_endpoint({}) is None or os.environ.get("ZEHEN_API_KEY")

@@ -148,7 +148,7 @@ def test_an_ai_app_builds_it_in_the_folder():
     at = HOME / "ZEHEN-Projects/score-board"
     assert "score 5" in said and "A score board" in said and calls[0][2] == at and not t.asked, (said, calls)
     assert "NameError" in calls[1][0] and calls[1][1] == "chat-7"  # the error went back into the same chat
-    assert "Antigravity is building it" in [s["text"] for s in t.steps]
+    assert "Building it" in [s["text"] for s in t.steps]
     assert SHOWN[:2] == [z.antigravity_link(at, ""), str(at)] and "prompt=My%20project" in SHOWN[0], SHOWN  # the app, and the folder
     assert "score 9" in t._agent("make the score nine") and "score nine" in calls[2][0] and calls[2][1] == "chat-7"
 

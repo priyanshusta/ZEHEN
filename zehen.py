@@ -6356,9 +6356,9 @@ def pick_match(query, names, order=None, need=0.6):
 
 def ui_tabs(top=None):
     """The tabs of the browser (or any tabbed app) in front: [(title, control)]."""
-    import uiautomation as auto
     out = []
     try:
+        import uiautomation as auto
         with uia_thread():
             top = _uia_top(auto, top)
             for c, _ in (_uia_walk(top, 12) if top else []):

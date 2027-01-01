@@ -14036,6 +14036,7 @@ class Voice:
                     speech_frames = 0
 
                 if woke:
+                    LAST_WAKE[0] = time.monotonic()
                     trace("woke:", "name spotter" if kws_hit else "trained detector" if oww_hit else "your samples"
                           if cut is not None else "wake grammar", "| must hear the name too" if strict else "")
                     if self.oww is not None:
@@ -19291,6 +19292,10 @@ class EdgeAura:
         self.hwnd = self._hdc_scr = self._hdc_mem = self._hbmp = self._old_obj = self._dib = None
 
 
+
+
+PILL_IDLE_S = 20.0  # the pill fades out after this many quiet seconds; the wake word brings it back
+LAST_WAKE = [0.0]  # when the wake word last woke ZEHEN (time.monotonic)
 
 
 class Sprite(EdgeAura):
@@ -25585,7 +25590,12 @@ class HUD:
             k = min(1.0, (now - fade[0]) / fade[2])
             alpha = fade[1] + (1 - fade[1]) * (1 - (1 - k) ** 3)
             self._fade, self._easing = (None, self._easing) if k >= 1 else (fade, True)
-        hide = 0.0 if (not full and self.t.mcp_active(now)) else 1.0  # an AI app at work: glow, buddy, task list
+        v_ = self.t.voice
+        self._touch = getattr(self, "_touch", now)
+        if full or (v_ and v_.state in ("listening", "thinking", "speaking")) or self.t.mcp_active(now):
+            self._touch = now
+        idle = not full and now - max(self._touch, LAST_WAKE[0]) > PILL_IDLE_S  # quiet a while: see-through
+        hide = 0.0 if (not full and self.t.mcp_active(now)) or idle else 1.0  # an AI app at work: glow, buddy, task list
         f = getattr(self, "_mcp_fade", 1.0)
         f = hide if calm or abs(hide - f) < 0.03 else f + (hide - f) * 0.25
         self._mcp_fade = f

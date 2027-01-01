@@ -19293,6 +19293,8 @@ class EdgeAura:
 
 
 
+SHOW_BUDDY = False  # the furry buddy pet is off; set True to bring it back
+
 class Sprite(EdgeAura):
     """A small window with true per-pixel alpha (soft glow, smooth edges, real shadows), moved anywhere on screen each
     frame: the buddy's body, an AI app's live view. Same Win32 plumbing as the edge aura. Click-through, unless it is
@@ -24746,7 +24748,8 @@ class HUD:
                               "level": (v.level if v and mode == "listening" else 0.0),
                               "voice": v.mouth_now() if v and mode == "speaking" else None,
                               "tip": (x - cx, y - cy) if busy else None, "calm": reduce_motion(), "home": home}, R)
-        self.sprite.show(img, cx - art.cx, cy - art.cy, now)
+        if SHOW_BUDDY:
+            self.sprite.show(img, cx - art.cx, cy - art.cy, now)
         self.paint_far(now, outs, cx, cy, R, {"kind": kind, "t": act["t"] if act else 0.0, "ball": (0.0, 0.0),
                                               "mode": "idle", "level": 0.0, "voice": None, "tip": None,
                                               "calm": reduce_motion(), "home": True})

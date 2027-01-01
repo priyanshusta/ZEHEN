@@ -5,6 +5,7 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 ## [Unreleased]
 
 ### Changed
+- The furry buddy pet is hidden by default. Set `SHOW_BUDDY = True` in `zehen.py` to bring it back.
 - Site: the tab icon is still again, and the page is lighter for it. The hero's turning circle and the buddy cursor run as
   layers of their own, so they stay smooth and cost almost nothing while the page rests.
 

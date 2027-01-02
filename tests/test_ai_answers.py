@@ -1,6 +1,7 @@
 """Waiting for an answer from Claude or Antigravity: it is read when it is there, and she never waits for ever."""
 import threading
 import time as real_time
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 from fake_desktop import Clock, Desk, Win, install, z
@@ -22,6 +23,7 @@ def tracker(voice=True, **cfg):
 
 
 z.facts_about, z.rules_note, z.probe_ai_app = lambda *a, **k: [], lambda *a: "", lambda *a, **k: {}
+z.LOCAL_FILE = Path(__file__)  # pretend a local brain is present so _do_myself delegates to the mocked _agent
 
 
 def claude(lines, picture=None, limit_s=7200):

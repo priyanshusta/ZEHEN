@@ -1,6 +1,6 @@
 """ZEHEN-Setup.exe: one double-click installs ZEHEN for this Windows user (no admin).
 
-It finds Python 3.10-3.13 (or installs Python 3.13 just for you), downloads the latest ZEHEN release, installs
+It finds Python 3.13 (or installs it just for you), downloads the latest ZEHEN release, installs
 its libraries, adds Start menu and desktop shortcuts with ZEHEN's icon, registers an uninstaller in Windows
 Settings > Apps, and opens ZEHEN. Each step checks first and skips what is already right, so running it again
 is quick. ZEHEN updates itself after that. While it works, a short silent film plays: the buddy's first day.

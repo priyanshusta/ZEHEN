@@ -9,7 +9,7 @@ Key facts:
 - MCP server: Claude Desktop, Claude Code, Antigravity, Codex, Cursor, Windsurf, Kiro and VS Code can drive ZEHEN with 47 tools (open apps, click, type, fill forms, read the screen, run PowerShell, draw, create and open files), connected in one click.
 - Price: free. No account, no ads, no telemetry. Licence: AGPL-3.0.
 - Platform: Windows 10 and Windows 11. Not available for macOS or Linux yet.
-- Install: one click with ZEHEN-Setup.exe (https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe). It updates itself on launch. Or run from source with Python 3.10+.
+- Install: one click with ZEHEN-Setup.exe (https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe). It updates itself on launch. Or run from source with Python 3.12 or 3.13.
 - AI brain: hands big jobs to the AI you already use: the Claude or Google Antigravity desktop app, or ChatGPT or Gemini in your signed-in browser (no API key, no second plan). It also works with a free Groq or Gemini key, any OpenAI-compatible server (Ollama, LM Studio), or fully offline with a built-in Qwen3 model.
 - One sentence, done: real pictures in Paint (Gemini or ChatGPT makes them), 3D scenes and animations in Blender, whole coding projects (folder, files, run, output) through Antigravity or Claude Code, and WhatsApp messages, emails, SMS and calls that are drafted, read back and sent only on a yes.
 - Hearing: on-device wake phrase (you can set your own, e.g. "Hey Jarvis"), local TinyASR speech recognition for English, Hindi and Hinglish (text about 0.1 s after you stop), or Groq Whisper online. English, Hindi and Hinglish.
@@ -18,7 +18,7 @@ Key facts:
 - Agent loop: plans steps as structured JSON and keeps going (up to 8 rounds) until the whole request is done. Common commands run instantly with no AI call.
 - Safety: asks before destructive commands; camera frames never leave the PC.
 - Bonus: a webcam hand-gesture mouse (pinch to click, scroll, two-hand zoom, air-writing) and a furry desktop mascot.
-- Author: priyanshusta (https://github.com/priyanshusta). Current version: 0.6.2.
+- Author: priyanshusta (https://github.com/priyanshusta). Current version: 0.6.3.
 
 ## Docs
 

@@ -137,6 +137,26 @@ def test_a_real_picture():
         z.subprocess = real
 
 
+def test_only_real_pictures_are_opened():
+    """A file from outside is opened as PNG, JPEG or WebP and nothing else, whatever it says it is."""
+    from PIL import Image
+    def made(kind, size=(64, 36)):
+        buf = io.BytesIO()
+        Image.new("RGB", size, "red").save(buf, kind)
+        return buf.getvalue()
+    for kind in ("PNG", "JPEG", "WEBP"):
+        assert z.open_picture(made(kind)).size == (64, 36), kind
+    good = made("PNG")
+    for name, data in (("tiff", made("TIFF")), ("gif", made("GIF")), ("bmp", made("BMP")), ("ico", made("ICO")), ("pdf", made("PDF")), ("eps", made("EPS")), ("a web page", b"<html>Sign in</html>"),
+                       ("nothing", b""), ("half a picture", good[:40]), ("flashpix", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600), ("huge", b"\x89PNG" + b"\0" * 60_000_001),
+                       ("a bomb", made("PNG", (9000, 7000)))):
+        try:
+            z.open_picture(data)
+            raise AssertionError("opened " + name)
+        except z.WebError:
+            pass
+
+
 def test_a_picture_waits_for_you_to_sign_in():
     """Signed out, Gemini makes no pictures: it is seen at once, its sign-in page opens, and after it she paints what you
     asked for. Closed without signing in, she draws it herself, and a closed browser ends the wait."""

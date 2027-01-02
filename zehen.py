@@ -61,7 +61,7 @@ from pathlib import Path
 from tkinter import messagebox
 from types import SimpleNamespace
 sys.coinit_flags = 0  # COM threads join the shared apartment (comtypes reads this when first imported): see uia_thread
-VERSION = "0.6.2"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.6.3"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 
 # --- MCP bridge (python zehen.py --mcp). Claude Desktop, Claude Code, Antigravity, Cursor and VS Code start it and talk
 # JSON-RPC to it over stdin/stdout. It is plain standard library, so it idles at a few MB: it carries each job to the
@@ -9164,6 +9164,23 @@ def web_wait(h, cancel=None, step=lambda s: None, timeout=600):
     return done, answer
 
 
+def open_picture(data):
+    """A picture from outside (an AI's image maker), as a Pillow image. Only the three kinds those make: Pillow reads forty
+    more, and most of its known holes are in the rare ones (TIFF, FlashPix, PostScript...), which a file can claim to be."""
+    from PIL import Image
+    if len(data) > 60_000_000:
+        raise WebError("That picture is too big to be one.")
+    try:
+        img = Image.open(io.BytesIO(data), formats=("PNG", "JPEG", "WEBP"))
+        if img.width * img.height > 60_000_000:
+            raise ValueError("too many pixels")
+        img.load()
+        return img
+    except Exception as e:
+        trace("not a picture she opens:", repr(e)[:120])
+        raise WebError("What came back isn't a picture I can open.") from e
+
+
 def web_picture(key, prompt, change=False, cancel=None, step=lambda s: None, timeout=150):
     """A real picture made by ChatGPT's or Gemini's own image maker, in her browser: its bytes. change: in the same chat,
     from the last one. Raises WebError with why not (no pictures left today, not signed in)."""
@@ -18036,8 +18053,7 @@ class Tracker:
         folder.mkdir(parents=True, exist_ok=True)
         words = [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in NOT_A_NAME | {"paint", "draw", "picture", "image", "painting", "beautiful", "real", "realistic"}]
         path = folder / ("-".join(words[:5] or ["picture"]) + time.strftime("-%H%M%S") + ".png")
-        from PIL import Image
-        Image.open(io.BytesIO(data)).convert("RGB").save(path)
+        open_picture(data).convert("RGB").save(path)
         old = (getattr(self, "_pic", None) or {}).get("stem")
         self._pic = {"key": key, "at": time.monotonic(), "stem": path.stem, "path": str(path)}
         self._made = ("picture", time.monotonic())
@@ -27726,6 +27742,9 @@ def self_update(fetch=None, pip=None):
         if new["requirements.txt"] != (BASE / "requirements.txt").read_bytes():
             req = BASE / "requirements.new.txt"
             req.write_bytes(new["requirements.txt"])
+            with contextlib.suppress(Exception):  # all of Pillow in now: a part first used after the swap wouldn't fit
+                from PIL import Image
+                Image.init()
             # ponytail: libraries this process has loaded may be locked; then pip fails and we retry next start
             ok = (pip or (lambda r: subprocess.run([sys.executable.replace("pythonw", "python"), "-m", "pip", "install",
                   "-q", "--disable-pip-version-check", "-r", str(r)], creationflags=0x08000000).returncode == 0))(req)
@@ -29203,7 +29222,7 @@ def selftest():
     assert "NOTFOUND" in qc("open jupyter notebook")[1][0]["powershell"] and qc("jupiter notebook")[1] and qc("install jupyter")[1]
     class Fake429(urllib.error.HTTPError):
         def __init__(self): super().__init__("u", 429, "limit", {}, None)
-    real_post, real_local = http_post, globals()["local_llm"]
+    real_post, real_local = http_post, {k: globals()[k] for k in ("local_llm", "_llama_ready", "LOCAL_FILE")}
 
     def via(fake):  # the calls go to fake(Request) as they would to urlopen: nothing leaves the PC
         globals()["http_post"] = lambda url, body, headers, timeout: fake(urllib.request.Request(url, body, headers),
@@ -29211,13 +29230,13 @@ def selftest():
     reply_obj = SimpleNamespace(create_chat_completion=lambda **kw: {"choices": [{"message": {"content": "offline answer"}}]})
     def dead(*a, **k): raise Fake429()
     via(dead)
-    globals()["local_llm"] = lambda note=None, load=True: reply_obj
+    globals().update(local_llm=lambda note=None, load=True: reply_obj, _llama_ready=lambda: True, LOCAL_FILE=Path(__file__))  # as if it were on this PC
     try:
         keyed = {"llm": {"api_key": "gsk_" + "x" * 30}}
         assert chat(keyed, [{"role": "user", "content": "hi"}]) == "offline answer"  # rate-limited key: offline takes over
         assert chat({}, [{"role": "user", "content": "hi"}]) == "offline answer"      # no key at all: offline
     finally:
-        globals()["http_post"], globals()["local_llm"] = real_post, real_local
+        globals().update(http_post=real_post, **real_local)
     import io as _io
     class Resp(_io.BytesIO):
         __enter__ = lambda self: self

@@ -2,6 +2,18 @@
 
 All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.com), versions: [SemVer](https://semver.org).
 
+## [0.6.3] - 2027-01-02
+
+### Security
+- Pillow, the picture library, is 13.0.0 now instead of 12.3.0: 43 of its 44 published holes are closed. The last one is in a part
+  ZEHEN doesn't use, and its fix came out today; it follows once it has been out for a while.
+- A picture from Gemini or ChatGPT is opened only as PNG, JPEG or WebP, and only at a sensible size. Most of those holes are in rare
+  kinds of file that a picture can pretend to be.
+
+### Fixed
+- Running from source needs Python 3.12 or 3.13, as its libraries do; the README said 3.10. The installer always brought 3.13.
+- An update that brings a new Pillow while she runs no longer leaves a kind of picture she can't open until the next start.
+
 ## [0.6.2] - 2027-01-02
 
 ### Added

@@ -61,7 +61,7 @@ from pathlib import Path
 from tkinter import messagebox
 from types import SimpleNamespace
 sys.coinit_flags = 0  # COM threads join the shared apartment (comtypes reads this when first imported): see uia_thread
-VERSION = "0.6.1"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.6.2"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 
 # --- MCP bridge (python zehen.py --mcp). Claude Desktop, Claude Code, Antigravity, Cursor and VS Code start it and talk
 # JSON-RPC to it over stdin/stdout. It is plain standard library, so it idles at a few MB: it carries each job to the
@@ -2468,6 +2468,7 @@ CONFIRM_PATTERNS = [
     (r"\b(?:stop-computer|restart-computer)\b|\bshutdown(?:\.exe)?\b[^;|&\n]*\s[/-](?:[srpgl]|sg)\b",
      "shutdown or restart the computer"),  # /s /r /p /g /l /sg, or -s; not /a (abort)
     (r"\b(?:stop-process|taskkill(?:\.exe)?|tskill)\b|" + _CMD_AT + r"(?:kill|spps)\b|\.kill\s*\(", "terminate running processes"),
+    (r"\.send\s*\(\s*\)|\bsend-mailmessage\b|\bsmtpclient\b|\bsend(?:keys|wait)\b[^\n]*(?:\{enter\}|~)", "send a message"),
 ]
 
 
@@ -3010,6 +3011,8 @@ def local_ear(cfg, note=lambda s, frac=None: None):
     """Load the ears hear_local will use (while you are still talking): her own, and Whisper when Hindi may come
     or hers can't load."""
     ear = None
+    if lang_of(cfg) == "hi" and tiny_ready("hi"):
+        return stt_hindi()
     if quick_ear(cfg):
         try:
             ear = ear_engine()
@@ -3551,7 +3554,7 @@ def strip_wake_prefix(text):
 WAKE_DEVANAGARI = re.compile(unicodedata.normalize("NFC", r"(?:(?:हे|है|हेय|ओके)[\s,]*)?(?:ज़ेहेन|ज़ेहन|जेहेन|जेहन|ज़हन|जहन|ज़ेन|जेन|ज़ैन|जैन|सेहन|ज़ेहेंन)[\s,।.!-]*"))
 
 
-WAKE_DEVANAGARI_IN = re.compile(unicodedata.normalize("NFC", "(?:ज़े|जे|ज़|ज)हे?न"))  # her name inside what the Hindi ear wrote as one word
+WAKE_DEVANAGARI_IN = re.compile(unicodedata.normalize("NFC", "(?:ज़े|जे|ज़|ज)ह[ेीि]?न"))  # her name inside what the Hindi ear wrote as one word
 
 
 def _strip_custom_wake(s):
@@ -3656,12 +3659,26 @@ def name_heard(heard, spotted=False):
     return (rest, True) if hit else (heard, False)
 
 
+def ear_calls(heard):
+    """Does what her English ear wrote begin with a call to her? Stricter than name_heard, as no other ear has to agree: your
+    own wake name must be there; "Zehen" must be written nearly so, in the first three words ("the hen" and "Zen" are not)."""
+    if WAKE_CORE:
+        return name_heard(heard)[1]
+    words = [re.sub(r"[^a-z]", "", w.lower()) for w in heard.split()[:3]]
+    return any(like_zehen(w) for w in words)
+
+
+def like_zehen(w):
+    """One word written nearly "Zehen", and begun like it: "behen" (sister) woke her, in the middle of Hinglish talk."""
+    return len(w) >= 5 and w[0] in "zsj" and difflib.SequenceMatcher(None, w, "zehen").ratio() >= 0.8
+
+
 def name_after(heard):
     """Her name, written plainly, as the second or third word: what the ears make of a "hey" said fast."""
     toks = heard.split()
     for i in range(1, min(3, len(toks))):
         w = re.sub(r"[^a-z]", "", toks[i].lower())
-        if w == "".join(WAKE_CORE) if WAKE_CORE else len(w) >= 5 and w in WAKE_SPELLINGS:
+        if w == "".join(WAKE_CORE) if WAKE_CORE else len(w) >= 5 and w in WAKE_SPELLINGS or like_zehen(w):
             return " ".join(toks[i + 1:]).lstrip(" ,.:;!?-").strip(), True
     if not WAKE_CORE and (m := WAKE_DEVANAGARI_IN.search(unicodedata.normalize("NFC", heard)[:16])):
         return unicodedata.normalize("NFC", heard)[m.end():].lstrip(" ,.!").strip(), True
@@ -4162,6 +4179,20 @@ def _net_conn(u, timeout):
     return (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.netloc, timeout=timeout)
 
 
+def name_found(host, secs=4):
+    """Can this address be looked up within secs? Windows' lookup knows no time limit: with no internet it took 12 s, on
+    top of every limit set for the connection itself."""
+    got = []
+
+    def look():
+        with contextlib.suppress(OSError, UnicodeError):
+            got.extend(socket.getaddrinfo(host, 443))
+    t = threading.Thread(target=look, daemon=True)
+    t.start()
+    t.join(secs)
+    return bool(got)
+
+
 def http_post(url, body, headers, timeout):
     """POST: the reply's bytes. The connection stays open for the next call to the same service: a new one costs a
     TLS handshake every time (measured to Groq: 873 ms a request, against 232 ms on a kept one), twice a spoken
@@ -4185,8 +4216,11 @@ def http_post(url, body, headers, timeout):
         kept = conn is not None
         if conn is None:  # reaching it takes 4 s at most, whatever the answer may take: Wi-Fi without internet shows here
             another = any(t > time.monotonic() for t in _NET_DOWN.values())  # one was just out of reach: likely all are
-            conn = _net_conn(u, min(1.5 if another else 4, timeout))
+            limit = min(1.5 if another else 4, timeout)
+            conn = _net_conn(u, limit)
             try:
+                if not name_found(u.hostname, limit):
+                    raise OSError("the address can't be looked up: no internet")
                 conn.connect()
                 _NET_DOWN.pop(u.netloc, None)
             except OSError as e:
@@ -5761,7 +5795,7 @@ def _quick_one(t, text, apps, guides=()):
 
 
 SEND_ONLY = re.compile(r"(?:(?:now|ok|okay|and|then|please)\s+)*(?:send|submit|hit send|click send|press send)"
-                       r"(?: it| this| that| the message| now| it now)?")
+                       r"(?: it| this| that| (?:the|this|my) (?:message|msg)| now| it now| here)*")
 _SEND_TAIL = re.compile(r"(?:\s*[,.;]\s*(?:(?:and|then)\s+)?|\s+(?:and|then|and then)\s+)(?:send|submit|hit send|click send|press send|press enter|hit enter)"
                         r"(?: it| this| that| the message| now| it now)?[\s.!]*$", re.I)
 
@@ -5775,31 +5809,102 @@ def split_send(words):
 SEND_BUTTON = re.compile(r"(?:send|send message|send now|send reply|submit|post|reply|tweet)(?:\s*[\u202a(].*)?", re.I)
 
 
-CHAT_EXES = ("whatsapp", "telegram", "signal", "phoneexperiencehost", "slack", "discord", "teams", "messenger", "viber", "wechat", "outlook", "olk")
-CHAT_PAGES = re.compile(r"whatsapp|telegram|messenger|instagram|gmail|outlook|slack|discord|\bteams\b|linkedin|google chat|google messages", re.I)
+WA_PAGE = re.compile(r"(?:\(\d+\) )?whatsapp(?: web)?(?: [-\u2014] | and \d+ more|$)", re.I)  # Firefox writes a long dash
+
+
+def chat_box():
+    """What stands in the message box of the chat app in front; None when it can't be read."""
+    with contextlib.suppress(Exception):
+        for k, n, c in ui_controls():
+            if k == "text box" and re.match(r"(?:type|write) (?:a |your )?message|message\b", n.strip(), re.I):
+                with uia_thread():
+                    return (c.GetValuePattern().Value or "").strip()
+    return None
+
+
+CHAT_EXES = ("whatsapp", "telegram", "signal", "phoneexperiencehost", "slack", "discord", "teams", "messenger", "viber", "wechat", "weixin", "zoom", "skype")
+MAIL_EXES = ("outlook", "olk", "thunderbird", "hxoutlook")
+CHAT_PAGES = re.compile(r"whatsapp|telegram|messenger|instagram|slack|discord|\bteams\b|linkedin|google chat|google messages|facebook", re.I)
+MAIL_PAGES = re.compile(r"gmail|outlook|yahoo mail|proton ?mail|zoho mail", re.I)
+AI_SITES, DOC_SITES = {"chatgpt", "claude", "gemini", "google gemini"}, {"google docs", "google sheets", "google slides", "google search", "youtube"}
+AI_EXES = ("claude", "chatgpt", "cursor", "code.exe", "windsurf", "antigravity", "codex")
+CALL_BUTTON = re.compile(r"(?:the |first )?(?:(?:start |join |place |make )?(?:an? )?(?:voice|video|audio|phone) call\b(?! (?:log|history|settings)).*|(?:start )?call|.*\bhuddle\b.*)", re.I)
+CALL_KEYS = {("alt", "shift", "a"), ("alt", "shift", "v"), ("ctrl", "'"), ("ctrl", "shift", "h")}  # Teams, Discord, Slack: from her own guides
+
+
+def page_site(title):
+    """What kind of site a browser window shows, by the end of its title ("ChatGPT invoice - me@x.com - Gmail - Google Chrome";
+    Edge adds your profile's name): "ai", "doc" or ""."""
+    title = re.sub(r"\s[-\u2014]\s(?:Google Chrome|Mozilla Firefox|Microsoft\W{0,3}Edge|Brave|Opera|Vivaldi)\b.*$", "", title)
+    parts = [x.strip().lower() for x in re.split(r"\s[-\u2014|]\s", title)]
+    person = lambda x: bool(MAIL_PAGES.search(x) or CHAT_PAGES.search(x))
+    site = next((x for x in reversed(parts[-2:]) if x in AI_SITES | DOC_SITES), "") if not person(parts[-1]) else ""
+    if site in AI_SITES or parts[0] in AI_SITES and not any(map(person, parts[1:])):
+        return "ai"
+    return "doc" if site else ""
 
 
 def chat_front():
-    """Is a chat or mail app, or its page, in front? What is sent there reaches a person."""
+    """"chat" or "mail" when an app or page for that is in front (what is sent there reaches a person), else ""."""
     h = u32.GetForegroundWindow()
-    exe = process_exe(h).lower()
-    return any(x in exe for x in CHAT_EXES) or exe in BROWSERS and bool(CHAT_PAGES.search(window_text(h)))
+    exe, title = process_exe(h).lower(), window_text(h)
+    page = exe in BROWSERS and not page_site(title) and not LOGIN_PAGE.search(title)  # a document called "Market outlook" is no mail
+    if any(x in exe for x in MAIL_EXES) or page and MAIL_PAGES.search(title):
+        return "mail"
+    return "chat" if any(x in exe for x in CHAT_EXES) or page and CHAT_PAGES.search(title) else ""
 
 
-def in_search_box():
-    """Is the cursor in a search box? Enter there finds a chat; anywhere else in a chat app it sends."""
+def in_search_box(where="chat"):
+    """Is the cursor where Enter doesn't send: a search box, the box for a name, or a mail's own text?"""
     import uiautomation as auto
     with contextlib.suppress(Exception), uia_thread():
-        return "search" in (auto.GetFocusedControl().Name or "").lower()
+        c = auto.GetFocusedControl()
+        if where == "mail" and c.ControlTypeName in ("EditControl", "DocumentControl", "ComboBoxControl"):
+            return True  # (a button is pressed by Enter: "tab, enter" in Gmail is Send)
+        return bool(re.search(r"^(?:to\b|enter name|where would you like)|^(?!type|message|write|reply|send).*\bsearch\b", c.Name or "", re.I))
     return False
 
 
-def sends_message(kind, v):
-    """Would this step of an AI's plan send a message to someone? Only your own yes does that (see _hold_send)."""
-    enter = kind == "press" and any("enter" in keys or "return" in keys for keys in key_steps(v) or [])
-    label = _SOM_MAP.get(int(re.sub(r"\D", "", str(v)) or -1), {}).get("name", "") if kind == "click_id" else str(v)
-    button = kind in ("click", "click_text", "click_id") and SEND_BUTTON.fullmatch(label.strip())
-    return bool(kind == "send" or enter or button) and chat_front() and not (enter and in_search_box())
+def step_label(kind, v):
+    """What a click step is aimed at: the name as it is, and without "the", "first", "button"."""
+    if kind == "click_id":
+        m = re.search(r"\d+", str(v))
+        v = _SOM_MAP.get(int(m[0]) if m else -1, {}).get("name", "")
+    return [x.strip() for x in (str(v), parse_target(str(v))[1]) if x.strip()] if kind in ("click", "click_text", "click_id", "click_name") else []
+
+
+def sends_message(kind, v, typed=True):
+    """Would this step of an AI's plan send something to someone, or ring them? "send", "call" or "": only your own yes does.
+    typed: the plan has written something; elsewhere than in a chat, a Reply button alone only opens the box."""
+    where, names, keys = chat_front(), step_label(kind, v), key_steps(v) or [] if kind == "press" else []
+    if where == "chat" and (any(CALL_BUTTON.fullmatch(x) for x in names) or any(tuple(k) in CALL_KEYS for k in keys)):
+        return "call"
+    plain = all(len(k) == 1 and k[0] in ("down", "up", "enter", "return") for k in keys)  # "down, enter" in a search opens what it found
+    enter = where and any(("enter" in k or "return" in k) and "shift" not in k for k in keys) and not (plain and in_search_box(where))
+    button = any(SEND_BUTTON.fullmatch(x) for x in names) and (where or typed and not any(x.lower() == "submit" for x in names))
+    h = u32.GetForegroundWindow()
+    exe = process_exe(h).lower()
+    ai = not where and (any(x in exe for x in AI_EXES) or exe in BROWSERS and page_site(window_text(h)) == "ai")  # an AI's own chat reaches nobody
+    return "send" if enter or (kind == "send" or button) and not ai else ""
+
+
+def no_counts(title):
+    """A window's title without its unread counts: a new mail from anybody changes them."""
+    return re.sub(r"\s*\(\d+\+?\)\s*| - \d+ new items?", " ", title).strip()
+
+
+def written_last(steps):
+    """The words an AI's plan has put in the box it is in: its last typing steps, joined (line breaks between them too)."""
+    out = []
+    for a in reversed(steps):
+        kind, v = next(iter(a.items()))
+        if kind in ("type", "fill_id"):
+            out.append(re.sub(r"^\s*#?\d+\s*[:=]\s*", "", str(v)) if kind == "fill_id" else str(v))
+            if kind == "fill_id":
+                break  # it fills one box whole
+        elif kind != "wait" and not (kind == "press" and "shift" in str(v).lower() and "enter" in str(v).lower()):
+            break
+    return " ".join(reversed(out))
 
 
 def send_now():
@@ -6372,8 +6477,44 @@ def _uia_top(auto, top=None):
     elif isinstance(top, int):
         top = auto.ControlFromHandle(top)  # here, inside the caller's try: a hung window times out, it doesn't freeze
     if top is not None:
+        if web := framed_page(auto, top):
+            top = web
         page_doc(auto, top)
     return top
+
+
+def framed_page(auto, top):
+    """The web page that fills this window, when the app is a page in a Windows frame (WhatsApp, the new Outlook, Teams): its
+    control, else None. Asked through the frame, WhatsApp answered with an error after 12 s and had no buttons at all; asked
+    itself, it has all 700 in 0.1 s."""
+    try:
+        h = int(top.NativeWindowHandle or 0)
+        if not h or (top.ClassName or "").startswith("Chrome_WidgetWin"):
+            return None
+        area, found = lambda r: max(0, r.right - r.left) * max(0, r.bottom - r.top), []
+        rect, name = wintypes.RECT(), ctypes.create_unicode_buffer(64)
+        u32.GetWindowRect(h, ctypes.byref(rect))
+        whole = area(rect)
+
+        @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+        def each(w, _):
+            u32.GetClassNameW(w, name, 64)
+            if name.value.startswith("Chrome_WidgetWin") and u32.IsWindowVisible(w):
+                u32.GetWindowRect(w, ctypes.byref(rect))
+                found.append((area(rect), int(w)))
+            return True
+        u32.EnumChildWindows(h, each, 0)
+        for size, w in sorted(found, reverse=True)[:3]:
+            page = auto.ControlFromHandle(w)
+            if page and not size:  # WinUI draws the page itself and leaves its window 0 by 0: the page says how big it is
+                size = max((area(c.BoundingRectangle) for c, _ in _uia_walk(page, 4) if c.ControlTypeName in ("DocumentControl", "PaneControl")), default=0)
+            if page and whole and size >= 0.75 * whole:  # a small web panel in a real app isn't the app
+                return page
+    except Exception as e:
+        if getattr(e, "hresult", 0) == UIA_TIMEOUT:
+            raise  # as in page_doc: the app isn't answering, and asking the frame would wait as long again
+        trace("no page in this frame:", repr(e)[:100])
+    return None
 
 
 def page_doc(auto, top):
@@ -7817,7 +7958,8 @@ WEB_JS = r"""var __z = (() => {
     return {x: q.left + q.width / 2, y: q.top + q.height / 2}; };
   return {
     status(signin) { const b = box(), re = new RegExp(signin, 'i');
-      const guest = [...document.querySelectorAll('button, a')].some(e => vis(e) && re.test(flat(e.innerText || e.getAttribute('aria-label'))));
+      const guest = [...document.querySelectorAll('button, a')].some(e => vis(e) && !/\/(?:c|app)\/\w/.test(e.pathname || '')  // (a chat of yours called "Login" is no sign-in button)
+        && re.test(flat(e.innerText || e.getAttribute('aria-label'))));
       return {box: !!b, guest, busy: !!near(STOP, b), url: location.href}; },
     put(text) { const b = box(); if (!b) return '';
       selectBox(b);
@@ -7888,14 +8030,23 @@ def _minutes(n, unit):
     return (_AMOUNT[n] if n in _AMOUNT else int(n)) * (60 if unit.startswith("h") else 1)
 
 
-def parse_when(s, now=None):
+def clock_words(t):
+    """A time said alone, as an answer: "9:45", "nine forty five", "five o'clock", "10 minutes" -> "at 9:45", "in 10 minutes"."""
+    t = said_digits(re.sub(r"^(?:(?:yes|yeah|ok|okay|um|uh|at|maybe)[,.]?\s+)+|[\s,]*(?:please)?[.!?]*$", "", t.strip().lower()))
+    if m := re.fullmatch(r"(\d{1,2})(?:[:. ](\d{2}))?(?: o'?clock)?((?: ?[ap]\.?m\.?)?(?: (?:in the (?:morning|afternoon|evening)|at night|tonight|tomorrow))?)", t):
+        return f"at {m[1]}{':' + m[2] if m[2] else ''}{m[3]}"
+    return "in " + t if re.fullmatch(r"(?:\d+|an?|half an) (?:minutes?|mins?|hours?|hrs?)", t) else t
+
+
+def parse_when(s, now=None, soon=False):
     """When something is, in plain words: 'tomorrow at 4 pm for 30 minutes' -> (start datetime or None, minutes or
-    None, the words left over). 'at 4' means 4 pm; a time already gone today means tomorrow."""
+    None, the words left over). 'at 4' means 4 pm; a time already gone today means tomorrow. soon: a reminder, where "at
+    9:45" said at 9:42 in the evening is in three minutes."""
     import datetime as dt
     now = now or dt.datetime.now()
     s = " " + re.sub(r"(\d)\s*([ap])\.?\s*m\b\.?", r"\1 \2m", s.lower()) + " "  # "4 p.m." / "4pm" -> "4 pm"
     s = re.sub(rf"{_NUMBER.pattern}(?= (?:minutes?|mins?|hours?|hrs?)\b)", lambda m: said_digits(m[0]), s)  # "in twenty five minutes"
-    start, day, hm, dur, said_day = None, None, None, None, False
+    start, day, hm, dur, said_day, bare, tonight = None, None, None, None, False, False, False
 
     def cut(m):
         nonlocal s
@@ -7910,7 +8061,7 @@ def parse_when(s, now=None):
     if m := re.search(r"\b(day after tomorrow|today|tonight|tomorrow)\b", s):
         day = now.date() + dt.timedelta(days={"today": 0, "tonight": 0, "tomorrow": 1}.get(m[1], 2))
         hm = (20, 0) if m[1] == "tonight" else None
-        said_day = True
+        said_day, tonight = True, m[1] == "tonight"
         cut(m)
     elif m := re.search(rf"\b(?:on |this |next |coming )?({'|'.join(WEEKDAYS)})\b", s):
         ahead = (WEEKDAYS.index(m[1]) - now.weekday()) % 7 or 7
@@ -7930,8 +8081,12 @@ def parse_when(s, now=None):
         cut(m)
     elif m := re.search(r"\bat (\d{1,2})(?:[:.](\d{2}))?\b(?! ?(?:minutes?|mins?|hours?|%))", s):
         h = int(m[1])
-        hm = (h + 12 if 1 <= h <= 7 else h, int(m[2] or 0))  # "at 4": afternoon, as people mean it
+        hm = (h + 12 if 1 <= h <= 7 or tonight and h < 12 else h, int(m[2] or 0))  # "at 4": afternoon, as people mean it
+        bare = soon
         cut(m)
+        if m := re.search(r"\b(?:in the |this )?(morning|afternoon|evening)\b|\b(?:at )?(night)\b", s):  # "at 9 in the morning"
+            hm, bare = (h % 12 + (0 if m[1] == "morning" else 12), hm[1]), False
+            cut(m)
     elif m := re.search(r"\b(?:at |in the |this )?(noon|midday|midnight|morning|afternoon|evening)\b", s):
         hm = {"noon": (12, 0), "midday": (12, 0), "midnight": (0, 0), "morning": (9, 0), "afternoon": (15, 0),
               "evening": (18, 0)}[m[1]]
@@ -7940,7 +8095,8 @@ def parse_when(s, now=None):
         return None, dur, " ".join(s.split())
     start = dt.datetime.combine(day or now.date(), dt.time(*(hm or (10, 0))))
     if start <= now and not said_day:
-        start += dt.timedelta(days=1)
+        later = start + dt.timedelta(hours=12)  # "at 9:45", said at 9:42 in the evening: in three minutes, not tomorrow morning
+        start = later if bare and later > now and later.date() == now.date() else start + dt.timedelta(days=1)
     return start, dur, " ".join(s.split())
 
 
@@ -7972,6 +8128,7 @@ _HOW = (r"(?P<how>(?:(?:draft|really|very|perfect|nice|good|great|best|better|po
         r"little|heartfelt|sincere|happy|sorry|thank you|birthday|and)[ ,]+)*)")
 _SAYS = (rf"(?:{_THEN}|\s+(?=(?:for|because|asking|wishing|inviting|reminding|explaining|apologi[sz]ing|thanking|congratulating|"
          r"requesting|if|when|regarding|on)\b))")
+_KARO = r"(?:karo|kar do|kar dena|karna|bhejo|bhej do|bhejna|likho|likh do|send karo|send kar do)"  # "message karo": send a message
 _PHONE = r"(?:the |my |your )?(?:phone|mobile|cell|cell ?phone|sim|phone link)"
 COMMS = [  # (kind, pattern): matched whole, on what you said (wake words already off)
     # written for you: "draft a nice message to mom that I'll be late", "write an email to my boss about leave tomorrow"
@@ -8006,12 +8163,14 @@ COMMS = [  # (kind, pattern): matched whole, on what you said (wake words alread
     ("sms", rf"(?:send )?(?:an? )?sms (?:to )?(?P<who>[\w ]{{1,30}}?){_THEN}(?P<msg>.+)"),
     ("sms", r"(?:send )?(?:an? )?sms (?:to )?(?P<who>(?:my )?[a-z]+)(?:\s+(?P<msg>\S.+))?"),
     ("sms", rf"(?:send )?(?:an? )?(?:message|text|msg) (?:to )?(?P<who>[\w ]{{1,30}}?) (?:by|via|as|through|on) (?:an? )?(?:sms|{_PHONE}){_THEN}(?P<msg>.+)"),
-    ("wcall", rf"(?:open {_WA},? (?:and |then )?)?(?P<video>video )?call (?P<who>[\w ]{{1,30}}?)(?: on {_WA})?"),
+    ("wcall", rf"(?:open {_WA},? (?:and |then )?)?(?P<video>video )?call (?P<who>[\w ]{{1,30}}?)(?: on {_WA})?(?:[ ,]+(?:right now|now|please|back|again|on speaker))*"),
+    ("wcall", r"(?P<who>[\w ]{1,30}?) ko (?P<video>video )?(?:call|phone) (?:karo|kar do|karna|lagao|laga do)"),
     ("wcall", rf"(?:{_WA}|make a {_WA}) (?P<video>video )?call (?:to )?(?P<who>[\w ]{{1,30}}?)"),
     # "open mom's chat": only for someone whose number is saved, or when you say WhatsApp (see _comm)
     ("wask", rf"(?:message|msg|text|{_WA}) (?P<who>(?:my )?[a-z]+)(?: on {_WA})?"),  # "message mom": the words come next
     ("wask", rf"(?:(?:can|could|will|would) you )?(?:please )?(?:send|say|write) (?:this |it )?to (?P<who>(?:my )?[a-z]+)(?: on {_WA})?[?,.:]*\s+(?:saying |that )?(?P<msg>.+)"),
-    ("wask", rf"(?:(?:can|could|will|would) you )?(?:please )?(?:send|say) (?P<msg>(?!(?:an?|the|my|this|that|it|these|some|e-?mail|photo|file|message|msg)\b).+?) to (?P<who>(?:my )?[a-z]+)(?: on {_WA})?"),
+    ("wask", rf"(?:(?:can|could|will|would) you )?(?:please )?(?:send|say) (?P<msg>(?!(?:an?|the|my|this|that|it|these|some)\b|(?:(?!(?:i|you|your|my|the|for|is|did|thank|thanks|check|please|got|have)\b)[\w-]+ ){{0,2}}(?:e-?mails?|mails?|gmail|files?|pdfs?|resume|cv|"
+             rf"screenshots?|photos?|pictures?|videos?|links?|documents?|money|rupees|payment|invite|request|notes?|messages?|msg) to\b).+?) to (?P<who>(?:my )?[a-z]+)(?: on {_WA})?"),
     ("wchat", rf"(?:open {_WA},? (?:and |then )?)?(?:open|show)(?: me)? (?:the |my )?(?:{_WA} )?chat (?:with|of) (?P<who>[\w ]{{1,30}}?)(?: (?:on|in) {_WA})?"),
     ("wchat", rf"(?:open {_WA},? (?:and |then )?)?(?:open|show)(?: me)? (?P<who>[\w ]{{1,30}}?)(?:'s|s)? (?:{_WA} )?chat(?: (?:on|in) {_WA})?"),
     ("wmsg", rf"(?:open {_WA},? (?:and |then )?)?send (?:an? )?(?:{_WA} )?(?:message|text|msg) to (?P<who>(?:my )?[a-z]+)(?: on {_WA})?"),
@@ -8027,8 +8186,9 @@ COMMS = [  # (kind, pattern): matched whole, on what you said (wake words alread
              rf"(?P<who>[a-z]+)\s+(?P<msg>\S.+)"),
     ("wmsg", rf"(?:open {_WA},? (?:and |then )?)?(?:tell|ping) (?P<who>[\w ]{{1,30}}?) on {_WA}{_THEN}?(?P<msg>.+)"),
     ("wmsg", rf"(?:open {_WA},? (?:and |then )?)?(?:send )?(?:an? )?(?:{_WA} )?(?:message|msg|ping) (?:to )?(?P<who>[a-z]+)\s+(?P<msg>\S.+)"),
-    ("wmsg", rf"(?P<who>[\w ]{{1,30}}?) ko (?:{_WA} (?:pe |par )?)?(?:message|msg|text|massage)(?: (?:karo|kar do|bhejo|send karo|bhej do))?"
-             rf"(?:,? (?:ki|ke|that|bolo))? (?P<msg>.+)"),
+    ("wask", rf"(?P<who>(?:my )?[a-z]+) ko (?:{_WA} (?:pe |par )?)?(?:ek )?(?:message|msg|text|massage) {_KARO}"),
+    ("wmsg", rf"(?P<who>[\w ]{{1,30}}?) ko (?:{_WA} (?:pe |par )?)?(?:ek )?(?:message|msg|text|massage)(?: {_KARO})?"
+             rf"(?:,? (?:ki|ke|that|bolo))? (?P<msg>(?!(?:mat|na|nahi|kiya|gaya|bhej|bheja)\b|{_KARO}\b).+)"),
     # no app named: "let Rahul know I'm running late", "tell mom that dinner is ready"
     ("wmsg", r"(?:please |can you )?let (?P<who>(?:my )?[a-z]+(?: [a-z]+)?) know(?: that)? (?P<msg>.+)"),
     ("wmsg", r"(?:please |can you )?(?:tell|inform) (?P<who>(?:my )?[a-z]+) (?:that (?=\S+ \S)|(?=(?:i|i'm|i'll|i've|we|we're|we'll)\b))(?P<msg>.+)"),
@@ -8039,7 +8199,7 @@ COMMS = [  # (kind, pattern): matched whole, on what you said (wake words alread
 COMMS = [(k, re.compile(p, re.I)) for k, p in COMMS]
 NOT_WHO = {"me", "it", "this", "that", "back", "him", "her", "them", "us", "you", "here", "there", "now", "everyone", "everybody",
            "someone", "somebody", "anyone", "people", "zehen", "claude", "gemini", "chatgpt", "antigravity", "yourself", "story", "joke",
-           "my", "the", "a", "an"}
+           "my", "the", "a", "an", "nobody", "karo", "bhejo", "bhej", "lagao"}
 # said after the message itself: "message mom that I'll be late, and make it sweet"
 STYLE_TAIL = re.compile(r"[,.]?\s+(?:and |but |please )*(?:make|keep|write|say) it (?P<how>(?!to\b|on\b|at\b)[\w ,']{3,60})$", re.I)
 
@@ -8053,7 +8213,7 @@ TO_LAST = [re.compile(rx, re.I) for rx in (
     rf"(?:{_WA}|message|msg|text|tell) (?:to )?(?P<her>{_HER})(?: on {_WA})?(?:[,:.?!]*\s+(?:saying |that says |that |to say |to )?(?P<msg>.+))?",
     rf"(?:send|type|write|draft|drop|give) (?P<her>{_HER}) (?:an? |the )?{_HOW}(?:{_MSG}|text)(?: on {_WA})?{_WORDS}",
     rf"(?:send|type|write|draft|drop) (?:an? |the |this |my )?{_HOW}{_MSG}(?: (?:to|for) (?P<her>{_HER})| here| in (?:this|the|her|his|their) chat)*{_WORDS}")]
-TYPE_HERE = re.compile(r"(?:type|write|reply)(?: back)?(?: here)?[,:]?\s+(?P<msg>(?!(?:an?|the|my|it|this|that|here|back)\b).+)", re.I)
+TYPE_HERE = re.compile(r"(?:type|write|reply)(?: back)?(?: here)?(?: to (?:her|him|them))?[,:]?\s+(?:that )?(?P<msg>(?!(?:an?|the|my|it|this|that|here|back)\b).+)", re.I)
 # the first word of a message, never a name: "send a message how are you" isn't for someone called How
 MSG_STARTS = set("how what where when why who which hi hello hey i i'm i'll i've im we we're you you're your it it's is are am was do did don't "
                  "does can could will would should please good happy thank thanks sorry love miss ok okay yes no not come call let let's "
@@ -8064,6 +8224,8 @@ def to_last(text):
     """A message or call for the person you were just talking to: {"kind", "msg", "her": said as her / him / them}, or None."""
     s = re.sub(r"^(?:(?:hey|hi|hello|ok|okay|please|so|and|now|just|then|can you|could you|will you|would you|i want (?:you )?to)[,.!]?\s+)+", "",
                " ".join((text or "").split()), flags=re.I)
+    if re.fullmatch(r"send (?:the|this|my) (?:message|msg)(?: now| please| here)*", s.rstrip(" .!?"), re.I):
+        return None  # the one in the box: quick_command presses send
     for rx in TO_LAST:
         if m := rx.fullmatch(s) or rx.fullmatch(s.rstrip(" .!?")):
             d = m.groupdict()
@@ -8072,6 +8234,49 @@ def to_last(text):
             msg, how = (d.get("msg") or "").strip(" ,:"), (d.get("how") or "").strip(" ,")
             written = {"write": True, "how": how} if msg and (how or msg.lower().startswith("about ")) else {}
             return {"kind": "wmsg", "msg": msg, "her": bool(d.get("her")), **written}
+    return None
+
+
+_WHO = r"(?P<who>(?:my |to my |to )?[^\W\d_]+)"
+MESSAGE_TO = [re.compile(rx, re.I) for rx in (
+    rf"(?:(?:send|write|type|drop) )?(?:an? |the )?(?:{_WA} )?(?:message|msg|text) {_WHO}\b(?:'s)?[\s?,.:;-]*(?P<msg>.*)",
+    rf"(?:send|write|drop|give) {_WHO} (?:an? |the )?(?:{_WA} )?(?:message|msg|text)\b[\s?,.:;-]*(?P<msg>.*)",
+    rf"(?:tell|{_WA}) {_WHO}\b[\s?,.:;-]+(?P<msg>.+)")]
+NOT_SOMEONE = set("of off history log logs color colour to for about box file files size message messages web desktop status call calls video group chat chats settings app window tab "
+                 "notifications editor photo photos picture link".split())
+TITLES = {"aunty", "auntie", "uncle", "bhai", "didi", "bhaiya", "sir", "madam", "ma'am", "ji"}
+FAMILY = {"mom", "mum", "mummy", "mama", "mother", "dad", "daddy", "papa", "father", "bhai", "didi", "bhaiya", "wife", "husband"}
+POLITE = re.compile(r"(?:(?:hey|hi|hello|ok|okay|please|so|and|now|just|then|also|can you|could you|will you|would you|i want (?:you )?to)[,.!]?\s+)+", re.I)
+
+
+def message_to(text):
+    """Who a message is for and its words, the way people say it: "Can you open my WhatsApp and message to my mom? How are
+    you?" {"kind": "wmsg", "who", "msg", "app": WhatsApp was named}, or None. Whether she knows them is for the caller."""
+    s = " ".join((text or "").split())
+    if STYLE_TAIL.search(s.rstrip(".!?")) or re.search(r"\bsms\b|\b(?:on|from|by|with|through|using) (?:my |the )?(?:phone|mobile)\b", s, re.I):
+        return None  # written for you, or sent from your phone: parse_comm's
+    s = POLITE.sub("", s, count=1) if POLITE.match(s) else s
+    t = re.sub(rf"^(?:open|start|launch|go to) (?:my )?{_WA}\b[\s,.?]*(?:(?:and|then)\s+)*", "", s, flags=re.I)
+    t = POLITE.sub("", t, count=1) if POLITE.match(t) else t
+    t, n = re.subn(rf"\s+(?:on|in|via|through|over) (?:my )?{_WA}\b(?=[\s?,.:;]|$)", "", t, count=1, flags=re.I)
+    for rx in MESSAGE_TO:
+        if m := rx.fullmatch(t):
+            who = re.sub(r"^(?:to\s+)?(?:my\s+)?", "", m["who"], flags=re.I)
+            first = contact_key(who).split()[:1]
+            if not first or first[0] in NOT_WHO or first[0] in MSG_STARTS or first[0] in NOT_SOMEONE:
+                continue
+            msg = re.sub(r"^(?:saying|that says|that|to say|and say|and tell (?:him|her|them)|telling (?:him|her|them)|with the message|to)[\s,:]+", "",
+                         m["msg"].strip(" ,:;"), flags=re.I)
+            if msg.lower().startswith("about "):
+                return None
+            if (two := re.match(r"((?:[^\W\d_]+ ){1,2}?)(?:(saying)|that says|that)\b\s*", msg, re.I)) and two[1].split()[0].lower() not in MSG_STARTS and (
+                    two[2] or all(w[:1].isupper() or w.lower() in TITLES for w in two[1].split())):
+                who, msg = f"{who} {two[1].strip()}", msg[two.end():]  # "Rahul Sharma saying hi": not to Rahul
+            msg = re.sub(r"^(?:or|uh|um|a)\s+(?=(\S+))", lambda f: "" if f[1].lower() in MSG_STARTS else f[0], msg, flags=re.I)  # "type... uh, how are you"
+            bare = rx is MESSAGE_TO[2] and not re.match(r"(?:to )?my ", m["who"], re.I) and who.lower() not in FAMILY and (
+                msg.lower().split() or [""])[0] not in MSG_STARTS  # "tell Delhi weather", "WhatsApp kholo": maybe nobody
+            named = re.search(_WA, s, re.I) and not (bare and re.match(rf"{_WA}\b", t, re.I) and not n and t == s)
+            return {"kind": "wmsg", "who": who, "msg": msg, "app": bool(named), "bare": bare}
     return None
 
 
@@ -8099,15 +8304,20 @@ def parse_comm(text):
     style = STYLE_TAIL.search(s)
     if style and (d := parse_comm(s[:style.start()])) and d["kind"] in ("wmsg", "sms", "mail") and d.get("msg"):
         return {**d, "write": True, "how": f"{d.get('how', '')} {style['how']}".strip()}
-    if re.match(r"(?:(?:please|can you|could you)\s+)*(?:make|create|write|build|draw|explain|how|why)\b", s, re.I):
-        tail = s  # "make a message box in python" isn't a message to Box
+    near = re.split(r"[.!?,]\s*", s[:len(s) - len(tail)])[-1]  # what stands right before it, in the same sentence
+    if re.match(r"(?:(?:please|can you|could you)\s+)*(?:make|create|write|build|draw|explain|how|why)\b", s, re.I) or re.match(
+            r"(?:when|who|should|did|do (?:i|you|we|they)|can i|what (?:do|did|does))\b", near, re.I) or re.search(
+            r"\b(?:don'?t|do not|never)\s+(?:(?:want|need|have|wanna|dare|ever|you|like|try|going|to)\s+){0,3}$|\bko (?:ek |video )?$", near, re.I):
+        tail = s  # "make a message box in python" isn't a message to Box, and "don't call mom" is no call
+    if re.search(r"\bmat (?:karo|kar|karna|bhejo|bhejna|likho|lagao)\b", s, re.I):
+        return None  # "call mat karo": don't
     for said in dict.fromkeys((s, first, tail)):
         for kind, rx in COMMS:
             if m := rx.fullmatch(said):
                 d = {k: (v or "").strip(" ,.") for k, v in m.groupdict().items()}
                 if "who" in d and (len(d["who"].split()) > 4 or not d["who"] or re.search(_WA, d["who"], re.I) or  # "on whatsapp"
                                    contact_key(d["who"]).split()[0] in ("on", "via", "in", "through", "using", "to", "for", "from", "send",
-                                                                        "a", "an") or contact_key(d["who"]).split()[0] in NOT_WHO):
+                                                                        "a", "an") or contact_key(d["who"]).split()[0] in NOT_WHO | NOT_SOMEONE):
                     continue
                 if kind == "draft":
                     if d["verb"].lower() in ("send", "type", "text", "message") and not d["how"]:
@@ -8188,11 +8398,11 @@ def clean_message(text, mail=False):
     return subject, text if mail else " ".join(text.split())  # Enter would send a chat message half written
 
 
-YES_GO = {"haan", "bhej do", "bhejo", "haan bhej do", "yes", "yeah", "yep", "ok", "okay", "sure", "confirm", "go ahead", "do it", "yes do it", "yes please",
+YES_GO = {"proceed", "yes proceed", "haan", "bhej do", "bhejo", "haan bhej do", "yes", "yeah", "yep", "ok", "okay", "sure", "confirm", "go ahead", "do it", "yes do it", "yes please",
           "send", "send it", "yes send", "yes send it", "send now", "send it now", "save", "save it", "yes save it",
           "book it", "yes book it", "call", "call now", "call him", "call her", "yes call", "call them"}
 NO_GO = {"no", "nope", "cancel", "cancel it", "stop", "don't", "dont", "don t", "don't send", "don t send", "no thanks",
-         "leave it", "not now", "wait"}
+         "leave it", "not now", "wait", "never mind", "nevermind", "abort", "forget it", "cancel that", "skip it", "hold on", "not yet"}
 
 
 def hang_up():
@@ -8270,10 +8480,19 @@ YES_FILLER = {"it", "that", "this", "now", "please", "yes", "go", "ahead", "her"
               "ok", "okay", "sure", "right", "away", "then", "the", "message", "mail", "email"}  # "call here": the ear's "call her"
 
 
+YES_MORE = YES_FILLER | {"do", "send", "call", "save", "book", "confirm", "proceed", "run", "get", "install", "forget", "everything", "of",
+                         "course", "definitely", "yeah", "yep", "thanks", "thank", "you", "sir", "ma", "am", "absolutely", "zehen"}
+YES_VERB = {"send": "send", "call": "call", "save": "sav", "book": "sav"}  # said -> how what is waiting begins ("sending the message to Mom")
+
+
 def yes_no(t):
     """Your answer to "send it?": "yes", "no" or "" (something else). Short, and may carry a greeting or a stray word
-    the ear added ("hello call here")."""
+    the ear added ("hello call here"). "Yes, but wait" and "yeah no" are no yes: it sent the message."""
     w = re.sub(r"^(?:(?:hello|hi|hey)\s+)+", "", t.lower()).split()
+    if len(w) == 1 and w[0] not in YES_GO and difflib.SequenceMatcher(None, w[0], "cancel").ratio() >= 0.8:
+        return "no"  # "Cancer.": the ear's "cancel"
+    if w[1:] and w[0] in ("yes", "yeah", "yep", "confirm") and not set(w[1:]) <= YES_MORE:
+        return "no" if yes_no(" ".join(w[1:])) == "no" else ""
     if not w or len(w) > 4:
         return ""
     if " ".join(w) in YES_GO or (w[0] in ("yes", "yeah", "yep", "confirm") and len(w) <= 3) or (
@@ -8282,6 +8501,11 @@ def yes_no(t):
     if " ".join(w) in NO_GO or w[0] in ("no", "nope", "cancel", "don't", "dont", "stop") or w[:2] in (["don", "t"], ["do", "not"]):
         return "no"
     return ""
+
+
+def means_yes(t, desc):
+    """A yes to what is waiting (desc): "call her" is none to a message, "save it" none to forgetting everything."""
+    return yes_no(t) == "yes" and all(desc.startswith(YES_VERB[w]) for w in t.split() if w in YES_VERB)
 
 
 STOP_HALT = {"stop", "stop it", "stop that", "stop drawing", "stop painting", "cancel", "cancel it", "cancel that"}
@@ -8745,6 +8969,10 @@ def web_status():
     return out
 
 
+class NeedSignIn(WebError):
+    """This needs your own account there (a picture does): she opens the sign-in page and goes on after it."""
+
+
 class WebLost(WebError):
     """The box emptied but the message never showed up in the chat (a page still loading wipes what was typed)."""
 
@@ -8764,12 +8992,18 @@ def _web_send_once(key, prompt, new_chat=False, image=None):
     with _web_lock, contextlib.ExitStack() as held:
         port, page = web_tab(key, fresh=new_chat)
         held.enter_context(web_awake(port, page))  # (asleep, one click took five seconds)
-        st, t0, kicked = {}, time.monotonic(), 0
+        st, t0, kicked, asked = {}, time.monotonic(), 0, False
         while (waited := time.monotonic() - t0) < 30:  # loaded, and not still answering something else
             with contextlib.suppress(WebError, OSError):
                 st = web_eval(port, page, f"__z.status({json.dumps(site['signin'])})", timeout=5) or {}
             if st.get("box") and not st.get("busy"):
                 break
+            if waited > 3 and not st.get("box") and not asked:  # nothing loads (Chrome's own error page answers too): no internet?
+                asked = True
+                if not web_port():
+                    raise WebError("My browser was closed.")
+                if not urllib.request.getproxies() and not name_found(urllib.parse.urlsplit(site["url"]).hostname, 3):
+                    raise WebError("There's no internet right now.")
             if st.get("busy") and kicked == 0 and waited > 8:  # an old answer nobody waits for now, or a hung one
                 _web_stop(port, page)
                 kicked = 1
@@ -8939,10 +9173,13 @@ def web_picture(key, prompt, change=False, cancel=None, step=lambda s: None, tim
         old = web_eval(port, page, "__z.pictures()") or []
     h = web_send(key, prompt, new_chat=not change)
     port, page, last, words, quiet, t_end = h["port"], h["page"], "", "", None, time.monotonic() + timeout
+    guest, fails = False, 0
     with contextlib.suppress(OSError, WebError):
-        if web_eval(port, page, f"__z.status({json.dumps(site['signin'])}).guest", timeout=5):
+        guest = web_eval(port, page, f"__z.status({json.dumps(site['signin'])}).guest", timeout=5)
+    if guest:  # (raised inside that suppress it was swallowed: she "painted" for two and a half minutes)
+        with contextlib.suppress(OSError, WebError):
             _web_stop(port, page)
-            raise WebLost(f"Sign in to {site['name']} for pictures.")
+        raise NeedSignIn(f"Sign in to {site['name']} for pictures.")
     look = f"__z.picture({json.dumps(site['reply'])}, {int(h['before'])}, {json.dumps(old)})"
     with web_awake(port, page):
         while time.monotonic() < t_end:
@@ -8952,9 +9189,12 @@ def web_picture(key, prompt, change=False, cancel=None, step=lambda s: None, tim
             time.sleep(0.0 if cancel is not None else 0.7)
             r = {}
             try:
-                r = web_eval(port, page, look, timeout=30) or {}
+                r, fails = web_eval(port, page, look, timeout=30) or {}, 0
             except Exception as e:
                 trace("picture:", repr(e)[:120])
+                fails += 2 if isinstance(e, ConnectionRefusedError) else 0 if isinstance(e, WebError) else 1  # refused: nobody is there any
+                if fails > 3:  # more, the tab or the browser was closed (a WebError is the page's own, and it may still paint)
+                    raise WebError("My browser was closed before the picture was ready.") from e
             if r.get("data"):
                 if r["src"] == last:  # the same one twice: finished, not a preview still coming into focus
                     _WEB_PACE.setdefault(key, [-1e9, 0.0])[0] = time.monotonic()
@@ -8989,8 +9229,8 @@ def _web_wait(h, cancel, step, timeout):
             time.sleep(0.7)
         try:
             r, fails = web_eval(port, page, read, timeout=8) or {}, 0
-        except Exception:
-            fails += 1
+        except Exception as e:
+            fails += 3 if isinstance(e, ConnectionRefusedError) else 1
             if fails > 6:  # the tab or the browser was closed
                 return False, ""
             continue
@@ -13311,18 +13551,27 @@ SPOKEN_MAX = 1400  # about a minute and a half of her voice: past that, the scre
 SPOKEN_LEAD = 600  # a longer answer in paragraphs (a guide): its opening paragraph is said, the rest left to read
 
 
-def cloud_ears(cfg):
-    """True when the key's service hears for her (Groq or OpenAI Whisper): the PC's own Whisper is only a spare."""
+def own_ears(cfg):
+    """TinyASR is here for every language you may speak to her: then it hears you, and your voice stays on this PC. Asking
+    Groq first kept her waiting 12 s for a dead internet, and the request was lost. "ear": "cloud" asks the service first."""
+    lang = lang_of(cfg)
+    return cfg.get("ear") not in ("cloud", "whisper") and (lang == "hi" or tiny_ready("en")) and (lang == "en" or tiny_ready("hi"))
+
+
+def cloud_ears(cfg, spare=False):
+    """True when the key's service hears for her (Groq or OpenAI Whisper): her own ears can't here, or you chose it.
+    spare: may it, when her own have just failed?"""
     ep = llm_endpoint(cfg)
-    return bool(ep) and ("groq.com" in ep[0] or "api.openai.com" in ep[0]) and not (net_blocked(ep[0]) or net_down(ep[0]))
+    return bool(ep) and ("groq.com" in ep[0] or "api.openai.com" in ep[0]) and (spare or not own_ears(cfg)) and not (
+        net_blocked(ep[0]) or net_down(ep[0]))
 
 
 _EAR_REST = [0.0]  # the cloud ear said "too many": left alone until then (a TV can use up a free minute)
 
 
-def whisper(cfg, pcm):
-    """Accurate speech-to-text through Groq Whisper or OpenAI transcription when such a key is set; '' falls back locally."""
-    if not cloud_ears(cfg) or time.monotonic() < _EAR_REST[0]:
+def whisper(cfg, pcm, spare=False):
+    """Speech-to-text through Groq Whisper or OpenAI transcription, when cloud_ears says so; '' falls back locally."""
+    if not cloud_ears(cfg, spare) or time.monotonic() < _EAR_REST[0]:
         return ""
     url, _, key = llm_endpoint(cfg)
     is_groq = "groq.com" in url
@@ -13851,7 +14100,7 @@ class Voice:
         try:  # her own ear, there even when a cloud one hears for her: it stands in when that fails
             if moonshine_wanted(self.cfg):
                 fetch_ear(self.note)
-            if not quick_ear(self.cfg) or maybe_hindi(self.cfg) and not tiny_ready("hi"):
+            if not own_ears(self.cfg) and (not quick_ear(self.cfg) or maybe_hindi(self.cfg) and not tiny_ready("hi")):
                 fetch_whisper(self.cfg.get("stt_model", "base.en"), self.note)
             if not cloud_ears(self.cfg):  # with a cloud ear the PC's own stays on disk, unloaded, until it's needed
                 local_ear(self.cfg, self.note)
@@ -14293,7 +14542,7 @@ class Voice:
                 if not (in_speech or (prev_in and not in_speech) or kws_hit):
                     continue
 
-                woke, pre, cut, confirm, strict = False, b"", None, False, False
+                woke, pre, cut, confirm, strict, by_ear = False, b"", None, False, False, False
                 if (kws_hit and not oww_hit and not self.kws.sure and in_speech and speech_frames > 40
                         and not self._named_in(b"".join(speech_buf[-125:]))):
                     trace("not woken: only like the name, in the middle of other talk")
@@ -14341,6 +14590,13 @@ class Voice:
                             confirm = self.wake_score >= 0.9 * self.thr
                             strict = self.kws is not None  # a backup to the spotter: the ear must hear your name too
 
+                # Her English ear listens for the name as well, once you have said about a second and when you stop: of five real
+                # "Hey Jarvis" the spotter heard one and this ear all five. Two listeners, as in phones and smart speakers
+                if not woke and not hers and (speech_frames == 34 and in_speech or prev_in and not in_speech and 7 <= speech_frames <= 110):
+                    cand_pcm = b"".join(speech_buf)
+                    if self._ear_calls(cand_pcm):
+                        woke, pre, strict, by_ear = True, cand_pcm, True, True
+
                 if prev_in and not in_speech and not woke:
                     speech_buf.clear()
                     vosk_acc.clear()
@@ -14349,7 +14605,7 @@ class Voice:
                     speech_frames = 0
 
                 if woke:
-                    trace("woke:", "name spotter" if kws_hit else "trained detector" if oww_hit else "your samples"
+                    trace("woke:", "her English ear" if by_ear else "name spotter" if kws_hit else "trained detector" if oww_hit else "your samples"
                           if cut is not None else "wake grammar", "| must hear the name too" if strict else "")
                     if self.oww is not None:
                         self.oww.reset()
@@ -14442,6 +14698,16 @@ class Voice:
         try:
             return any(kws.feed(x[i:i + 512]) for i in range(0, len(x) - 511, 512))
         except Exception:
+            return False
+
+    def _ear_calls(self, pcm):
+        """Does her own English ear hear this stretch of speech begin with a call to her? Its first 3 s, about 0.1 s of work."""
+        if not (moonshine_wanted(self.cfg) and tiny_ready("en")):
+            return False
+        try:
+            return ear_calls(ear_text(np.frombuffer(normalize_pcm(pcm[:96000]), np.int16).astype(np.float32) / 32768, wake_name()))
+        except Exception as e:
+            trace("her ear couldn't listen for the name:", repr(e)[:100])
             return False
 
     def _named_in(self, pcm):
@@ -14580,6 +14846,7 @@ class Voice:
                 if cmd_speech < 5:
                     if time.monotonic() - t0 > max_wait_s:
                         trace("listened", round(max_wait_s), "s: nothing said")
+                        self._again = False
                         self.state = "idle"
                         self.partial = ""
                         return
@@ -14662,8 +14929,9 @@ class Voice:
                     trace("dropped: made up from silence or hints:", heard, "| vosk:", small)
                     self.state = "idle"  # made up from silence or its own hints: nothing is run
                     return
-            except Exception:
-                heard = ""
+            except Exception as e:
+                trace("her own ears failed:", repr(e)[:120])
+                heard = whisper(self.cfg, pcm, spare=True)
         self.hearing_at = 0.0  # heard: from here on she is working out what to do
         trace("heard:", repr(heard), f"| {speech_s:.1f} s of speech | quick ear", repr(small))
         if heard and not phrase and not manual and not asked and room_talk(heard, small, lang_of(self.cfg)):
@@ -14679,10 +14947,11 @@ class Voice:
         if strict and spotted and not manual and not heard:  # the ear often writes nothing at all for a lone "Hey Raju":
             self.state, self.follow = "idle", True  # that isn't "no", so the spotter's word counts and she listens on
             return
-        guess = silent and yes_no(small) != "yes" and (yes_no(small) == "no" or quick_command(small, []))  # "scroll down", "cancel": harmless
+        quick = quick_command(small, []) if silent else None  # "scroll down", "mute", "cancel": harmless, so a guess will do;
+        guess = silent and (yes_no(small) == "no" or quick and quick[1] and all(set(a) <= {"scroll", "volume", "media", "zoom"} for a in quick[1]))  # "submit" isn't
         unclear = bool(silent and not guess and not self._again and (  # once: a TV doesn't keep her asking
             yes_no(small) == "yes" or (manual or asked) and len(small.split()) <= 3))  # an answer is short; longer is the TV
-        self._again = unclear
+        again, self._again = self._again, unclear
         if silent and not guess and not unclear:  # "a lot of them", from a noise, went to Gemini
             trace("dropped: her ear heard no words, only the wake ear did:", repr(small))
             self.state = "idle"
@@ -14719,7 +14988,13 @@ class Voice:
             trace("dropped: a phrase ears make up from noise:", repr(text))
             self.state = "idle"
             return
-        if unclear or sounds_foreign(text):  # nothing is sent, and nothing asked of her, on one weak ear's guess
+        hum = re.fullmatch(r"(?:h+u*m+|m+|mm hum|hm+|uh huh)", small or "") and len(text.split()) <= 1
+        if hum and not yes_no(text):  # "mm-hmm", to yourself or to someone: typed as "Memhum" while you dictated
+            trace("dropped: a hum")
+            self.state = "idle"
+            return
+        if unclear or sounds_foreign(text) and not again:  # nothing is sent, and nothing asked of her, on one weak ear's guess
+            self._again = True  # (a name with an accent, heard right, is taken the second time)
             trace("unclear, asked again:", repr(text))
             self.say("Sorry, say that again?")
             started = time.monotonic() + 1.5
@@ -14727,7 +15002,11 @@ class Voice:
                 time.sleep(0.01)
             self.follow = True
             return
-        self.alts = [small] if small and small.lower().strip(" .") != text.lower().strip(" .") else []
+        text = re.sub(r"\b(an?|my|the|new|this) (?:two|too|to)[- ](?:two|too|to|do)[- ]list\b|\b(make) (?:two|too|to)[- ]do[- ]list\b",
+                      lambda m: f"{m[1] or m[2] + ' a'} to-do list", text, flags=re.I)  # "a two-too list"
+        # the wake ear's version is only for a word or three ("click" for "like"): "what screen you can see right now", heard
+        # right, became its "watch screen you can see" and searched YouTube
+        self.alts = [small] if small and len(text.split()) <= 3 and small.lower().strip(" .") != text.lower().strip(" .") else []
         if len(text.strip()) > 1:
             self.heard, self.heard_at, self.expects = text.strip(), time.monotonic(), False
             reply = self._work(text.strip(), model, q)
@@ -15291,6 +15570,7 @@ class Tracker:
         _BIG_PICK.clear()
         _BIG_PICK.update(cfg.get("big_model", {}))
         self.chatty = False  # the last request was a conversation (no actions): she keeps listening for your reply
+        self._after_signin, self._signin_asked = None, False  # the picture waiting for you to sign in; asked already
         self._last_who, self._msg_for = None, None  # (when, who, "wmsg" or "sms") you last wrote to or called; a message waiting for its words
         self.dict_until, self.last_typed = 0.0, ""  # dictation: what you say is typed, until you say stop
         self.voice = (Voice(cfg, self._agent, lambda: self.paused, self._say, lambda: self.chatty, self._hints,
@@ -16160,14 +16440,25 @@ class Tracker:
             pending = self.pending_action
             if pending.get("draft") and not DRAFT_SEND.fullmatch(t_conf) and (said := self._redraft(pending, text, t_conf)):
                 return said
-            if pending.get("run") and (yes_no(t_conf) == "yes" or pending.get("draft") and DRAFT_SEND.fullmatch(t_conf)):  # a mail, message, call or meeting she has ready
+            if pending.get("run") and (means_yes(t_conf, pending["desc"]) or pending.get("draft") and DRAFT_SEND.fullmatch(t_conf)):  # a mail, message, call or meeting she has ready
                 self.pending_action = None
                 trace("comm yes:", pending.get("desc"))
-                return pending["run"]()
+                done = pending["run"]()
+                trace("comm did:", str(done)[:100])
+                return done
             if pending.get("run") and yes_no(t_conf) == "no":
                 self.pending_action = None
                 return pending.get("no", "Okay, I left it.")
-            if t_conf in ("confirm", "yes confirm", "yes", "yes proceed", "proceed", "yes do it", "do it", "sure proceed", "go ahead"):
+            if (pending.get("run") and pending.get("again", 0) < 2 and t_conf not in STOP_SHUSH and len(t_conf.split()) <= 6 and not self._new_request(text)
+                    and (re.match(r"(?:yes|yeah|yep|ok|okay|no|wait|send|call|save|book|hm+|um|uh)\b", t_conf) or len(t_conf.split()) == 1)):
+                pending.update(time=time.monotonic(), again=pending.get("again", 0) + 1)  # not understood: it still waits for you
+                if self.voice:
+                    self.voice.follow = self.voice.expects = True
+                verb = next((s for w, s in (("send", "send it"), ("call", "call"), ("sav", "save it")) if pending["desc"].startswith(w)), "yes")
+                return f"It's still waiting. Say {verb}, or cancel."
+            if "kind" not in pending:
+                pass  # something new: what was waiting is dropped below
+            elif t_conf in ("confirm", "yes confirm", "yes", "yes proceed", "proceed", "yes do it", "do it", "sure proceed", "go ahead"):
                 self.pending_action = None
                 self._say(f"Confirmed. Executing {pending['desc']}...")
                 self.stop_now.clear()  # an old Esc doesn't stop what you just confirmed
@@ -16188,12 +16479,27 @@ class Tracker:
             self._msg_for = None
             if time.monotonic() - waiting[0] < 45:
                 t = " ".join(re.sub(r"[^\w\s']", " ", text.lower()).split())
-                if t in NO_GO or t in ("nothing", "never mind", "nevermind"):
-                    return "Okay, no message."
-                if not (re.match(r"(?:open|close|play|search|scroll|click|stop)\b", t) and quick_command(text, self.apps)):
+                if t in NO_GO or t in STOP_SHUSH or t in ("nothing", "nobody", "forget it", "skip it", "no message", "never mind cancel"):
+                    return "Okay, no reminder." if waiting[1]["kind"] == "remind" else "Okay, no message."
+                if re.match(r"no\b(?! (?:problem|need|one|idea|worries))", t) and len(t.split()) <= 5 or re.search(r"\b(?:never ?mind|forget it)$", t):
+                    return "Okay, no reminder." if waiting[1]["kind"] == "remind" else "Okay, no message."
+                if waiting[1]["kind"] == "remind":
+                    if waiting[1]["needs"] == "time":
+                        if start := parse_when(clock_words(text), soon=True)[0]:
+                            return self._remind(waiting[1]["rest"], when=start)
+                        if not self._new_request(text) and not waiting[1].get("again"):
+                            self._ask_remind(waiting[1]["rest"], "time", "")
+                            self._msg_for[1]["again"] = True
+                            return "I didn't get the time. Say it like: at 5 pm, or in 10 minutes."
+                    elif not quick_command(text, self.apps):  # "call Rahul" is what to remember, not a call
+                        return self._remind(waiting[1]["rest"], re.sub(r"^(?:(?:to|that|about|remind me)\s+)+", "", text.strip(" .!?"), flags=re.I), asked=True)
+                elif "who" not in waiting[1] and (c := parse_comm(text) or {}).get("kind") == "wask" and not c.get("msg"):
+                    return self._comm(waiting[1]["said"], {**waiting[1], "who": c["who"]})  # "Who is it for?" "Message Mom"
+                elif not self._new_request(text):
                     if "who" not in waiting[1]:  # "Who is it for?" "Yes, to my mom."
-                        who = re.sub(r"^(?:(?:yes|yeah|ok|okay|hello|hey|send|it|this|is|call|message|to|for|my)[,.]?\s+)+", "", text.strip(" .!?"), flags=re.I)
-                        return (self._comm(waiting[1]["said"], {**waiting[1], "who": who}) if 0 < len(who.split()) < 4
+                        who = re.sub(r"^(?:(?:yes|yeah|ok|okay|hello|hey|um|uh|send|it|it's|its|this|is|call|message|to|for|my)[,.]?\s+)+", "", text.strip(" .!?"), flags=re.I)
+                        who = re.sub(r"(?:[\s,]+(?:please|ko|on (?:the )?whatsapp))+$", "", who, flags=re.I)
+                        return (self._comm(waiting[1]["said"], {**waiting[1], "who": who}) if 0 < len(who.split()) < 4 and contact_key(who) not in NOT_WHO
                                 else "I didn't get the name. Say: message, and their name.")
                     words = re.sub(rf"^(?:say(?:ing)?|type|write|tell {_HER}(?: that)?|message)[,:]?\s+", "", text.strip(), flags=re.I)
                     return self._comm(text, {**waiting[1], "msg": words})
@@ -16273,7 +16579,8 @@ class Tracker:
                 self.voice.shush(drop=True)
             if auto_scroll("off") == "stopped scrolling":
                 return "Okay, stopped."
-            if self.ai_job:
+            if self.ai_job or self._after_signin:
+                self._after_signin = None  # the picture that waited for you to sign in
                 self._stop_ai_job()
                 return "Okay, stopped."
             return "Okay, stopped." if getattr(self, "_drawing", False) else ""
@@ -16548,11 +16855,13 @@ class Tracker:
                         opened = (u32.GetForegroundWindow(), str(v))
                     elif kind in ("focus_window", "switch", "tab"):
                         opened = None
-                    if kind == "type" and "\n" in str(v) and chat_front():
+                    if kind in ("type", "fill_id") and "\n" in str(v) and chat_front() == "chat":
                         v = " ".join(str(v).split())  # a line break in a chat is Enter: it would go half written
                         a = {kind: v}
-                    if sends_message(kind, v):
-                        return self._hold_send(next((str(x["type"]) for x in reversed(executed) if "type" in x), ""))
+                    if held := sends_message(kind, v, bool(written_last(executed))):
+                        if held == "call":
+                            return self._hold_call(kind, v)
+                        return self._hold_send(written_last(executed))
                     executed.append(a)
                     self._say(self._describe(kind, v))  # shows in the pill while it works: what she is doing right now
                     if kind != "wait":
@@ -16969,10 +17278,34 @@ class Tracker:
             t_end = time.monotonic() + 20
             while not web_signing() and time.monotonic() < t_end:  # it takes a moment to open
                 time.sleep(0.5)
+            seen = clear = 0
             while web_signing():
+                if self._after_signin:  # one site, for one picture: done once its login page has come and gone
+                    titles = [t for _, t in _signin_windows()]
+                    login = any(LOGIN_PAGE.search(t) for t in titles)
+                    home = any(re.search(r"gemini|chatgpt", t, re.I) for t in titles)  # (a page waiting for a code has any title)
+                    seen, clear = seen or login, clear + 1 if home and not login else 0
+                    if seen and clear >= 3:
+                        web_close_signin()
+                        break
                 time.sleep(1.5)
             print("[browser] sign-in window closed: checking", file=sys.stderr, flush=True)
             msg = self.check_browser()
+            waiting, self._after_signin = self._after_signin, None
+            if waiting and time.monotonic() - waiting[2] < 600:
+                want, key, _ = waiting
+                if signed := key in self.cfg.get("web_signed", []):
+                    self.__dict__.setdefault("_no_pics", {}).clear()
+                self._say("You're signed in. Painting it now" if signed else "Not signed in, so I'll draw it by hand")
+                end = time.monotonic() + 120
+                while time.monotonic() < end and (
+                        (p := self.pending_action) and time.monotonic() - p.get("time", 0) < p.get("ttl", 35.0) or self._msg_for and time.monotonic() - self._msg_for[0] < 45):
+                    time.sleep(0.5)  # she is waiting for a yes or for your words: this isn't them
+                self.pending_action = self._msg_for = None
+                msg = self._agent(want) or ""
+                self._signin_asked = not signed
+                if not msg:
+                    return
             print(f"[browser] {msg}", file=sys.stderr, flush=True)
             self._say(msg)
             if self.voice and self.cfg.get("speak_back", "smart") != "off":
@@ -16987,8 +17320,11 @@ class Tracker:
         try:
             st = {}
             for k in WEB_AI:
-                with contextlib.suppress(Exception):
+                try:
                     web_tab(k)
+                except Exception as e:
+                    if isinstance(e, WebError) and not web_port():
+                        return str(e)  # the browser didn't start, and that is what she says
             t_end = time.monotonic() + 25
             while time.monotonic() < t_end:  # a page is ready once it shows its chat box (or a sign-in button)
                 with contextlib.suppress(Exception):
@@ -16996,8 +17332,6 @@ class Tracker:
                 if st and all(v in ("ready", "guest") for v in st.values()):
                     break
                 time.sleep(1.0)
-        except WebError as e:
-            return str(e)
         finally:
             self.web_checking = False
         signed = [k for k, v in st.items() if v == "ready"]
@@ -17649,6 +17983,7 @@ class Tracker:
         have = {k for k in self.ai_have() if k in WEB_AI and not self._resting(k)}
         order = [last["key"]] if change else [route, "gemini", "chatgpt"]
         free = [k for k in dict.fromkeys(order) if k in have and time.monotonic() > self.__dict__.setdefault("_no_pics", {}).get(k, 0)]
+        need, self._after_signin = [], None  # sites that paint only for your own account; an older picture no longer waits
         for n, key in enumerate(k for k in free for _ in range(2)):  # each twice: Gemini often refuses once and paints the second time
             if time.monotonic() < self._no_pics.get(key, 0):
                 continue
@@ -17657,8 +17992,9 @@ class Tracker:
             job = {"app": key, "t0": time.monotonic(), "cancel": threading.Event(), "sent": text, "hwnd": None, "model": "", "trail": [], "phase": ""}
             self.ai_job, self.painting, self._worked = job, True, True  # the buddy paints at its easel meanwhile
             self._say("Painting it")
-            try:
-                ask = (f"Change that picture: {text}. Keep everything else in it as it is." if change else f"Create an image. What they asked for: \"{text}\". "
+            try:  # "open painting and draw a car": told all of it, Gemini painted a painter at his easel
+                wish = re.sub(r"^(?:(?!\b(?:draw|paint|sketch|make|create|picture|image)\w*).){0,40}?\b(?:open|start|launch|use|go to)\s+(?:up\s+)?(?:my |the |ms |microsoft )*paint(?:ing|er)?(?: app)?\b[\s,.]*(?:(?:and|then|to)\s+)*", "", text, flags=re.I) or text
+                ask = (f"Change that picture: {text}. Keep everything else in it as it is." if change else f"Create an image. What they asked for: \"{wish}\". "
                        + ("" if PICTURE_STYLE.search(t) else "Make it look real: natural light, true proportions, depth and fine detail, like a great photograph or a master's painting. ")
                        + "One wide picture (16:9), no text or watermark in it unless they asked.")
                 data = web_picture(key, ask + " Make it now, without asking anything.", change, job["cancel"], lambda s: self._push_job_step(job, s))
@@ -17667,15 +18003,31 @@ class Tracker:
                 if job["cancel"].is_set() or self.stop_now.is_set():
                     return "Okay, stopped."
                 trace("no picture from", BRAIN_NAMES[key], repr(e)[:200])
+                if isinstance(e, NeedSignIn):
+                    need.append(key)
                 if n % 2 or not WEB_FAIL.search(str(e)):
                     self._no_pics[key] = time.monotonic() + (3600 if re.search(r"limit|tomorrow|quota|sign in|log in|can t|can't|unable", str(e), re.I) else 60)
             finally:
                 self.painting = False
                 if self.ai_job is job:
                     self.ai_job = None
+        if need and not self._signin_asked and (said := self._signin_for(text, need[0])):
+            return said
         if free:
             self._say("I'll draw this one by hand")
         return ""
+
+    def _signin_for(self, text, key):
+        """A picture needs your account there: its sign-in page opens, and once you are in she paints what you asked for."""
+        name = WEB_AI[key]["name"]
+        try:
+            web_signin([WEB_AI[key]["url"]])
+        except Exception as e:
+            trace("the sign-in page didn't open:", repr(e)[:120])
+            return ""
+        self._signin_asked, self._after_signin = True, (text, key, time.monotonic())  # asked once: closed without signing in, she draws by hand
+        self.watch_signin()
+        return f"{name} paints only when you're signed in. Sign in in the window I opened, and I'll paint it right after."
 
     def _show_picture(self, data, text, key):
         """The picture kept in Pictures\\ZEHEN and opened in Paint, in front; the one it replaces is closed (Paint asks if
@@ -17993,6 +18345,54 @@ class Tracker:
             self.voice.follow = self.voice.expects = True
         return said
 
+    def _wa_front(self):
+        """WhatsApp in front: the app, or its own page in a browser; never a window that only mentions it in its title."""
+        mine = lambda h, t: 2 if "whatsapp" in process_exe(h) else process_exe(h) in BROWSERS and bool(WA_PAGE.match(t))
+        best = max(((int(mine(h, t)), -i, h) for i, (h, t) in enumerate(list_windows())), default=(0, 0, 0))
+        if not best[0]:
+            return False
+        focus_window(best[2])
+        time.sleep(0.4)
+        return u32.GetForegroundWindow() == best[2]
+
+    def _wa_again(self, who, num, words=""):
+        """Their chat in front, right before a message goes or a call starts: you may have clicked another one since she read it
+        to you. The box that still holds her words is theirs; otherwise their chat is opened again, and the words with it if its
+        box is empty. False: nothing may be sent."""
+        same = lambda: " ".join((chat_box() or "").split()) == " ".join(words.split())
+        if words and self._wa_front() and same():
+            return True
+        if not who:  # "this chat" has no name to find it by: only the box can tell, if it can be read
+            return self._wa_front() and (not words or chat_box() is None)
+        if not num:
+            if not self._wa_find(who):
+                return False
+            if words and chat_box() == "":
+                self._wa_h = u32.GetForegroundWindow()
+                return self._put_words(words)
+            return True
+
+        def until(ok, secs):
+            end = time.monotonic() + secs
+            while time.monotonic() < end and not self.stop_now.is_set():
+                if self._wa_front() and ok():
+                    return True
+                time.sleep(0.5)
+            return False
+        text = "&text=" + urllib.parse.quote(words) if words else ""
+        try:
+            os.startfile(f"whatsapp://send?phone={num}")
+        except OSError:  # no app here: its page in the browser, opened on that number with the words in the box
+            go_url(f"https://web.whatsapp.com/send?phone={num}{text}")
+            return until(lambda: chat_box() is not None and (not words or same()), 20)
+        time.sleep(1.5)
+        if not until(lambda: chat_box() is not None, 8):  # (WhatsApp was closed: it takes its time)
+            return self._wa_front()  # a version whose box can't be read: the link opened the chat
+        if words and not chat_box():
+            os.startfile(f"whatsapp://send?phone={num}{text}")
+            return until(same, 8)
+        return True  # your own correction in that box stays yours
+
     def _put_words(self, words):
         """The words in the chat's box replaced: only while that chat's window is really in front."""
         h = getattr(self, "_wa_h", None)
@@ -18021,9 +18421,29 @@ class Tracker:
                 time.sleep(0.4)
         return None
 
-    def _hold_send(self, words):
-        """An AI's plan wrote a message and wants to send it: it waits in its box until you say so."""
+    def _hold_call(self, kind, v):
+        """An AI's plan wants to ring someone: your yes first."""
         h = u32.GetForegroundWindow()
+        who = lambda: next((n for k, n, _ in ui_controls() if k == "text box" and re.match(r"(?:type|write) (?:a |your )?message", n.strip(), re.I)), "")
+        was = no_counts(window_text(h)), who()
+        trace("a plan wanted to call, your yes first")
+
+        def call():
+            focus_window(h)
+            time.sleep(0.4)
+            if u32.GetForegroundWindow() != h or (no_counts(window_text(h)), who()) != was:
+                return "Another chat is open there now, so I didn't call."
+            out = str(self._do(kind, v) or "")
+            return f"That didn't work: {out}." if out.startswith(("no ", "invalid", "Sorry", "Action blocked")) else "Calling."
+        self._ready(call, "calling from the chat in front", "Okay, no call.")
+        return "Shall I call from the chat in front? Say call, or cancel."
+
+    def _hold_send(self, words):
+        """An AI's plan wrote a message and wants to send it: it waits in its box until you say so. Another chat in that window
+        by then, or other words in the box, and it isn't sent."""
+        h = u32.GetForegroundWindow()
+        seen = lambda: (no_counts(window_text(h)), chat_box())
+        was = seen()
         trace("a plan wanted to send, your yes first:", words[:80])
 
         def send():
@@ -18031,6 +18451,8 @@ class Tracker:
             time.sleep(0.4)
             if u32.GetForegroundWindow() != h:
                 return "I couldn't get back to the chat, so it's not sent."
+            if seen() != was:
+                return "Something changed in that chat since, so I didn't send it. Look at it, and ask me again."
             send_now()
             return "Sent."
         self._ready(send, "sending the message", "Okay, not sent.")
@@ -18046,6 +18468,8 @@ class Tracker:
             c = {"kind": "wmsg", "msg": m["msg"]}
         if not c:
             return None
+        if here and re.search(r"\b(?:message|msg|type|write|reply) (?:here|in this chat)\b", text, re.I):
+            known = False  # the chat in front of you, whoever you wrote to before
         if known:
             return {**c, "kind": last[2] if c["kind"] == "wmsg" else c["kind"], "who": last[1]}
         if here and c["kind"] == "wmsg":
@@ -18053,6 +18477,16 @@ class Tracker:
         if c["her"] or re.search(r"\bsend\b", text, re.I):
             return {**c, "kind": "whom", "for": c["kind"]}
         return None  # "type a message": for whatever app you are in
+
+    def _new_request(self, text):
+        """A request of its own, and not the words or the answer she is waiting for: a command she knows, or a message, call or
+        reminder that names who or what it is for."""
+        quick = quick_command(text, self.apps)
+        if quick and not any("type" in a for a in quick[1]) or ai_switch(text):
+            return True
+        c, m, book = parse_comm(text) or {}, message_to(text), self.cfg.get("contacts") or {}
+        return bool(c.get("kind") in ("remind", "reminders", "unremind", "hangup", "save", "mail", "meet", "pcall", "sms") or (to_last(text) or {}).get("her") or
+                    any(contact_key(x.get("who", "")) in book for x in (c, m or {})))
 
     def _what_to_say(self, c, who, name):
         self._msg_for = time.monotonic(), {"kind": c["kind"], "who": who}
@@ -18062,16 +18496,25 @@ class Tracker:
 
     def _comm(self, text, c=None):
         """Mail, meetings, WhatsApp and reminders by voice. '' when it's none of them, else what to say."""
-        c = c or (None if (to_last(text) or {}).get("her") else parse_comm(text))  # "send her a message saying hi": not to Saying
+        if not c and not (to_last(text) or {}).get("her"):  # "send her a message saying hi": not to someone called Saying
+            c, m = parse_comm(text), message_to(text)
+            same = not c or c["kind"] in ("wmsg", "wask") and not c.get("write")
+            if m and m["msg"] and self._contact(two := f"{m['who']} {m['msg'].split()[0]}", "phone"):
+                m["who"], m["msg"] = two, m["msg"].partition(" ")[2]  # "message Rahul Sharma hello", and you saved Rahul Sharma
+            if m and same and (m["app"] or self._contact(m["who"], "phone") or m["who"][:1].isupper() and not m["bare"]):
+                c = m  # someone you saved, or WhatsApp named, or a name as the ear writes names
         if not c or c["kind"] in ("wmsg", "sms") and contact_key(c.get("who", "")).split()[:1] and contact_key(c["who"]).split()[0] in MSG_STARTS:
             c = self._to_last(text)
         if not c:
             return ""
         trace("comm", c)
         kind, who = c["kind"], c.get("who", "")
+        if contact_key(who) in ("dead", "ded", "dat") and contact_key(who) not in (self.cfg.get("contacts") or {}):
+            who = "dad"  # "call dad", as the ears often write it
         who = contact_key(who) if contact_key(who) in (self.cfg.get("contacts") or {}) else who  # "my mom": Mom, as you saved her
         name = who[:1].upper() + who[1:]
-        if kind in ("wask", "wchat") and not self._contact(who, "phone") and not re.search(_WA, text, re.I):
+        if kind in ("wask", "wchat") and not self._contact(who, "phone") and (not re.search(_WA, text, re.I) or kind == "wask" and re.search(
+                rf"{_WA} {re.escape(c['who'])}\b", text, re.I)):
             return ""  # "open the Gemini chat", "text size": not a person you know
         if kind == "wask":
             kind = c["kind"] = "wmsg"
@@ -18158,7 +18601,7 @@ class Tracker:
             app = "Outlook" if self.cfg.get("mail") == "outlook" else "Gmail"
 
             def send():
-                if not self._front(r"compose|new message|gmail|outlook|mail", browser=True):
+                if not (self._front(r"^compose\b|new message", browser=True) or self._front(r"compose|gmail|outlook|mail", browser=True)):
                     return f"I couldn't find the email in {app}, so it's not sent. It's still open there."
                 pyautogui.hotkey("ctrl", "enter")
                 return f"Sent to {name}."
@@ -18242,21 +18685,22 @@ class Tracker:
                 return self._what_to_say(c, who, name)
             if kind == "wmsg":
                 def send():
-                    if not self._front(r"whatsapp"):
-                        return "I couldn't find the WhatsApp chat, so it's not sent."
+                    if not self._wa_again(who and (who if num else name), num, c["msg"]):
+                        return f"I couldn't get back to {name}'s chat, so it's not sent."
                     pyautogui.press("enter")
                     return f"Sent to {name}."
                 def put():
-                    if not self._wa_h and self._front(r"whatsapp"):  # opened by number: it is in front by now
-                        self._wa_h = u32.GetForegroundWindow()
+                    if not self._wa_again(who and (who if num else name), num):
+                        return False
+                    self._wa_h = u32.GetForegroundWindow()
                     return self._put_words(c["msg"])
                 self._ready(send, f"sending the message to {name}", "Okay, not sent.")
                 return self._drafted(c, name, put, f"Your WhatsApp message to {name} is ready: {end_said(c['msg'])} Say send it, or cancel.")
             video = bool(c.get("video"))
 
             def call():
-                if not self._front(r"whatsapp"):
-                    return "I couldn't find WhatsApp, so I didn't call."
+                if not self._wa_again(who if num else name, num):
+                    return f"I couldn't get back to {name}'s chat, so I didn't call."
                 time.sleep(0.6)
                 # the chat's own call button, by its exact name: a fuzzy match would hit the sidebar's "Calls" tab
                 want = re.compile(r"(?:start )?video call" if video else r"(?:start )?(?:voice |audio )?call", re.I)
@@ -18328,18 +18772,26 @@ class Tracker:
         return ""
 
 
-    def _remind(self, rest, before=""):
-        start, _, left = parse_when(rest)
+    def _ask_remind(self, rest, needs, question):
+        """The half of a reminder she still needs: your next words are it ("What should I remind you about?" went to Gemini)."""
+        self._msg_for = time.monotonic(), {"kind": "remind", "rest": rest, "needs": needs}
+        if self.voice:
+            self.voice.follow = self.voice.expects = True
+        return question
+
+    def _remind(self, rest, before="", asked=False, when=None):
+        start, _, left = parse_when(rest, soon=True)
+        start = when or start
         task = re.sub(r"^(?:(?:to|that|about|of|for)\s+)+", "", left).strip(" ,.")  # "for tomorrow at 9 to pay": "for to"
         if not start:
-            return "When should I remind you? Say a time, like at 5 pm or in 10 minutes."
-        if not task and len(before.split()) >= 2:  # what you said before "remind me" is what to remember
+            return self._ask_remind(rest, "time", "When should I remind you? Say a time, like at 5 pm or in 10 minutes.")
+        if not task and (len(before.split()) >= 2 or asked and before):  # what you said before "remind me" is what to remember
             task = before
             self.cfg.setdefault("reminders", []).append({"at": start.timestamp(), "text": task})
             save_config(self.cfg)
             return f"Okay, at {start.strftime('%I:%M %p').lstrip('0')} I'll remind you: {task}."
         if not task:
-            return "What should I remind you about?"
+            return self._ask_remind(rest, "task", "What should I remind you about?")
         self.cfg.setdefault("reminders", []).append({"at": start.timestamp(), "text": task})
         save_config(self.cfg)
         day = "" if start.date() == datetime.date.today() else " on " + start.strftime("%A")
@@ -28177,7 +28629,7 @@ GOLDEN_ROUTES = json.loads(r"""{
     "stop": {"yes_no": "no"},
     "stop scrolling": {"quick": ["Stopped scrolling", [{"autoscroll": "off"}]], "yes_no": "no"},
     "okay stop it": {},
-    "never mind": {},
+    "never mind": {"yes_no": "no"},
     "shut up": {},
     "keep scrolling": {"quick": ["Scrolling down till you say stop", [{"autoscroll": "down"}]]},
     "stop music": {"quick": ["Media: stop music", [{"media": "playpause"}]], "yes_no": "no"},
@@ -28521,7 +28973,9 @@ def _selftest_golden_safety():
           "shutdown /p"], ["shutdown /a", "Get-ComputerInfo"]),
         (["Stop-Process -Name notepad", "taskkill /im notepad.exe /f", "taskkill.exe /pid 4242", "kill 4242",
           "spps -Name notepad", "Get-Process notepad | kill", "(Get-Process notepad).Kill()"],
-         ["Get-Process", "Start-Process notepad", "Write-Output 'killed it'"])]
+         ["Get-Process", "Start-Process notepad", "Write-Output 'killed it'"]),
+        (["$m.Send()", "Send-MailMessage -To a@b.c -Subject x", "$c = New-Object Net.Mail.SmtpClient('x')", "$w.SendKeys('{ENTER}')", "[Windows.Forms.SendKeys]::SendWait('hi~')"],
+         ["(New-Object Net.NetworkInformation.Ping).Send('google.com')", "$w.SendKeys([char]173)", "Get-Content sent.txt"])]
     assert len(examples) == len(patterns), "every new pattern needs its examples here"
     for (verdict, pat, why), (hits, misses) in zip(patterns, examples):
         for cmd in hits:  # the first pattern that matches decides, and a blocked one wins over a confirm
@@ -29526,7 +29980,17 @@ def selftest():
         {"role": "user", "content": "hi"}]
     gem, groq = {"llm": {"api_key": "AIza" + "x" * 30}}, {"llm": {"api_key": "gsk_" + "x" * 30}}
     assert vision_ok(gem) and vision_ok(groq) and not vision_ok({}) and not vision_ok({**gem, "vision": False})
-    assert cloud_ears(groq) and not cloud_ears(gem) and not cloud_ears({}) and cloud_ears({"llm": {"api_key": "sk-proj-" + "x" * 40}})
+    assert cloud_ears(groq, True) and not cloud_ears(gem, True) and not cloud_ears({}, True) and cloud_ears({"llm": {"api_key": "sk-proj-" + "x" * 40}}, True)
+    real_tiny = tiny_ready
+    try:  # her own ears first, in every language you may speak; the service only when they can't, or you chose it
+        globals()["tiny_ready"] = lambda lang: lang == "en"
+        assert own_ears(groq) and not cloud_ears(groq) and cloud_ears({**groq, "ear": "cloud"}) and cloud_ears({**groq, "hindi": True})
+        globals()["tiny_ready"] = lambda lang: True
+        assert not cloud_ears({**groq, "hindi": True}) and not cloud_ears({**groq, "language": "hi"})
+        globals()["tiny_ready"] = lambda lang: False
+        assert cloud_ears(groq) and not own_ears({})
+    finally:
+        globals()["tiny_ready"] = real_tiny
     assert not vision_ok({"llm": {**groq["llm"], "vision": False}}) and not vision_ok({**groq, "vision": False})
     assert _has_image([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}])
     assert not _has_image([{"role": "user", "content": "hi"}])
@@ -29635,6 +30099,12 @@ def selftest():
     assert not CLEAR_DRAWING.fullmatch("delete the sun") and not CLEAR_DRAWING.fullmatch("remove the tree from the painting")
     now = datetime.datetime(2026, 12, 17, 22, 30)  # a Thursday night
     assert parse_when("tomorrow at 4 pm for 30 minutes", now)[:2] == (datetime.datetime(2026, 12, 18, 16, 0), 30)
+    assert parse_when("at 9 in the morning", now.replace(hour=14), True)[0] == datetime.datetime(2026, 12, 18, 9, 0) and parse_when("at 8 at night", now.replace(hour=14))[0].hour == 20
+    assert parse_when("at 10", now.replace(hour=14))[0] == datetime.datetime(2026, 12, 18, 10, 0)  # a meeting: not ten at night
+    assert [clock_words(x) for x in ("9:45", "nine forty five", "Five o'clock.", "10 minutes", "at 5 pm", "9 in the morning", "nine pm")] == [
+        "at 9:45", "at 9:45", "at 5", "in 10 minutes", "at 5 pm", "at 9 in the morning", "at 9 pm"]
+    assert parse_when("at 9:45", now.replace(hour=21, minute=42), True)[0] == datetime.datetime(2026, 12, 17, 21, 45) and parse_when("tonight at 11", now)[0].hour == 23
+    assert parse_when("at 9", now.replace(hour=7))[0] == datetime.datetime(2026, 12, 17, 9, 0) and parse_when("at 9", now)[0] == datetime.datetime(2026, 12, 18, 9, 0)
     assert parse_when("at 4", now)[0] == datetime.datetime(2026, 12, 18, 16, 0)  # 4 pm, and today's is gone
     assert parse_when("in 10 minutes to stretch", now) == (datetime.datetime(2026, 12, 17, 22, 40), None, "to stretch")
     assert parse_when("on monday at 9:30 am", now)[0] == datetime.datetime(2026, 12, 21, 9, 30)

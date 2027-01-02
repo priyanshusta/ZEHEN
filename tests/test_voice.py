@@ -21,7 +21,7 @@ TMP = pathlib.Path(tempfile.mkdtemp(prefix="zehen-test-"))
 CLIPS = pathlib.Path(tempfile.gettempdir()) / "zehen-test-clips"  # her own voice engine makes them once
 z.keep_out(TMP)  # never your own settings, memory or voice samples
 z.CONFIG, REAL_DATA, z.save_config = TMP / "c.json", z.DATA, lambda cfg, plain=False: None
-z.whisper = lambda cfg, pcm: ""  # no cloud
+REAL_WHISPER, z.whisper = z.whisper, lambda cfg, pcm, spare=False: ""  # no cloud
 engine = z.tts_engine
 
 
@@ -250,6 +250,109 @@ def test_an_ear_that_hears_nothing_is_believed():
         say("Scroll down.", tap=True)
         assert got == ["scroll down"]  # a plain command the small ear is good at still works
         assert not say("A lot of them are going there on Sunday.", tap=False) and got == ["scroll down"]  # the TV, while she waits
+    finally:
+        z.hear_local = real
+
+
+def test_a_dead_internet_never_keeps_her_waiting():
+    """A Groq key and no internet: Windows looks an address up for 12 s. Her own ears hear you first, so nothing is asked."""
+    import socket
+    import urllib.error
+    key, looked = {"llm": {"api_key": "gsk_" + "x" * 30, "base_url": "https://api.groq.com/openai/v1"}}, []
+    real_look, real_hear = socket.getaddrinfo, z.hear_local
+
+    def dead(*a, **k):
+        looked.append(a[0])
+        time.sleep(12)
+        raise socket.gaierror(11001, "getaddrinfo failed")
+    socket.getaddrinfo, z.whisper = dead, REAL_WHISPER
+    try:
+        assert z.own_ears(key)
+        card, got = SoundCard(mic("Mic")), []
+        v = ears(card, lambda t: got.append((t, time.monotonic())) or "", **key)
+        until(lambda: v.state == "idle")
+        card.say("Hey Zehen, open the calculator.", gap=3)
+        until(lambda: len(card.pcm) < 3 * 32000, 10)
+        spoken = time.monotonic()  # your last word is out
+        until(lambda: got, 6, "kept waiting")
+        took = got[0][1] - spoken
+        assert "calculator" in got[0][0] and took < 3 and not looked, (got, took, looked)
+        t = time.monotonic()  # a brain that is asked gives up after 4 s, and at once the next time
+        for limit in (4.8, 0.5):
+            try:
+                z.http_post("https://api.groq.com/openai/v1/x", b"{}", {}, 20) if not z.net_down("https://api.groq.com/") else None
+                assert limit == 0.5
+            except urllib.error.URLError:
+                assert limit == 4.8
+            assert time.monotonic() - t < limit, time.monotonic() - t
+            t = time.monotonic()
+        z._NET_DOWN.clear()
+        asked = []  # her own ears broken: then the service may hear you
+        z.hear_local, z.whisper = (lambda *a, **k: 1 / 0), lambda cfg, pcm, spare=False: asked.append(spare) or ("Open the calculator." if spare else "")
+        v.listen_now()
+        until(lambda: v.state == "listening", 5)
+        card.say("Open the calculator.", gap=2)
+        until(lambda: len(got) == 2, 10, "the spare was never asked")
+        assert asked == [False, True], asked
+        return f"heard {took:.1f} s after the last word"
+    finally:
+        socket.getaddrinfo, z.hear_local, z.whisper = real_look, real_hear, lambda cfg, pcm, spare=False: ""
+        z._NET_DOWN.clear()
+
+
+def test_her_own_ear_wakes_her():
+    """Five real "Hey Jarvis": the name spotter heard one, her English ear all five. With every older wake check deaf, the ear
+    alone still wakes her, for a lone call and for one with the request in the same breath; talk doesn't."""
+    real = z.KeywordWake.feed, z.Voice._heard_wake, z.Voice._dtw_wake_pcm
+    z.KeywordWake.feed, z.Voice._heard_wake = lambda self, *a, **k: False, lambda self, *a: False
+    z.Voice._dtw_wake_pcm = lambda self, pcm: (False, None)
+    try:
+        for phrase, name in (("hey jarvis", "Hey Jarvis"), ("", "Hey Zehen")):
+            card, got = SoundCard(mic("Mic")), []
+            v = ears(card, lambda t: got.append(t) or "", **({"wake_phrase": phrase} if phrase else {}))
+            until(lambda: v.state == "idle")
+            card.say("The meeting is on Tuesday.", "Seven people are coming from Delhi.", gap=1.5)
+            until(lambda: not card.pcm, 15)
+            time.sleep(1.5)
+            assert not got and v.state == "idle", (name, got)
+            card.say(f"{name}, open the calculator.", gap=2)
+            until(lambda: got, 12, "deaf to: " + name)
+            assert "calculator" in got[0], got
+            until(lambda: v.state == "idle", 5)
+            card.say(f"{name}.", gap=0.1)
+            until(lambda: v.state == "listening" or len(got) > 1, 12, "deaf to a lone " + name)
+            v.go.clear()
+            card.say("What time is it?", gap=2)
+            until(lambda: len(got) == 2, 12, "the request after the name was lost")
+            assert "time" in got[1] and not v.alts, (got, v.alts)  # a sentence she heard is hers: the small ear's version is not tried
+    finally:
+        z.KeywordWake.feed, z.Voice._heard_wake, z.Voice._dtw_wake_pcm = real
+        z.set_wake("Hey Zehen")
+
+
+def test_what_is_not_for_her():
+    """Sister is "behen" in Hindi, a hum is no word, and a guess from noise never presses a key."""
+    for said, mine in (("Hey Zehene, find the best phones", True), ("Jay Zehene open it", True), ("My behen is coming home.", False), ("Mary Behen Arahai High.", False),
+                       ("Hey Jane, where are you", False), ("The hen laid an egg", False)):
+        assert z.ear_calls(said) == mine, said
+    assert z.name_after("हे ज़हीन आज मौसम कैसा है.") == ("आज मौसम कैसा है.", True) and not z.name_after("मेरी बहन आ रही है।")[1]
+    card, got = SoundCard(mic("Mic")), []
+    v = ears(card, lambda t: got.append(t) or "")
+    until(lambda: v.state == "idle")
+    real, tries, says = z.hear_local, [], [""]
+    z.hear_local = lambda *a, **k: tries.append(1) or says[0]
+    try:
+        for said, heard, want, asked in (("Press enter.", "", [], True), ("Press enter.", "", [], False), ("Scroll down.", "", ["scroll down"], False),
+                                         ("Play music now.", "Play Beyonc\u00e9", ["scroll down"], True), ("Play music now.", "Play Beyonc\u00e9", ["scroll down", "Play Beyonc\u00e9"], False)):
+            says[0], n, before = heard, len(tries), len(v.said)
+            until(lambda: v.state in ("idle", "listening"), 10)
+            if v.state == "idle":
+                v.listen_now()
+            until(lambda: v.state == "listening", 8, "not listening: " + said)
+            card.say(said, gap=2)
+            until(lambda: len(tries) > n, 15, "never heard: " + said)
+            time.sleep(0.8)
+            assert got == want and ("say that again" in " ".join(v.said[before:])) == asked, (said, heard, got, v.said[before:])
     finally:
         z.hear_local = real
 

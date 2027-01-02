@@ -100,9 +100,9 @@ def test_a_key_only_goes_to_its_own_service():
         assert not z.verify_key(key)["ok"] and not SAID, key
     assert z.provider_of("sk-" + "a" * 20 + "T3BlbkFJ" + "a" * 20) == "OpenAI"  # OpenAI's old keys carry its mark
     assert z.llm_endpoint({"llm": {"api_key": "sk-" + "a" * 32}}) is None  # saved without its service: not sent on
-    assert z.cloud_ears({"llm": {"api_key": "gsk_x", "base_url": "https://api.groq.com/openai/v1"}})
+    assert z.cloud_ears({"llm": {"api_key": "gsk_x", "base_url": "https://api.groq.com/openai/v1"}}, spare=True)
     for name in ("Claude", "DeepSeek", "Grok", "Gemini"):  # and your voice goes only to a service that hears
-        assert not z.cloud_ears({"llm": {"api_key": KEYS[name], "provider": name}})
+        assert not z.cloud_ears({"llm": {"api_key": KEYS[name], "provider": name}}, spare=True)
 
 
 def test_each_service_gets_the_request_it_takes():

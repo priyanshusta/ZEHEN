@@ -9,6 +9,7 @@ from fake_desktop import Desk, Win, install, z
 
 KEY = {"llm": {"api_key": "gsk_" + "x" * 30}}
 ASKED = []  # (who, prompt) in the order they were asked
+REAL_PICTURE = z.web_picture
 
 
 def tracker(cfg, web=lambda key, prompt: "Hello from the web.", have=("gemini",), local=False):
@@ -113,7 +114,7 @@ def test_a_real_picture():
         t = tracker({"ai_route": "gemini", "browser": True})
         said = ask(t, "open paint and make a beautiful realistic house with a garden")
         assert "open in Paint" in said and opened[0][0] == "mspaint.exe" and "house-garden" in opened[0][1] and not ASKED, (said, opened)
-        assert asked[0][:2] == ("gemini", False) and "look real" in asked[0][2]
+        assert asked[0][:2] == ("gemini", False) and "look real" in asked[0][2] and '"make a beautiful realistic house with a garden"' in asked[0][2]
         assert len(list((z.DATA / "Pictures/ZEHEN").glob("*.png"))) == 1
         ask(t, "make it night time with warm lights in the windows")  # another window is in front
         assert asked[1][:2] == ("gemini", True) and len(opened) == 2 and not ASKED, (asked, ASKED)
@@ -122,6 +123,11 @@ def test_a_real_picture():
         for words in ("draw a circle", "draw a flowchart of a login", "how do I draw a cat"):
             n = len(asked)
             assert t._picture(words) == "" and len(asked) == n, words
+        for words, wish in (("Draw a cat and start painting now", "Draw a cat and start painting now"), ("Draw a dog and open paint please", "Draw a dog and open paint please"),
+                            ("can you please open up painting and draw a car", "draw a car"), ("use paint to draw a dog", "draw a dog")):
+            t._pic = None  # a new one
+            t._picture(words)
+            assert f'"{wish}"' in asked[-1][2], (words, asked[-1][2][:120])
         t = tracker({"ai_route": "chatgpt", "browser": True}, have=("chatgpt", "gemini"))
         ask(t, "paint a lion")
         assert [a[0] for a in asked[-2:]] == ["chatgpt", "gemini"]  # out of pictures there: the other one
@@ -129,6 +135,96 @@ def test_a_real_picture():
         assert t._picture("paint a lion") == ""
     finally:
         z.subprocess = real
+
+
+def test_a_picture_waits_for_you_to_sign_in():
+    """Signed out, Gemini makes no pictures: it is seen at once, its sign-in page opens, and after it she paints what you
+    asked for. Closed without signing in, she draws it herself, and a closed browser ends the wait."""
+    real = {k: getattr(z, k) for k in ("web_picture", "web_signin", "web_signing", "_signin_windows", "web_close_signin", "web_eval", "_web_stop", "web_awake")}
+    nap, z.time.sleep = z.time.sleep, lambda s: nap(min(s, 0.01))
+    try:
+        for signs_in in (True, False):
+            state, asked, opened, closed_by_her = {"open": False, "in": False, "looks": 0}, [], [], []
+
+            def paint(key, prompt, *a, **k):
+                asked.append(key)
+                if not state["in"]:
+                    raise z.NeedSignIn("Sign in to Gemini for pictures.")
+                return b"picture"
+
+            def windows():  # Gemini, then Google's login page, then Gemini again
+                state["looks"] += 1
+                if not signs_in and state["looks"] > 4:
+                    state["open"] = False
+                return [(9, "Sign in - Google Accounts" if 2 <= state["looks"] <= 4 else "Google Gemini")]
+
+            def close():
+                closed_by_her.append(1)
+                state.update({"open": False, "in": True})
+            z.web_picture, z._signin_windows, z.web_close_signin = paint, windows, close
+            z.web_signin, z.web_signing = lambda urls: (opened.append(urls), state.update(open=True)), lambda: state["open"]
+            t = tracker({"ai_route": "gemini", "browser": True})
+            t._show_picture = lambda data, text, key: "Here it is, open in Paint: " + text
+            t.check_browser = lambda: (t.cfg.update(web_signed=["gemini"] if state["in"] else []), "Connected.")[1]
+            said = ask(t, "can you open paint and paint a car")
+            assert "Sign in in the window" in said and opened == [["https://gemini.google.com/app"]], (said, opened)
+            if signs_in:
+                assert asked == ["gemini", "gemini"] and closed_by_her and any("open in Paint" in s and "car" in s for s in t.spoken), (asked, t.spoken)
+            else:
+                assert asked[0] == "gemini" and not closed_by_her and len(opened) == 1 and "by hand" in " ".join(t.shown), (asked, t.shown)
+        # another site signed in is not this one: no false "You're signed in", no second window; "never mind" ends it; the pages
+        # between (a code from your mail) don't close the window on you
+        for how in ("other site", "never mind", "code page"):
+            state, opened, asked, shut = {"open": False, "in": False, "looks": 0}, [], [], []
+
+            def paint(key, prompt, *a, **k):
+                asked.append(key)
+                if key == "chatgpt":
+                    raise z.WebError("You've reached your limit for images.")
+                raise z.NeedSignIn("Sign in to Gemini for pictures.")
+
+            def windows():
+                state["looks"] += 1
+                if state["looks"] > 14:
+                    state["open"] = False
+                return [(9, "Sign in - Google Accounts" if state["looks"] < 3 else "Check your inbox - OpenAI" if how == "code page" else "Sign in - Google Accounts")]
+            z.web_picture, z._signin_windows, z.web_close_signin = paint, windows, lambda: shut.append(1)
+            z.web_signin, z.web_signing = lambda urls: (opened.append(urls), state.update(open=True)), lambda: state["open"]
+            t = tracker({"ai_route": "gemini", "browser": True}, have=("gemini", "chatgpt"))
+            t.check_browser = lambda: (t.cfg.update(web_signed=["chatgpt"]), "Connected.")[1]
+            before = set(threading.enumerate())
+            assert "Sign in in the window" in t._agent("paint a car")
+            if how == "never mind":
+                assert t._agent("never mind") == "Okay, stopped."
+            end = time.monotonic() + 6
+            while set(threading.enumerate()) - before and time.monotonic() < end:
+                nap(0.02)
+            assert len(opened) == 1 and not shut and not t._after_signin and not any("You're signed in" in s for s in t.shown), (how, opened, shut, t.shown)
+            assert any("by hand" in s for s in t.shown) == (how != "never mind"), (how, t.shown)
+        z.web_picture = REAL_PICTURE  # the real one: signed out is said at once, a closed browser ends it
+        z.web_send = lambda *a, **k: {"port": 1, "page": {}, "before": 0}
+        z._web_stop, z.web_awake = lambda *a: None, lambda *a: z.contextlib.nullcontext()
+        z.web_eval = lambda port, page, js, timeout=0: ".guest" in js
+        for site in z.WEB_AI:  # every one of them
+            try:
+                z.web_picture(site, "a car", timeout=5)
+                raise AssertionError("signed out, and she waited")
+            except z.NeedSignIn as e:
+                assert z.WEB_AI[site]["name"] in str(e)
+
+        def gone(port, page, js, timeout=0):
+            raise ConnectionRefusedError("closed")
+        z.web_eval = gone
+        for site in z.WEB_AI:
+            try:
+                z.web_picture(site, "a car", timeout=60)
+                raise AssertionError("no browser, and she waited")
+            except z.WebError as e:
+                assert "closed" in str(e)
+    finally:
+        z.time.sleep = nap
+        for k, f in real.items():
+            setattr(z, k, f)
 
 
 def test_two_brains():

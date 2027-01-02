@@ -2,6 +2,40 @@
 
 All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.com), versions: [SemVer](https://semver.org).
 
+## [0.6.2] - 2027-01-02
+
+### Added
+- Two listeners for her name, as phones and smart speakers have: the small name spotter and now her English ear as well. Of five
+  real "Hey Jarvis" the spotter heard one and the ear all five; none of it leaves the PC. 33 minutes of other talk woke her not once.
+- A picture needs your own Gemini or ChatGPT account: signed out, she opens that sign-in page and paints what you asked for as
+  soon as you are in. "Never mind" ends it.
+- Messages in your own words: "Can you open my WhatsApp and message to my mom? How are you?", "send good morning to mom",
+  "mom ko message karo", "call mom back", "message Rahul Sharma ...", and a dozen more ways.
+
+### Changed
+- Her own ears hear you first, always. With a Groq key she used to ask Groq first, and with no internet that took 12 s and
+  lost the request: now it is half a second. Groq is the spare where TinyASR can't run, or first with `"ear": "cloud"`.
+
+### Fixed
+- WhatsApp calls: the call button was never found, because WhatsApp is a page in a Windows frame that answered with an error
+  after 12 s. Its page is read itself now, in 0.1 s. The same goes for other apps built like it.
+- **Only a real yes sends.** "Yes, but wait", "yeah no", "call her" or "save it" counted as a yes to whatever was waiting.
+  What she doesn't understand is asked again.
+- **A message goes to the person she named**, even when you clicked another chat before you said "send it". Theirs is opened
+  again first, and what you wrote elsewhere stays yours.
+- An AI working in a chat or mail app can't send, post or ring by any other name for the button either.
+- "Don't call mom", "should I message mom" and "WhatsApp kholo" are no message and no call; "send PDF to Rahul" isn't one that
+  reads "PDF"; "send mail to Priya" is an email again.
+- A new command after "What should I say to Mom?" is that command, not the message.
+- "Painting it" no longer stays for minutes when Gemini or ChatGPT is signed out, or when you close her browser.
+- "What screen can you see" was taken for "watch screen" and searched YouTube: a sentence she heard is hers, and the small wake
+  ear's version counts only for a word or three.
+- With no internet, a brain that can't be reached is given up after 3 to 4 s instead of 12 to 30.
+- "Remind me at 9:45." "What should I remind you about?" Your answer is the reminder now; it went to an AI and nothing was saved.
+  And "at 9:45", said at 9:42 in the evening, is in three minutes, not tomorrow morning.
+- Her own voice in the room, a hum, and "behen" (sister) no longer wake her or count as words, and with Hindi on her name is heard
+  in every way her Hindi ear writes it.
+
 ## [0.6.1] - 2027-01-02
 
 ### Added

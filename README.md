@@ -6,7 +6,9 @@
 
 **The free, open-source J.A.R.V.I.S. for Windows 10 and 11. ZEHEN is not just a voice assistant: it is a J.A.R.V.I.S.-style AI agent that runs your whole PC. It opens apps and files, clicks, types, fills forms, reads your screen, knows the shortcuts of 46 apps, writes code and draws, step by step until the job is done. Ask by voice ("Hey Zehen", in English, Hindi or Hinglish), let Claude, Codex, Cursor or Antigravity drive it over MCP, or point with your hands. It runs on the Claude, Antigravity, ChatGPT or Gemini you already use, a free key, or fully offline: no API key needed.**
 
-**New in 0.6.1: she hears you far better.** New ears (TinyASR) make half the mistakes with real English speakers, cope with people talking nearby, and make Hindi and Hinglish really work. "Message her I'll be late" now just works, and nothing is ever sent without your yes.
+**New in 0.6.2: she wakes when you call, and only your yes sends.** Two listeners for her name, WhatsApp calls that find their button, messages in your own words, and a check of the right person right before anything goes.
+
+**From 0.6.1: she hears you far better.** New ears (TinyASR) make half the mistakes with real English speakers, cope with people talking nearby, and make Hindi and Hinglish really work. "Message her I'll be late" now just works, and nothing is ever sent without your yes.
 
 **From 0.6.0: say it, and it's done.** Real pictures in Paint, whole 3D scenes with people and animations in Blender, complete coding projects (folder, code, run, result) and messages she writes, reads back and sends only when you say so. Two brains to pick: Gemini or ChatGPT in the browser for quick things, Antigravity or Claude for big jobs, no API key needed. Her wake name is learned in three tries. Full list in the [changelog](CHANGELOG.md).
 
@@ -193,7 +195,7 @@ After ZEHEN greets you, say **"Zehen"** at the start of a phrase followed by a p
 ### How a Request Executes
 
 1. **Wake.** Say `"Hey Zehen"`, or a wake name you choose in **Settings › Wake word** (`"Hey Jarvis"`, or a single word like `"Hello"`): it is heard by an on-device keyword spotter that knows how the name can sound, English and Indian accents included (for a name of your own she works that out by herself, in the background), and you can go straight on to the request (`"Hello, open WhatsApp"`). It works untrained, and much better once she has three samples of *your* voice: she compares how they sound, so it doesn't matter how a recogniser would spell the name. In our tests with computer voices she heard more than 8 of 10 untrained calls in a normal room; from far away, teach her your voice, and with a TV on tap **Right Ctrl** instead. The pill shows the name to say, big (`SAY "HEY JARVIS"`). A name only counts at the start of what you say, so ordinary conversation (`"say hello to everyone"`, `"that is insane"`) does not wake it: in testing, 1 false wake in 180 sentences with `"Hello"` as the name.
-2. **Hear.** Your request is transcribed on your PC by TinyASR, about 0.1 s after you stop, in English, Hindi or Hinglish. It is told your open window and app names, so terms like `"Jupyter"` stay accurate. A mumble gets "Sorry, say that again?" instead of a guessed action. If you use a Groq key, Groq's Whisper endpoint is used automatically, and the PC's own Whisper stays on disk as a spare (about 1.1 GB less memory) until the cloud one fails. Vosk serves as a backup transcript to recover common mishearings (`"like"` → `"click"`).
+2. **Hear.** Your request is transcribed on your PC by TinyASR, about 0.1 s after you stop, in English, Hindi or Hinglish. It is told your open window and app names, so terms like `"Jupyter"` stay accurate. A mumble gets "Sorry, say that again?" instead of a guessed action. Your voice stays on your PC, even with a Groq key: Groq's Whisper hears you only where TinyASR can't run, or if you ask for it with `"ear": "cloud"`. Vosk serves as a backup transcript to recover common mishearings (`"like"` → `"click"`).
 3. **Plan.** The language model first writes down what you actually mean (what "this" or "the first one" refers to, what a mishearing probably was), shown on the HUD while it works, then responds with strict JSON actions; anything outside the supported action schema is discarded.
 4. **Act.** Opens apps, focuses windows or browser tabs by name, opens URLs, runs web searches, types text, triggers keyboard shortcuts, adjusts volume/media, clicks UI elements by accessible name, and executes PowerShell.
 5. **Look.** PowerShell stdout and accessible UI control lists are fed back to the model so it can verify progress and continue, round after round, until every part of the request is done (up to 8 rounds).
@@ -349,7 +351,7 @@ Open the HUD panel → **Add key** → pick a service in the dropdown. Each one 
 | Service | Get it | Free? | The catch |
 |---|---|---|---|
 | **Ollama** (open source, [github.com/ollama/ollama](https://github.com/ollama/ollama)) | [ollama.com/download](https://ollama.com/download), then `ollama pull qwen3:4b` | Free forever, on your PC | Needs a PC strong enough for the model you pull. No key: pick **Ollama** and press Verify, ZEHEN uses the model you pulled |
-| **Groq** | [console.groq.com/keys](https://console.groq.com/keys) | Free tier, no card | Daily request limits; also gives ZEHEN Groq's Whisper hearing |
+| **Groq** | [console.groq.com/keys](https://console.groq.com/keys) | Free tier, no card | Daily request limits; also a spare ear where TinyASR can't run |
 | **Gemini** | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | Free tier, no card | Google may use free-tier prompts to improve its products. Can see your screen |
 | **OpenRouter** | [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys) | Free `:free` models | A small number of free requests per day |
 | **NVIDIA** | [build.nvidia.com/settings/api-keys](https://build.nvidia.com/settings/api-keys) | Free to prototype | About 40 requests/minute, phone verification, for trying rather than business use |
@@ -430,7 +432,7 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 | `wake_threshold` | `0.5` | How sure the trained "Hey Zehen" detector must be (raise to `0.6`–`0.7` for fewer false wakes) |
 | `wake_phrase` | `"Hey Zehen"` | Your own wake phrase: set it in **Settings › Wake word › CHANGE**, then say it three times |
 | `wake` | `["zane"]` | Extra wake spellings for the older Vosk check |
-| `ear` | TinyASR | Her English ear; `"whisper"` hears everything with Whisper instead |
+| `ear` | TinyASR | Her English ear; `"whisper"` hears everything with Whisper instead, `"cloud"` asks Groq or OpenAI first (with your key) |
 | `stt_model` | `"base.en"` | The Whisper English model (`tiny.en` for speed, `small.en` at 480 MB for higher accuracy) |
 | `voice_name` | `"af_heart"` | Kokoro voice (`af_bella`, `af_nicole`, `af_sarah`, `af_sky`, `bf_emma`) |
 | `screen` | `true` | Set to `false` so ZEHEN never reads your screen |
@@ -443,7 +445,7 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 ## Privacy &amp; Security
 
 - **Zero camera persistence:** Frames are processed strictly in RAM and discarded immediately. Video is never displayed, saved, or uploaded.
-- **Local wake word:** Microphone audio is buffered only on your machine and only transcribed after the wake word fires. Audio leaves your PC only if you supply a Groq key (using Groq Whisper).
+- **Local wake word:** Microphone audio is buffered only on your machine and only transcribed after the wake word fires. Audio leaves your PC only if you have a Groq or OpenAI key and either TinyASR can't run there or you chose `"ear": "cloud"`.
 - **Offline or BYO LLM:** With the local Qwen3 1.7B model (or a local Ollama/LM Studio server via `llm`), zero data leaves your computer. With cloud keys, requests and active window names are sent only to your chosen provider.
 - **Screen only when asked:** Visible text is read on your PC with Windows OCR, and only for requests about the screen. It goes to your cloud provider only when you use a cloud key; a screenshot is sent only to vision-capable keys (Gemini, OpenAI) and never with `"vision": false`. With the offline brain nothing leaves your PC.
 - **Keys locked to your Windows account:** API keys in `.zehen.json` are encrypted with Windows' own data protection (DPAPI), so a copy of the file is no use on another PC or account. No accounts, telemetry, analytics, or ads exist anywhere in ZEHEN.
@@ -455,7 +457,7 @@ Report vulnerabilities or review full security guidelines in [SECURITY.md](SECUR
 | Resource | Requirement / Typical Usage |
 |---|---|
 | **OS** | Windows 10 or Windows 11 (x64) |
-| **Memory** | About 0.1 GB RAM when idle and up to ~0.6 GB while hearing and speaking (her voice and ear unload after five idle minutes); the offline brain runs in a process of its own and is freed after three idle minutes; with a Groq or OpenAI key the PC's own ears stay unloaded until the cloud one fails, and hand tracking loads only with the camera |
+| **Memory** | About 0.1 GB RAM when idle and up to ~0.6 GB while hearing and speaking (her voice and ear unload after five idle minutes); the offline brain runs in a process of its own and is freed after three idle minutes; hand tracking loads only with the camera |
 | **Disk** | ~0.3 GB base models (+1.1 GB optional offline Qwen3 1.7B model) |
 | **CPU** | Any modern laptop CPU — runs at native camera frame rate (~33 ms loop) without a GPU |
 | **Network** | First-run dependency/model download and optional cloud LLM inference |

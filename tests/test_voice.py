@@ -160,6 +160,7 @@ def test_your_chosen_microphone_by_name():
     assert card.opened == ["USB Mic"] and v.cfg["mic_device"] == "USB Mic, MME"
     card.real.pop(1)  # unplugged: Windows' own meanwhile, your choice kept
     until(lambda: card.opened[-1] == "Webcam", 20, card.opened)
+    until(lambda: v.state == "idle", 5, "not listening again")  # it opens first, and listens a moment later
     assert v.mic_away == "USB Mic, MME" and v.state == "idle" and v.cfg["mic_device"] == "USB Mic, MME"
     card.real.append(mic("USB Mic"))
     v.new_mic = True  # picked again in Settings
@@ -218,6 +219,39 @@ def test_nothing_you_dictate_is_lost():
         z.hear_local = slow
         v.keep = lambda: False
         v.paused = lambda: True
+
+
+def test_an_ear_that_hears_nothing_is_believed():
+    """Her ear writes nothing for noise; the small wake ear always guesses. Its guess is never a request, and never a yes."""
+    card, got = SoundCard(mic("Mic")), []
+
+    def answer(text):
+        got.append(text)
+        v.expects = True  # as after "Say send it, or cancel": she listens on without her name
+        return ""
+    v = ears(card, answer)
+    until(lambda: v.state == "idle")
+    real, tries = z.hear_local, []
+    assert isinstance(z.ear_engine(), z.TinyEar)
+
+    def say(words, tap):
+        n, before = len(tries), len(v.said)
+        if tap:
+            v.listen_now()
+        until(lambda: v.state == "listening", 8, "not listening: " + words)
+        card.say(words, gap=2)
+        until(lambda: len(tries) > n, 15, "never heard: " + words)
+        time.sleep(0.8)
+        return "say that again" in " ".join(v.said[before:])
+    z.hear_local = lambda *a, **k: tries.append(1) or ""
+    try:
+        assert say("Send it.", tap=True) and not got  # you tapped to talk: asked again, nothing sent
+        assert not say("Send it.", tap=False) and not got  # once only
+        say("Scroll down.", tap=True)
+        assert got == ["scroll down"]  # a plain command the small ear is good at still works
+        assert not say("A lot of them are going there on Sunday.", tap=False) and got == ["scroll down"]  # the TV, while she waits
+    finally:
+        z.hear_local = real
 
 
 def test_stop_is_heard_while_she_works():

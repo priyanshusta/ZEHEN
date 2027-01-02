@@ -40,7 +40,7 @@
         "ZEHEN Jarvis for Windows",
         "Open-source alternative to OpenAI Skydive"
       ],
-      "softwareVersion": "0.6.0",
+      "softwareVersion": "0.6.1",
       "datePublished": "2026-10-19",
       "dateModified": "2026-12-21",
       "alternativeHeadline": "Open-source alternative to OpenAI Skydive: a real J.A.R.V.I.S. that runs your whole Windows PC",
@@ -71,7 +71,7 @@
         "Everyday commands in any phrasing: search YouTube, Amazon or GitHub, open a blank Excel sheet or Word document, open Settings pages, set timers and reminders, draft email and WhatsApp messages",
         "Hands big jobs to ChatGPT or Gemini in your signed-in browser, as well as the Claude and Google Antigravity desktop apps",
         "Screen awareness: reads the front window, your selection and all visible text on-device, and clicks any words it can see",
-        "English, Hindi and Hinglish speech recognition, offline with Moonshine and Whisper or online with Groq",
+        "English, Hindi and Hinglish speech recognition, offline with TinyASR or online with Groq",
         "MCP server: Claude, Antigravity, Codex, Cursor, Kiro and VS Code can use ZEHEN's 47 tools to open apps, type, click, fill forms, read the screen, draw and run PowerShell on your PC, connected in one click",
         "Draws what you ask in Paint or Excalidraw",
         "Smart speak back: answers questions out loud, does tasks quietly",
@@ -197,7 +197,7 @@
           "name": "Does ZEHEN work offline with a local LLM or Ollama?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-to-text (Moonshine and faster-whisper), neural TTS (Kokoro 82M), and planning via the built-in 1.1 GB Qwen3 1.7B model all run offline. You can also point the llm config at any local OpenAI-compatible server such as Ollama or LM Studio."
+            "text": "Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-to-text (TinyASR), neural TTS (Kokoro 82M), and planning via the built-in 1.1 GB Qwen3 1.7B model all run offline. You can also point the llm config at any local OpenAI-compatible server such as Ollama or LM Studio."
           }
         },
         {
@@ -600,7 +600,7 @@
 
   <header class="hero">
     <div>
-      <div class="tag in d1">System online · v0.6.0</div>
+      <div class="tag in d1">System online · v0.6.1</div>
       <h1 class="in d2"><small>Free and open source · Windows 10 and 11</small>A real J.A.R.V.I.S.<span>for your whole&nbsp;PC.</span></h1>
       <p class="lede in d3">Not just a voice assistant. ZEHEN is an AI agent that <b>runs your whole Windows PC</b>: apps, files, clicks, typing, forms, your screen, code and drawings, step by step until the job is done. Free and open source, on the <b>Claude</b> or <b>Antigravity</b> plan you already have, or fully offline.</p>
       <div class="cta in d4">
@@ -809,7 +809,7 @@ env = { PYTHONPATH = "C:\\Users\\you\\AppData\\Local\\ZEHEN" }</pre>
     </div>
     <div class="term" id="term" aria-live="polite"></div>
     <div class="loop">
-      <div class="step"><h3>Hear</h3><p>Your own wake name, then Moonshine (~0.1 s) in English, Whisper for Hindi and Hinglish.</p></div>
+      <div class="step"><h3>Hear</h3><p>Your own wake name, then TinyASR (~0.1 s) in English, Hindi or Hinglish.</p></div>
       <div class="step"><h3>Plan</h3><p>Structured JSON action loop with built-in schema safety.</p></div>
       <div class="step"><h3>Act</h3><p>Windows UI Automation, OCR clicks, apps, and PowerShell.</p></div>
       <div class="step"><h3>Say</h3><p>Offline Kokoro 82M voice reads replies and listens for follow-ups.</p></div>
@@ -873,7 +873,7 @@ cd ZEHEN
       <details id="no-new-sub"><summary>Do I need to buy a new AI subscription or API key to use ZEHEN?</summary><p>No. ZEHEN is free and open-source and runs directly on the Claude or Google Antigravity desktop subscription you already pay for—no API key and no second subscription needed. Without either plan, it also works offline with its built-in Qwen3 model, local Ollama, or optional free-tier API keys.</p></details>
       <details><summary>Is ZEHEN a free, open-source Tony Stark / J.A.R.V.I.S. for Windows?</summary><p>Yes. ZEHEN is open source under AGPL-3.0, completely free with no paid tier or account, and inspired by Tony Stark's J.A.R.V.I.S. and holographic HUD. It runs your whole PC: ask by voice, let your AI app drive it over MCP, or move the cursor with hand gestures through your webcam, with local or cloud AI planning.</p></details>
       <details><summary>Can I control my computer as a webcam virtual mouse without gloves or Leap Motion?</summary><p>Yes. ZEHEN uses MediaPipe to track 21 landmarks per hand from any standard laptop or USB webcam and drives the real Windows mouse cursor, clicks, dragging, scrolling, zoom, app switching, and air-writing. No gloves, IR sensors, or depth cameras are required.</p></details>
-      <details><summary>Does ZEHEN work offline with a local LLM or Ollama?</summary><p>Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-to-text (Moonshine and <code>faster-whisper</code>), neural TTS (Kokoro 82M), and planning via the built-in 1.1 GB Qwen3 1.7B model all run offline. You can also point the <code>llm</code> config at any local OpenAI-compatible server such as Ollama or LM Studio.</p></details>
+      <details><summary>Does ZEHEN work offline with a local LLM or Ollama?</summary><p>Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-to-text (TinyASR), neural TTS (Kokoro 82M), and planning via the built-in 1.1 GB Qwen3 1.7B model all run offline. You can also point the <code>llm</code> config at any local OpenAI-compatible server such as Ollama or LM Studio.</p></details>
       <details><summary>Can ZEHEN see my screen?</summary><p>Yes, when you ask about it. For requests like &quot;what's on my screen&quot;, &quot;summarise this page&quot; or &quot;explain this error&quot;, ZEHEN reads the front window's title, your selected text and the visible text (Windows' built-in OCR, offline, about a quarter of a second) and gives them to the assistant. With a Gemini or OpenAI key it also sends a screenshot so the model can see layout and images. &quot;Click on Download now&quot; finds the words on screen even in pictures or apps with no accessible names. Turn it off with &quot;screen&quot;: false, or keep pictures local with &quot;vision&quot;: false.</p></details>
 <details><summary>Does ZEHEN understand Hindi and Hinglish?</summary><p>Yes, when you turn it on (Settings › Hindi, or say “turn on Hindi”); English is the default. English is heard in about half a second; when you speak Hindi or Hinglish, ZEHEN hears it again with a multilingual Whisper model on your PC (about 2 seconds on a laptop) and writes it in Devanagari. With a free Groq key it hears both languages online. Set &quot;language&quot; to &quot;en&quot; if you only speak English.</p></details>
       <details><summary>Can ZEHEN draw?</summary><p>Yes. Say &quot;draw a clock&quot; or &quot;ask Claude to draw a cat&quot;. The drawing is planned as simple shapes and ZEHEN draws it stroke by stroke in Paint, or pastes it into an Excalidraw tab as real shapes, instantly.</p></details>

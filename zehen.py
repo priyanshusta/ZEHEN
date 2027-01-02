@@ -33,6 +33,7 @@ import copy
 import faulthandler
 import functools
 import gc
+import gzip
 import json
 import math
 import operator
@@ -60,7 +61,7 @@ from pathlib import Path
 from tkinter import messagebox
 from types import SimpleNamespace
 sys.coinit_flags = 0  # COM threads join the shared apartment (comtypes reads this when first imported): see uia_thread
-VERSION = "0.6.0"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
+VERSION = "0.6.1"  # bump this and push: GitHub builds ZEHEN-Setup.exe, and installed copies update themselves
 
 # --- MCP bridge (python zehen.py --mcp). Claude Desktop, Claude Code, Antigravity, Cursor and VS Code start it and talk
 # JSON-RPC to it over stdin/stdout. It is plain standard library, so it idles at a few MB: it carries each job to the
@@ -2388,7 +2389,7 @@ Never reply with just "Done": say what you did ("Opened Spotify."). Never add fi
 ACTION is an object with exactly one key:
 {"open_app": "<app name>"}  {"focus_window": "<part of an open window's title>"}  {"open_url": "https://..."}
 {"search_web": "<query>"}  {"type": "<text the user asked you to write into an app>"}  {"press": "<key or combo like ctrl+t or win+d; several in a row: alt, n, p>"}
-{"send": ""} sends what was typed: presses the app's own Send button (any chat or mail app), else Enter
+{"send": ""} sends what was typed: presses the app's own Send button (any chat or mail app), else Enter. To a person it waits for the user's yes: she asks, so make it your last step
 {"window": "max"|"min"|"close"}  {"volume": "up"|"down"|"mute"|"0" to "100"}  {"media": "playpause"|"nexttrack"|"prevtrack"}
 {"timer": "start <seconds>"|"status"|"cancel"} a timer that rings
 {"open_folder": "desktop"|"downloads"|"documents"|"pictures"|"music"|"videos"}
@@ -2812,9 +2813,140 @@ EAR_DIR = DATA / "moonshine-base-en"
 EAR_FILES = ["encoder_model.ort", "decoder_model_merged.ort", "tokens.txt"]
 _ear, _ear_used, _ear_lock = None, 0.0, threading.Lock()
 
+# Her ears since January 2027: TinyASR (Telegram, Apache-2.0), one small model per language group. Measured against the
+# ears above on the same recordings: 100 real English speakers 7% of words wrong against Moonshine's 14%, 100 real Hindi
+# ones 10% against Whisper small's 58%, Hinglish key words 90% right against 12%; English commands the same (3%), a
+# quarter of the CPU and of the memory, nothing written for silence, a fan or music. Moonshine and Whisper stand in when
+# it can't load (a PC without AVX, a blocked DLL, no download). tinyasr.dll is Telegram's own code built as it is, at
+# commit 82df8aa of github.com/dkaraush/tinyasr, for x86_64-pc-windows-msvc with RUSTFLAGS="-C target-feature=+crt-static":
+#   cargo rustc --release --features c-api --lib --crate-type cdylib --target x86_64-pc-windows-msvc
+TINY_DIR = DATA / "tinyasr"
+TINY_URL = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/688bb321efd4609a4ff1378647faba0a6ce4e48e/models/%s.gz"
+TINY_DLL_URL = "https://github.com/priyanshusta/ZEHEN/releases/download/v0.6.1/tinyasr.dll"
+TINY_SHA = {"tinyasr.dll": "0f964042772fdf4e8af06c3c3d107a70753a0d0fdf38339c07b17aa0711167ed",  # the others: of the .gz
+            "silero_vad.onnx": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+            "en-ru-uk.tzf": "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+            "hi-mr-ur.tzf": "e3e961db0dfb0fc7508b70015280a1e7aae97d5a458840ca08b7d475e59a94ed",
+            "tinylid.bin": "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876"}
+TINY_FILES = {"en": ("tinyasr.dll", "silero_vad.onnx", "en-ru-uk.tzf"),
+              "hi": ("tinyasr.dll", "silero_vad.onnx", "hi-mr-ur.tzf", "tinylid.bin")}  # tinylid: Hindi or English?
+_tiny_lib, _tiny_off = None, False  # off: this PC can't run it, so the older ears hear
+
+
+def tiny_ready(lang):
+    """TinyASR can hear this language here: downloaded, and nothing on this PC stands in its way."""
+    return not _tiny_off and all((TINY_DIR / f).exists() for f in TINY_FILES[lang])
+
+
+def fetch_tiny(lang, note=lambda s, frac=None: None):
+    """What TinyASR needs for a language (about 35 MB), each file checked against its SHA-256 and written whole."""
+    if _tiny_off or sys.platform != "win32" or not ctypes.windll.kernel32.IsProcessorFeaturePresent(39):  # 39: AVX
+        raise RuntimeError("TinyASR can't run on this PC")
+    TINY_DIR.mkdir(parents=True, exist_ok=True)
+    for name in TINY_FILES[lang]:
+        if (TINY_DIR / name).exists():
+            continue
+        dll, got = name.endswith(".dll"), TINY_DIR / (name + ".get")
+        try:
+            fetch(TINY_DLL_URL if dll else TINY_URL % name, got, progress=lambda d, n: note(
+                f"Hearing {d / 1e6:.0f}/{n / 1e6:.0f} MB", d / n if n else None))
+            data = got.read_bytes()
+            if hashlib.sha256(data).hexdigest() != TINY_SHA[name]:
+                raise RuntimeError("The hearing download didn't match the release")
+            got.write_bytes(data if dll else gzip.decompress(data))
+            got.replace(TINY_DIR / name)
+        finally:
+            got.unlink(missing_ok=True)
+    tiny_lib()
+
+
+def tiny_lib():
+    """tinyasr.dll, loaded once. Windows may refuse it (Smart App Control): then the older ears hear, and keep doing so."""
+    global _tiny_lib, _tiny_off
+    if _tiny_lib is None:
+        try:
+            lib, ptr, text, size = ctypes.CDLL(str(TINY_DIR / "tinyasr.dll")), ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t
+            pcm = ctypes.POINTER(ctypes.c_float)
+            for name, back, takes in (
+                    ("tinyasr_load_file", ptr, (text, text, text, size)), ("tinyasr_free", None, (ptr,)),
+                    ("tinyasr_set_threads", None, (ptr, ctypes.c_uint32)),
+                    ("tinyasr_file_new", ptr, (ptr, text, ctypes.c_uint32, text, size)), ("tinyasr_file_free", None, (ptr,)),
+                    ("tinyasr_file_set_context", None, (ptr, text, text, text, ctypes.c_float)),
+                    ("tinyasr_file_push", None, (ptr, pcm, size)), ("tinyasr_file_finish", None, (ptr,)),
+                    ("tinyasr_file_next", text, (ptr,)), ("tinylid_load", ptr, (text, size)), ("tinylid_free", None, (ptr,)),
+                    ("tinylid_set_vad", ctypes.c_int32, (ptr, text, size)),
+                    ("tinylid_detect", ctypes.c_int32, (ptr, pcm, size, text, text, size, pcm))):
+                fn = getattr(lib, name)
+                fn.restype, fn.argtypes = back, takes
+            _tiny_lib = lib
+        except (OSError, AttributeError) as e:
+            _tiny_off = True
+            trace("TinyASR can't load here, the older ears hear:", repr(e)[:120])
+            raise
+    return _tiny_lib
+
+
+def _pcm32(x):
+    x = np.ascontiguousarray(x, np.float32)
+    return x, x.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+
+
+class TinyEar:
+    """One TinyASR model (about 60 MB of memory, 0.3 s to load). Call it with 16 kHz float audio for the text."""
+
+    def __init__(self, lang):
+        self.lib, self.lang, self.m, self.lid = tiny_lib(), lang, None, None
+        err, vad = ctypes.create_string_buffer(512), TINY_DIR / "silero_vad.onnx"
+        self.m = self.lib.tinyasr_load_file(os.fsencode(TINY_DIR / TINY_FILES[lang][2]), os.fsencode(vad), err, 512)
+        if not self.m:
+            raise RuntimeError("TinyASR: " + err.value.decode("utf-8", "replace"))
+        self.lib.tinyasr_set_threads(self.m, min(4, physical_cores()))
+        if lang == "hi":
+            model, v = (TINY_DIR / "tinylid.bin").read_bytes(), vad.read_bytes()
+            self.lid = self.lib.tinylid_load(model, len(model))
+            self.lib.tinylid_set_vad(self.lid, v, len(v))
+
+    def __call__(self, x, names=""):
+        """names: app, people and window names it should know how to spell."""
+        err = ctypes.create_string_buffer(512)
+        f = self.lib.tinyasr_file_new(self.m, self.lang.encode(), 0, err, 512)
+        if not f:
+            raise RuntimeError("TinyASR: " + err.value.decode("utf-8", "replace"))
+        try:
+            if names:
+                self.lib.tinyasr_file_set_context(f, names.replace("\0", " ").encode("utf-8", "ignore"), None, None, 0.0)
+            quiet = np.zeros(4800, np.float32)  # a breath of silence either side: a word cut at the edge is heard whole
+            x, p = _pcm32(np.concatenate([quiet, x, quiet]))
+            self.lib.tinyasr_file_push(f, p, len(x))
+            self.lib.tinyasr_file_finish(f)
+            out = ""
+            while (words := self.lib.tinyasr_file_next(f)) is not None:
+                for w in json.loads(words):
+                    out += ("" if w.get("join") or not out else " ") + w["text"]
+            return out.strip()
+        finally:
+            self.lib.tinyasr_file_free(f)
+
+    def tongue(self, x):
+        """("en" or "hi", how sure 0..1) of what is spoken, or ("", 0.0) when nobody speaks."""
+        x, p = _pcm32(x)
+        code, sure = ctypes.create_string_buffer(32), ctypes.c_float()
+        got = self.lib.tinylid_detect(self.lid, p, len(x), b"en,hi", code, 32, ctypes.byref(sure))
+        return (code.value.decode(), sure.value) if got == 1 else ("", 0.0)
+
+    def __del__(self):
+        if getattr(self, "m", None):
+            self.lib.tinyasr_free(self.m)
+        if getattr(self, "lid", None):
+            self.lib.tinylid_free(self.lid)
+
 
 def fetch_ear(note=lambda s, frac=None: None):
-    """Moonshine (111 MB download, 135 MB kept)."""
+    """TinyASR's English (33 MB); where that can't be, Moonshine (111 MB download, 135 MB kept)."""
+    try:
+        return fetch_tiny("en", note)
+    except Exception as e:
+        trace("no TinyASR, Moonshine instead:", repr(e)[:120])
     fetch_tar(EAR_URL, EAR_SHA, EAR_DIR, EAR_FILES, "Hearing", note)
 
 
@@ -2852,14 +2984,19 @@ def ears_agree(text, rough):
 
 
 def quick_ear(cfg):
-    """Moonshine hears the next request: it is wanted and downloaded (until then Whisper hears, never a wait)."""
-    return moonshine_wanted(cfg) and all((EAR_DIR / f).exists() for f in EAR_FILES)
+    """Her own English ear hears the next request: wanted and downloaded (until then Whisper hears, never a wait)."""
+    return moonshine_wanted(cfg) and (tiny_ready("en") or all((EAR_DIR / f).exists() for f in EAR_FILES))
 
 
 def ear_engine():
     global _ear, _ear_used
     with _ear_lock:
         _ear_used = time.monotonic()
+        if tiny_ready("en") and not isinstance(_ear, TinyEar):  # also when it has just arrived and Moonshine is awake
+            try:
+                _ear = TinyEar("en")
+            except Exception as e:
+                trace("TinyASR couldn't load:", repr(e)[:120])
         if _ear is None:
             import sherpa_onnx
             m = lambda f: str(EAR_DIR / f)  # noqa: E731
@@ -2870,21 +3007,26 @@ def ear_engine():
 
 
 def local_ear(cfg, note=lambda s, frac=None: None):
-    """Load the ears hear_local will use (while you are still talking): Moonshine, and Whisper when Hindi may come
-    or Moonshine can't load."""
+    """Load the ears hear_local will use (while you are still talking): her own, and Whisper when Hindi may come
+    or hers can't load."""
     ear = None
     if quick_ear(cfg):
         try:
             ear = ear_engine()
         except Exception as e:
-            trace("Moonshine couldn't load, Whisper hears instead:", repr(e)[:120])
+            trace("Her own ear couldn't load, Whisper hears instead:", repr(e)[:120])
+    if ear is not None and maybe_hindi(cfg) and tiny_ready("hi"):
+        stt_hindi()
+        return ear
     return stt_engine(cfg, note) if ear is None or maybe_hindi(cfg) else ear
 
 
-def moonshine_text(x):
-    """What Moonshine heard in 16 kHz float audio. It puts quotation marks round what it takes for a quote: typed
-    out, the marks would go in too, so they are left off."""
+def ear_text(x, names=""):
+    """What her English ear heard in 16 kHz float audio (names: how your apps and windows are spelled). Moonshine puts
+    quotation marks round what it takes for a quote: typed out, the marks would go in too, so they are left off."""
     rec = ear_engine()
+    if isinstance(rec, TinyEar):
+        return rec(x, names)
     st = rec.create_stream()
     st.accept_waveform(16000, x)
     rec.decode_stream(st)
@@ -2895,7 +3037,8 @@ def _selftest_ear():
     """Which ear hears, Moonshine's quotes left off, and a release archive checked and unpacked whole."""
     import tarfile
     import tempfile
-    real = {k: globals()[k] for k in ("hindi_ready", "ear_engine", "fetch")}
+    real = {k: globals()[k] for k in ("hindi_ready", "ear_engine", "fetch", "tiny_ready", "ear_text", "stt_hindi", "TINY_DIR", "TINY_SHA",
+                                      "_tiny_lib", "_tiny_off", "tiny_lib")}
     try:
         globals()["hindi_ready"] = lambda: False
         assert moonshine_wanted({}) and moonshine_wanted({"language": "en"}) and not maybe_hindi({})
@@ -2918,7 +3061,7 @@ def _selftest_ear():
             def decode_stream(self, st):
                 pass
         globals()["ear_engine"] = Rec
-        assert moonshine_text(np.zeros(16000, np.float32)) == "Open Notepad and type Hello."
+        assert ear_text(np.zeros(16000, np.float32)) == "Open Notepad and type Hello."
         with tempfile.TemporaryDirectory() as tmp:
             src, folder = Path(tmp) / "src.tar.bz2", Path(tmp) / "model"
             with tarfile.open(src, "w:bz2") as t:
@@ -2936,6 +3079,44 @@ def _selftest_ear():
             fetch_tar("u", sha, folder, ["tokens.txt", "enc.ort"], "Test")
             assert sorted(f.name for f in folder.iterdir()) == ["enc.ort", "tokens.txt"]  # only what it needs
             assert (folder / "enc.ort").read_bytes() == b"x" * 100 and not list(Path(tmp).glob("model.tar.bz2"))
+            # TinyASR: each file checked and unpacked whole, a wrong one refused, and a PC that can't load it says so once
+            if sys.platform == "win32" and ctypes.windll.kernel32.IsProcessorFeaturePresent(39):
+                sent = {n: b"not a dll" if n.endswith(".dll") else gzip.compress(n.encode()) for n in TINY_SHA}
+                globals().update(TINY_DIR=Path(tmp) / "tiny", _tiny_lib=None, _tiny_off=False, tiny_lib=lambda: None,
+                                 TINY_SHA={n: hashlib.sha256(d).hexdigest() for n, d in sent.items()},
+                                 fetch=lambda url, dest, progress=None: dest.write_bytes(sent[dest.name.removesuffix(".get")]))
+                fetch_tiny("en")
+                assert tiny_ready("en") and not tiny_ready("hi") and (TINY_DIR / "en-ru-uk.tzf").read_bytes() == b"en-ru-uk.tzf"
+                sent["hi-mr-ur.tzf"] = b"damaged"
+                try:
+                    fetch_tiny("hi")
+                    raise AssertionError("a hearing download that doesn't match must be refused")
+                except RuntimeError:
+                    assert not tiny_ready("hi") and not list(TINY_DIR.glob("*.get"))
+                globals()["tiny_lib"] = real["tiny_lib"]
+                try:
+                    tiny_lib()
+                    raise AssertionError("that was no DLL")
+                except OSError:
+                    assert _tiny_off and not tiny_ready("en")  # the older ears hear from now on
+
+        # Hindi on: English only when the wake ear agrees or it plainly sounds like it, otherwise her Hindi ear
+        class Hindi(TinyEar):
+            def __init__(self, tongue):
+                self.said = tongue
+
+            def __call__(self, x, names=""):
+                return "नोटपैड खोलो"
+
+            def tongue(self, x):
+                return self.said
+        globals().update(hindi_ready=lambda: True, tiny_ready=lambda lang: True, ear_text=lambda x, names="": "Open Notepad.")
+        talk, on = (np.ones(16000, np.int16) * 900).tobytes(), {"hindi": True}
+        for tongue, rough, want in ((("hi", 0.9), None, "नोटपैड खोलो"), (("en", 0.1), None, "नोटपैड खोलो"), (("en", 0.9), None, "Open Notepad."),
+                                    (("hi", 0.9), sure, "Open Notepad."), (("", 0.0), None, "Open Notepad.")):
+            globals()["stt_hindi"] = lambda t=tongue: Hindi(t)
+            assert hear_local(on, talk, (), rough) == want, (tongue, rough)
+        assert hear_local({"language": "hi"}, talk) == "नोटपैड खोलो" and hear_local({}, talk) == "Open Notepad."
     finally:
         globals().update(real)
 
@@ -2957,22 +3138,29 @@ def stt_engine(cfg, note=lambda s, frac=None: None):
 # Measured on this pipeline: English, even with an Indian accent, scores above -0.31; Hindi scores below -0.48. Only
 # then does the multilingual "small" model (480 MB, ~1.5 s on a laptop CPU) hear it again, so English stays at 0.5 s.
 STT_HINDI = "small"
+TONGUE_SURE = 0.5  # English only when tinylid is at least this sure: below it, Hinglish (measured on 476 commands)
 HINDI_DOUBT = -0.42  # below it, not sure it was English: the multilingual model decides and hears it again
 _stt_hi, _stt_hi_used, _stt_hi_lock, _stt_hi_fetching = None, 0.0, threading.Lock(), False
 
 
 def hindi_ready():
-    return all((DATA / ("whisper-" + STT_HINDI) / f).exists() for f in WHISPER_FILES)
+    return tiny_ready("hi") or all((DATA / ("whisper-" + STT_HINDI) / f).exists() for f in WHISPER_FILES)
 
 
 def fetch_hindi_ear(note=lambda s, frac=None: None):
-    """Download the Hindi ear once, in the background, after the app has started (never in the installer)."""
+    """Download the Hindi ear once, in the background, after the app has started (never in the installer): TinyASR's
+    (36 MB), or where that can't be, Whisper's (480 MB)."""
     global _stt_hi_fetching
-    if hindi_ready() or _stt_hi_fetching:
+    if tiny_ready("hi") or _stt_hi_fetching:
         return
     _stt_hi_fetching = True
     try:
-        fetch_whisper(STT_HINDI, note, "Hindi hearing")
+        try:
+            fetch_tiny("hi", note)
+        except Exception as e:
+            trace("no TinyASR for Hindi, Whisper instead:", repr(e)[:120])
+            if not hindi_ready():
+                fetch_whisper(STT_HINDI, note, "Hindi hearing")
         note("")
     except Exception:
         pass  # offline or no space: English hearing still works, she tries again next start
@@ -2984,6 +3172,11 @@ def stt_hindi(note=lambda s, frac=None: None):
     global _stt_hi, _stt_hi_used
     with _stt_hi_lock:
         _stt_hi_used = time.monotonic()
+        if tiny_ready("hi") and not isinstance(_stt_hi, TinyEar):
+            try:
+                _stt_hi = TinyEar("hi")
+            except Exception as e:
+                trace("TinyASR's Hindi couldn't load:", repr(e)[:120])
         if _stt_hi is None:
             _stt_hi = _whisper_class(note)(str(DATA / ("whisper-" + STT_HINDI)), device="cpu", compute_type="int8",
                                            cpu_threads=min(4, os.cpu_count() or 2))
@@ -3681,22 +3874,40 @@ def hear_local(cfg, pcm, hints=(), rough=None):
     lang = lang_of(cfg)
     opts = dict(beam_size=2, temperature=0, without_timestamps=True, vad_filter=False, condition_on_previous_text=False)
     join = lambda segs: " ".join(g.text.strip() for g in segs if g.no_speech_prob < 0.65 and g.avg_logprob > -1.35).strip()
+    # TinyASR: her name, the people you saved and your apps, spelled as you know them ("open mom chat" was "Mount Jet")
+    people = [n.title() for n in list(cfg.get("contacts") or {})[:12]]
+    spell = ", ".join([wake_name(), *people, names])
     if lang == "hi" and hindi_ready():
+        if isinstance(hm := stt_hindi(), TinyEar):
+            return hm(x, spell)
         return join(stt_hindi().transcribe(x, language="hi", initial_prompt="ज़ेहेन, यूट्यूब खोलो। " + names, **opts)[0])
     hi = maybe_hindi(cfg)
+    if hi and quick_ear(cfg) and tiny_ready("hi"):
+        try:  # English when the wake ear heard the same English, or it plainly sounds like it; else the Hindi ear, which
+            text = ear_text(x, spell)  # hears Hinglish too and writes its English words in English letters
+            if not ears_agree(text, rough):
+                hm = stt_hindi()
+                tongue, sure = hm.tongue(x)
+                if tongue == "hi" or tongue == "en" and sure < TONGUE_SURE:
+                    return hm(x, spell)
+            return text
+        except Exception as e:
+            trace("TinyASR failed, Whisper hears it:", repr(e)[:120])
     sure = bool(rough) and sum(c for _, c in rough) / len(rough) >= 0.9  # (else ears_agree can't pass: no need to ask)
     if quick_ear(cfg) and (not hi or sure):
         try:
-            text = moonshine_text(x)
+            text = ear_text(x, spell)
             if not hi or ears_agree(text, rough):
                 return text
         except Exception as e:
-            trace("Moonshine failed, Whisper hears it:", repr(e)[:120])
+            trace("Her own ear failed, Whisper hears it:", repr(e)[:120])
     segs = list(stt_engine(cfg).transcribe(x, language="en", initial_prompt=prompt, **opts)[0])
     worst = min((g.avg_logprob for g in segs), default=0.0)
     if lang != "auto" or worst >= HINDI_DOUBT or not hindi_ready():
         return join(segs)
-    hm = stt_hindi()  # the multilingual model decides English or Hindi first: unclear English stays English
+    if isinstance(hm := stt_hindi(), TinyEar):  # Whisper hears your English by your own choice, and this isn't English
+        return hm(x, spell)
+    # the multilingual model decides English or Hindi first: unclear English stays English
     d = dict(hm.detect_language(audio=x)[2])
     hindi = d.get("hi", 0) + d.get("ur", 0)
     pick = "hi" if hindi > d.get("en", 0) and hindi >= 0.5 else "en"  # noise is "a little Hindi": stays English
@@ -5562,6 +5773,33 @@ def split_send(words):
 
 
 SEND_BUTTON = re.compile(r"(?:send|send message|send now|send reply|submit|post|reply|tweet)(?:\s*[\u202a(].*)?", re.I)
+
+
+CHAT_EXES = ("whatsapp", "telegram", "signal", "phoneexperiencehost", "slack", "discord", "teams", "messenger", "viber", "wechat", "outlook", "olk")
+CHAT_PAGES = re.compile(r"whatsapp|telegram|messenger|instagram|gmail|outlook|slack|discord|\bteams\b|linkedin|google chat|google messages", re.I)
+
+
+def chat_front():
+    """Is a chat or mail app, or its page, in front? What is sent there reaches a person."""
+    h = u32.GetForegroundWindow()
+    exe = process_exe(h).lower()
+    return any(x in exe for x in CHAT_EXES) or exe in BROWSERS and bool(CHAT_PAGES.search(window_text(h)))
+
+
+def in_search_box():
+    """Is the cursor in a search box? Enter there finds a chat; anywhere else in a chat app it sends."""
+    import uiautomation as auto
+    with contextlib.suppress(Exception), uia_thread():
+        return "search" in (auto.GetFocusedControl().Name or "").lower()
+    return False
+
+
+def sends_message(kind, v):
+    """Would this step of an AI's plan send a message to someone? Only your own yes does that (see _hold_send)."""
+    enter = kind == "press" and any("enter" in keys or "return" in keys for keys in key_steps(v) or [])
+    label = _SOM_MAP.get(int(re.sub(r"\D", "", str(v)) or -1), {}).get("name", "") if kind == "click_id" else str(v)
+    button = kind in ("click", "click_text", "click_id") and SEND_BUTTON.fullmatch(label.strip())
+    return bool(kind == "send" or enter or button) and chat_front() and not (enter and in_search_box())
 
 
 def send_now():
@@ -7770,6 +8008,12 @@ COMMS = [  # (kind, pattern): matched whole, on what you said (wake words alread
     ("sms", rf"(?:send )?(?:an? )?(?:message|text|msg) (?:to )?(?P<who>[\w ]{{1,30}}?) (?:by|via|as|through|on) (?:an? )?(?:sms|{_PHONE}){_THEN}(?P<msg>.+)"),
     ("wcall", rf"(?:open {_WA},? (?:and |then )?)?(?P<video>video )?call (?P<who>[\w ]{{1,30}}?)(?: on {_WA})?"),
     ("wcall", rf"(?:{_WA}|make a {_WA}) (?P<video>video )?call (?:to )?(?P<who>[\w ]{{1,30}}?)"),
+    # "open mom's chat": only for someone whose number is saved, or when you say WhatsApp (see _comm)
+    ("wask", rf"(?:message|msg|text|{_WA}) (?P<who>(?:my )?[a-z]+)(?: on {_WA})?"),  # "message mom": the words come next
+    ("wask", rf"(?:(?:can|could|will|would) you )?(?:please )?(?:send|say|write) (?:this |it )?to (?P<who>(?:my )?[a-z]+)(?: on {_WA})?[?,.:]*\s+(?:saying |that )?(?P<msg>.+)"),
+    ("wask", rf"(?:(?:can|could|will|would) you )?(?:please )?(?:send|say) (?P<msg>(?!(?:an?|the|my|this|that|it|these|some|e-?mail|photo|file|message|msg)\b).+?) to (?P<who>(?:my )?[a-z]+)(?: on {_WA})?"),
+    ("wchat", rf"(?:open {_WA},? (?:and |then )?)?(?:open|show)(?: me)? (?:the |my )?(?:{_WA} )?chat (?:with|of) (?P<who>[\w ]{{1,30}}?)(?: (?:on|in) {_WA})?"),
+    ("wchat", rf"(?:open {_WA},? (?:and |then )?)?(?:open|show)(?: me)? (?P<who>[\w ]{{1,30}}?)(?:'s|s)? (?:{_WA} )?chat(?: (?:on|in) {_WA})?"),
     ("wmsg", rf"(?:open {_WA},? (?:and |then )?)?send (?:an? )?(?:{_WA} )?(?:message|text|msg) to (?P<who>(?:my )?[a-z]+)(?: on {_WA})?"),
     ("wmsg", rf"(?:send |open {_WA},? (?:and |then )?send )?(?:a )?(?:{_WA} )?(?:message|text|msg)\s+(?:to )?(?P<who>[\w ]{{1,30}}?)\s+on {_WA}{_THEN}?(?P<msg>.+)"),
     ("wmsg", rf"(?:send |open {_WA},? (?:and |then )?send )?(?:a )?(?:{_WA} )?(?:message|text|msg) (?:to )?(?P<who>[\w ]{{1,30}}?)(?: on {_WA})?{_THEN}(?P<msg>.+)"),
@@ -7798,6 +8042,51 @@ NOT_WHO = {"me", "it", "this", "that", "back", "him", "her", "them", "us", "you"
            "my", "the", "a", "an"}
 # said after the message itself: "message mom that I'll be late, and make it sweet"
 STYLE_TAIL = re.compile(r"[,.]?\s+(?:and |but |please )*(?:make|keep|write|say) it (?P<how>(?!to\b|on\b|at\b)[\w ,']{3,60})$", re.I)
+
+
+# Said to whoever you were just writing to or calling: "message her I'm late", "type a message, how are you", "call her"
+_HER = r"(?:her|him|them)"
+_MSG = rf"(?:{_WA} )?(?:message|msg|massage)"
+_WORDS = r"(?:[,:.?!]*\s+(?:saying |that says |that |to say )?(?P<msg>(?!(?:to|for|box|in) ).+))?"
+TO_LAST = [re.compile(rx, re.I) for rx in (
+    rf"(?P<call>(?:video )?call) {_HER}(?: (?:now|back|again|on {_WA}))*",
+    rf"(?:{_WA}|message|msg|text|tell) (?:to )?(?P<her>{_HER})(?: on {_WA})?(?:[,:.?!]*\s+(?:saying |that says |that |to say |to )?(?P<msg>.+))?",
+    rf"(?:send|type|write|draft|drop|give) (?P<her>{_HER}) (?:an? |the )?{_HOW}(?:{_MSG}|text)(?: on {_WA})?{_WORDS}",
+    rf"(?:send|type|write|draft|drop) (?:an? |the |this |my )?{_HOW}{_MSG}(?: (?:to|for) (?P<her>{_HER})| here| in (?:this|the|her|his|their) chat)*{_WORDS}")]
+TYPE_HERE = re.compile(r"(?:type|write|reply)(?: back)?(?: here)?[,:]?\s+(?P<msg>(?!(?:an?|the|my|it|this|that|here|back)\b).+)", re.I)
+# the first word of a message, never a name: "send a message how are you" isn't for someone called How
+MSG_STARTS = set("how what where when why who which hi hello hey i i'm i'll i've im we we're you you're your it it's is are am was do did don't "
+                 "does can could will would should please good happy thank thanks sorry love miss ok okay yes no not come call let let's "
+                 "there here just all tell happy merry congratulations".split())
+
+
+def to_last(text):
+    """A message or call for the person you were just talking to: {"kind", "msg", "her": said as her / him / them}, or None."""
+    s = re.sub(r"^(?:(?:hey|hi|hello|ok|okay|please|so|and|now|just|then|can you|could you|will you|would you|i want (?:you )?to)[,.!]?\s+)+", "",
+               " ".join((text or "").split()), flags=re.I)
+    for rx in TO_LAST:
+        if m := rx.fullmatch(s) or rx.fullmatch(s.rstrip(" .!?")):
+            d = m.groupdict()
+            if d.get("call"):
+                return {"kind": "wcall", "video": "video" if "video" in d["call"].lower() else "", "her": True}
+            msg, how = (d.get("msg") or "").strip(" ,:"), (d.get("how") or "").strip(" ,")
+            written = {"write": True, "how": how} if msg and (how or msg.lower().startswith("about ")) else {}
+            return {"kind": "wmsg", "msg": msg, "her": bool(d.get("her")), **written}
+    return None
+
+
+def end_said(msg):
+    """A message as she reads it out: shortened when long, and with an end, so her next words don't run into it."""
+    said = fit_said(" ".join(msg.split()), 200).rstrip()
+    return said + ("" if said[-1:] in ".!?\u0964" else ".")
+
+
+def fair_words(msg, text):
+    """Your own words as a message: a capital first, and the ? or ! that ended what you said."""
+    end = text.rstrip()[-1:]
+    if end in "?!" and msg[-1:].isalnum() and text.rstrip(" .?!").endswith(msg):
+        msg += end
+    return msg[:1].upper() + msg[1:]
 
 
 def parse_comm(text):
@@ -8758,6 +9047,29 @@ SMALL_TALK = re.compile(
     r"(?:hi|hello|hey|yo|how are you|how are you doing|how's it going|how are things|what's up|who are you|"
     r"what's your name|good (?:morning|afternoon|evening|night)|thank you|thanks|i love you|you're (?:great|awesome|the best))"
     r"(?:\s+(?:today|there|doing|buddy|man|zehen|so much|a lot))*")
+SMALL_HINDI = re.compile(r"(?:(?:hi|hello|hey|namaste|नमस्ते|हेलो)\s+)?(?:(?:aap |tum )?(?:kaise|kaisi) (?:ho|hain)|kya haal hai|(?:आप |तुम )?(?:कैसे|कैसी) (?:हो|हैं)|क्या हाल है|namaste|नमस्ते)")
+SMALL_REPLIES = [(re.compile(rx), said) for rx, said in (  # the first that fits; no brain, no browser, no wait
+    (r"good night", ["Good night. Rest well.", "Good night. I'll keep an eye on things."]),
+    (r"who are you|your name", ["I'm Zehen, your assistant on this PC. Tell me what you need, and I'll do it."]),
+    (r"i love you", ["That's sweet. I'm rather fond of you too."]),
+    (r"you're", ["Thank you. You have excellent taste."]),
+    (r"thank", ["Any time.", "You're welcome."]),
+    (r"how", ["I'm doing great, thank you. What can I do for you?", "Very well, thanks for asking. What's next?",
+              "All systems happy. What do you need?"]),
+    (r"what's up", ["Not much, just waiting for something fun to do. What do you need?"]),
+    (r"good morning", ["Good morning! What shall we do first?"]),
+    (r"good (?:afternoon|evening)", ["Hello! What can I do for you?"]),
+    (r"", ["Hello! What can I do for you?", "Hi! What do you need?"]))]
+
+
+def small_reply(text):
+    """Her own answer to a hello, "how are you" or "who are you", at once; "" when it is anything more."""
+    t = " ".join(re.sub(r"[?!.,\u0964]+", " ", text.lower().replace("\u2019", "'")).split())
+    if SMALL_HINDI.fullmatch(t):
+        return random.choice(["मैं बढ़िया हूँ। बताइए, क्या करना है?", "सब बढ़िया। बताइए, क्या मदद करूँ?"])
+    return random.choice(next(said for rx, said in SMALL_REPLIES if rx.search(t))) if SMALL_TALK.fullmatch(t) else ""
+
+
 # Speak back: when she says her reply out loud. Smart (the default) answers questions and talks when something needs
 # you; a task that simply worked is done in silence, with a tick in the pill.
 SPEAK_MODES = (("off", "Off"), ("smart", "Smart"), ("always", "Always"))
@@ -13187,6 +13499,7 @@ class Voice:
         # what her mouth is doing as you hear it: (time it leaves the speaker, loudness, brightness Hz, hiss 0..1)
         self.speak_feed, self._mouth = collections.deque(maxlen=256), (0.0, 0.0, 0.0)
         self.ready, self.talk = threading.Event(), threading.Lock()  # greeting done; one voice at a time
+        self._again = False  # she has just asked you to say it again
         self.follow, self.chain, self.chain_on = False, 0, False  # keep listening only after a question of hers
         self.follow_pending = False
         self.partial, self.heard, self.heard_at = "", "", -99.0  # your words as you speak them, and the last request
@@ -13275,7 +13588,7 @@ class Voice:
         if sample_says(name, quick):
             return quick
         with contextlib.suppress(Exception):
-            if len(pcm) > 6400 and quick_ear(self.cfg) and sample_says(name, own := moonshine_text(np.frombuffer(pcm, np.int16).astype(np.float32) / 32768)):
+            if len(pcm) > 6400 and quick_ear(self.cfg) and sample_says(name, own := ear_text(np.frombuffer(pcm, np.int16).astype(np.float32) / 32768)):
                 trace("wake sample: quick ear", repr(quick), "| her English ear", repr(own))
                 return own
         if found := self._name_inside(model, pcm):
@@ -13538,7 +13851,7 @@ class Voice:
         try:  # her own ear, there even when a cloud one hears for her: it stands in when that fails
             if moonshine_wanted(self.cfg):
                 fetch_ear(self.note)
-            if not quick_ear(self.cfg) or maybe_hindi(self.cfg):
+            if not quick_ear(self.cfg) or maybe_hindi(self.cfg) and not tiny_ready("hi"):
                 fetch_whisper(self.cfg.get("stt_model", "base.en"), self.note)
             if not cloud_ears(self.cfg):  # with a cloud ear the PC's own stays on disk, unloaded, until it's needed
                 local_ear(self.cfg, self.note)
@@ -13551,7 +13864,7 @@ class Voice:
         except Exception:
             pass
         if self.cfg.get("hindi") or self.cfg.get("language") == "hi":  # only when you asked for it (Settings)
-            fetch_hindi_ear(self.note)  # 480 MB once, in the background: Hindi and Hinglish heard properly
+            fetch_hindi_ear(self.note)  # 36 MB once, in the background: Hindi and Hinglish heard properly
 
     def _warm_voice(self):
         try:
@@ -14138,7 +14451,8 @@ class Voice:
         if _ear is None or not quick_ear(self.cfg):
             return True
         try:
-            words = moonshine_text(np.frombuffer(pcm, np.int16).astype(np.float32) / 32768).split()
+            words = ear_text(np.frombuffer(pcm, np.int16).astype(np.float32) / 32768, wake_name()).split()  # told her name, it finds
+            # it in 332 of 342 real calls (248 before), and in no more of the words that only sound like it
         except Exception:
             return True
         return not words or any(name_heard(" ".join(words[i:]), True)[1] for i in range(len(words))) or self._spotter_says(pcm)
@@ -14331,7 +14645,7 @@ class Voice:
                   flush=True)
 
         self.state, self.hearing_at, self.rough = "thinking", time.monotonic(), text  # you've finished: on to it
-        small = text
+        small, silent = text, False
         heard = whisper(self.cfg, pcm)
         if heard and (is_prompt_echo(heard, small) or is_hallucination(heard, speech_s)):
             trace("dropped: the cloud ear made it up:", heard)
@@ -14342,6 +14656,7 @@ class Voice:
             try:
                 hints = self.hints()
                 heard = hear_local(self.cfg, pcm, hints, [(w["word"], w.get("conf", 0.0)) for w in after])
+                silent = not heard and (isinstance(_ear, TinyEar) or isinstance(_stt_hi, TinyEar))  # it writes nothing for noise
                 if heard and (not sane_transcript(heard, hints, small) or is_hallucination(heard, speech_s)
                               or is_prompt_echo(heard, small)):
                     trace("dropped: made up from silence or hints:", heard, "| vosk:", small)
@@ -14363,6 +14678,14 @@ class Voice:
             print(f"[ear] whisper {heard!r} | vosk {small!r} | confirm {confirm}", flush=True)
         if strict and spotted and not manual and not heard:  # the ear often writes nothing at all for a lone "Hey Raju":
             self.state, self.follow = "idle", True  # that isn't "no", so the spotter's word counts and she listens on
+            return
+        guess = silent and yes_no(small) != "yes" and (yes_no(small) == "no" or quick_command(small, []))  # "scroll down", "cancel": harmless
+        unclear = bool(silent and not guess and not self._again and (  # once: a TV doesn't keep her asking
+            yes_no(small) == "yes" or (manual or asked) and len(small.split()) <= 3))  # an answer is short; longer is the TV
+        self._again = unclear
+        if silent and not guess and not unclear:  # "a lot of them", from a noise, went to Gemini
+            trace("dropped: her ear heard no words, only the wake ear did:", repr(small))
+            self.state = "idle"
             return
         named_as = name_heard(heard, spotted) if heard else ("", False)
         if phrase and not manual and heard and not named_as[1] and (strict or spotted):
@@ -14396,7 +14719,7 @@ class Voice:
             trace("dropped: a phrase ears make up from noise:", repr(text))
             self.state = "idle"
             return
-        if sounds_foreign(text):
+        if unclear or sounds_foreign(text):  # nothing is sent, and nothing asked of her, on one weak ear's guess
             trace("unclear, asked again:", repr(text))
             self.say("Sorry, say that again?")
             started = time.monotonic() + 1.5
@@ -14811,8 +15134,7 @@ def setup_items(cfg):
     """The checklist, in order. check(): already here? skip(): not needed right now. run(note): get it."""
     name = cfg.get("stt_model", "base.en")
     whisper_dir = DATA / ("whisper-" + name)
-    hearing = (dict(key="hearing", name="Hearing (Moonshine)", core=True,
-                    check=lambda: all((EAR_DIR / f).exists() for f in EAR_FILES), run=fetch_ear)
+    hearing = (dict(key="hearing", name="Hearing", core=True, check=lambda: quick_ear(cfg), run=fetch_ear)
                if moonshine_wanted(cfg) else
                dict(key="hearing", name="Hearing (Whisper)", core=True,
                     check=lambda: all(whole(whisper_dir / f) for f in WHISPER_FILES),
@@ -14969,6 +15291,7 @@ class Tracker:
         _BIG_PICK.clear()
         _BIG_PICK.update(cfg.get("big_model", {}))
         self.chatty = False  # the last request was a conversation (no actions): she keeps listening for your reply
+        self._last_who, self._msg_for = None, None  # (when, who, "wmsg" or "sms") you last wrote to or called; a message waiting for its words
         self.dict_until, self.last_typed = 0.0, ""  # dictation: what you say is typed, until you say stop
         self.voice = (Voice(cfg, self._agent, lambda: self.paused, self._say, lambda: self.chatty, self._hints,
                       self.dictating, self.setup)
@@ -15444,7 +15767,7 @@ class Tracker:
             return "Okay. I understand Hindi and Hinglish too now, and answer in the language you use."
         v = self.voice
         threading.Thread(target=fetch_hindi_ear, args=(v.note,) if v else (), daemon=True).start()
-        return "Getting Hindi: 480 MB, in the background. I'll understand it once it's in."
+        return "Getting Hindi: a small download, in the background. I'll understand it once it's in."
 
     def needs(self):
         """What each big job needs, and whether it is here: {job: (ready?, what to say)}. Nothing is started or asked."""
@@ -15861,6 +16184,19 @@ class Tracker:
                 self.pending_action = None
                 return "Cancelled. No files or system settings were modified."
         self.pending_action = None
+        if waiting := self._msg_for:  # "What should I say to Mom?": this is it
+            self._msg_for = None
+            if time.monotonic() - waiting[0] < 45:
+                t = " ".join(re.sub(r"[^\w\s']", " ", text.lower()).split())
+                if t in NO_GO or t in ("nothing", "never mind", "nevermind"):
+                    return "Okay, no message."
+                if not (re.match(r"(?:open|close|play|search|scroll|click|stop)\b", t) and quick_command(text, self.apps)):
+                    if "who" not in waiting[1]:  # "Who is it for?" "Yes, to my mom."
+                        who = re.sub(r"^(?:(?:yes|yeah|ok|okay|hello|hey|send|it|this|is|call|message|to|for|my)[,.]?\s+)+", "", text.strip(" .!?"), flags=re.I)
+                        return (self._comm(waiting[1]["said"], {**waiting[1], "who": who}) if 0 < len(who.split()) < 4
+                                else "I didn't get the name. Say: message, and their name.")
+                    words = re.sub(rf"^(?:say(?:ing)?|type|write|tell {_HER}(?: that)?|message)[,:]?\s+", "", text.strip(), flags=re.I)
+                    return self._comm(text, {**waiting[1], "msg": words})
         if (vc := self.vid_choice) and time.monotonic() - vc[0] < 120:  # "two", "the second one", or its name
             self.vid_choice = None
             if (i := video_pick(text, vc[1])) is not None:
@@ -15960,6 +16296,8 @@ class Tracker:
             return ""
         if self.dictating() and (r := self._dictate(text)) is not None:
             return r
+        if said := small_reply(text):  # it took Gemini 26 s to say "doing well"
+            return self._tell(text, said)
         if self.setup and re.search(r"\b(?:run|do|check|redo|repeat|finish|start)\b.*\bset ?up\b|\binstall everything\b|"
                                     r"\bdownload (?:everything|what you need)\b", fold(text)):
             self.setup.start()
@@ -16019,6 +16357,7 @@ class Tracker:
         if (m := SHOW_WHERE.fullmatch(t)) and (said := self._show_where(m["x"])):
             return said
         if said := self._comm(text):  # mail, meetings, WhatsApp, reminders, contacts
+            trace("comm says:", said[:100])
             self._worked = True
             return said
         if switch := ai_switch(text):  # "use Antigravity": from now on it does the work, not just opens
@@ -16209,6 +16548,11 @@ class Tracker:
                         opened = (u32.GetForegroundWindow(), str(v))
                     elif kind in ("focus_window", "switch", "tab"):
                         opened = None
+                    if kind == "type" and "\n" in str(v) and chat_front():
+                        v = " ".join(str(v).split())  # a line break in a chat is Enter: it would go half written
+                        a = {kind: v}
+                    if sends_message(kind, v):
+                        return self._hold_send(next((str(x["type"]) for x in reversed(executed) if "type" in x), ""))
                     executed.append(a)
                     self._say(self._describe(kind, v))  # shows in the pill while it works: what she is doing right now
                     if kind != "wait":
@@ -17632,7 +17976,7 @@ class Tracker:
         elif DRAFT_GOOD.fullmatch(t):
             said = "Good. Say send it, and it goes."
         elif DRAFT_EDIT.match(t) and (re.search(r"\b(?:make|change|write|say) it\b", t) or not (
-                parse_comm(text) or ai_switch(text) or quick_command(text, self.apps))):  # "add a reminder at 5": something new
+                parse_comm(text) or to_last(text) or ai_switch(text) or quick_command(text, self.apps))):  # "add a reminder at 5": something new
             before = dict(c)
             if not self._write(c, name, c["ask"], change=text):
                 said = "I couldn't change it just now. Say send it as it is, or cancel."
@@ -17677,14 +18021,67 @@ class Tracker:
                 time.sleep(0.4)
         return None
 
-    def _comm(self, text):
+    def _hold_send(self, words):
+        """An AI's plan wrote a message and wants to send it: it waits in its box until you say so."""
+        h = u32.GetForegroundWindow()
+        trace("a plan wanted to send, your yes first:", words[:80])
+
+        def send():
+            focus_window(h)
+            time.sleep(0.4)
+            if u32.GetForegroundWindow() != h:
+                return "I couldn't get back to the chat, so it's not sent."
+            send_now()
+            return "Sent."
+        self._ready(send, "sending the message", "Okay, not sent.")
+        return f"The message is ready{': ' + end_said(words) if words else '.'} Say send it, or cancel."
+
+    def _to_last(self, text):
+        """"message her", "type a message, how are you": for whoever you last wrote to or called, or the WhatsApp chat you have
+        open. {"kind": "whom"}: she has to ask who."""
+        c, last, now = to_last(text), self._last_who, time.monotonic()
+        here = "whatsapp" in process_exe(u32.GetForegroundWindow())
+        known = bool(last) and now - last[0] < (900 if here or c and c["her"] else 60)
+        if not c and here and known and (m := TYPE_HERE.fullmatch(re.sub(r"^(?:(?:hey|hi|hello|please|can you|could you)[,.!]?\s+)+", "", text.strip(), flags=re.I))):
+            c = {"kind": "wmsg", "msg": m["msg"]}
+        if not c:
+            return None
+        if known:
+            return {**c, "kind": last[2] if c["kind"] == "wmsg" else c["kind"], "who": last[1]}
+        if here and c["kind"] == "wmsg":
+            return {**c, "who": ""}
+        if c["her"] or re.search(r"\bsend\b", text, re.I):
+            return {**c, "kind": "whom", "for": c["kind"]}
+        return None  # "type a message": for whatever app you are in
+
+    def _what_to_say(self, c, who, name):
+        self._msg_for = time.monotonic(), {"kind": c["kind"], "who": who}
+        if self.voice:
+            self.voice.follow = self.voice.expects = True  # your words need no wake word
+        return f"What should I say to {name}?"
+
+    def _comm(self, text, c=None):
         """Mail, meetings, WhatsApp and reminders by voice. '' when it's none of them, else what to say."""
-        c = parse_comm(text)
+        c = c or (None if (to_last(text) or {}).get("her") else parse_comm(text))  # "send her a message saying hi": not to Saying
+        if not c or c["kind"] in ("wmsg", "sms") and contact_key(c.get("who", "")).split()[:1] and contact_key(c["who"]).split()[0] in MSG_STARTS:
+            c = self._to_last(text)
         if not c:
             return ""
         trace("comm", c)
         kind, who = c["kind"], c.get("who", "")
+        who = contact_key(who) if contact_key(who) in (self.cfg.get("contacts") or {}) else who  # "my mom": Mom, as you saved her
         name = who[:1].upper() + who[1:]
+        if kind in ("wask", "wchat") and not self._contact(who, "phone") and not re.search(_WA, text, re.I):
+            return ""  # "open the Gemini chat", "text size": not a person you know
+        if kind == "wask":
+            kind = c["kind"] = "wmsg"
+        if kind == "whom":
+            self._msg_for = time.monotonic(), {**c, "kind": c["for"], "said": text}
+            if self.voice:
+                self.voice.follow = self.voice.expects = True
+            return "Who do you want me to call?" if c["for"] == "wcall" else "Who is it for?"
+        if c.get("msg") and not c.get("write") and kind in ("wmsg", "sms"):
+            c["msg"] = fair_words(c["msg"], text)
         if kind == "save":
             field = "email" if spoken_email(c["v"]) else "phone" if phone_digits(c["v"]) else None
             if not field:
@@ -17792,10 +18189,9 @@ class Tracker:
                 self._write(c, name, text)
             if not (h := self._phone_link(f"sms:+{num}" + (f"?body={urllib.parse.quote(c['msg'])}" if c["msg"] else ""))):
                 return "I couldn't open Phone Link. Connect your phone there once, or say: send it on WhatsApp."
-            self._wa_h = h
+            self._wa_h, self._last_who = h, (time.monotonic(), who, "sms")
             if not c["msg"]:
-                self.dict_until = time.monotonic() + 25
-                return f"What should I say to {name}?"
+                return self._what_to_say(c, who, name)
 
             def text_it():
                 focus_window(h)
@@ -17806,14 +18202,20 @@ class Tracker:
                 return f"Sent to {name} from your phone."
             self._ready(text_it, f"sending the text to {name}", "Okay, not sent.")
             return self._drafted(c, name, lambda: self._put_words(c["msg"]),
-                                 f"Your text to {name} is ready in Phone Link. Say send it, or cancel.")
-        if kind in ("wmsg", "wcall"):
+                                 f"Your text to {name} is ready in Phone Link: {end_said(c['msg'])} Say send it, or cancel.")
+        if kind in ("wmsg", "wcall", "wchat"):
             num = self._contact(who, "phone")
             c["ask"] = text
             if c.get("write") and num:
                 self._write(c, name, text)
             msg = c.get("msg", "")
-            if not num:  # no saved number: find them by name in WhatsApp's own chat search
+            if not who:  # the chat you have open: her search would only find it again
+                name, self._wa_h = "this chat", u32.GetForegroundWindow()
+                if c.get("write"):
+                    self._write(c, name, text)
+                if msg and not self._put_words(c["msg"]):
+                    return "Another window came to the front, so I didn't write it. Ask me again."
+            elif not num:  # no saved number: find them by name in WhatsApp's own chat search
                 if not (found := self._wa_find(who)):
                     return f"I couldn't find {name} in WhatsApp. Say: {name}'s number is, and the number."
                 name = found[:1].upper() + found[1:]  # the chat it really opened, so you hear who gets it
@@ -17821,12 +18223,8 @@ class Tracker:
                     self._write(c, name, text)
                     if not self._put_words(c["msg"]):
                         return f"Another window came to the front, so I didn't write to {name}. Ask me again."
-                elif msg:
-                    try:
-                        with aimed(self._wa_h):
-                            type_text(msg)
-                    except LostWindow:
-                        return f"Another window came to the front, so I didn't write to {name}. Ask me again."
+                elif msg and not self._put_words(msg):  # replacing what was left in the box: what she reads out is what goes
+                    return f"Another window came to the front, so I didn't write to {name}. Ask me again."
             else:
                 link = f"whatsapp://send?phone={num}" + (f"&text={urllib.parse.quote(msg)}" if msg else "")
                 try:
@@ -17836,9 +18234,12 @@ class Tracker:
                         return "WhatsApp calls need the WhatsApp app, and it isn't on this PC."
                     go_url(f"https://web.whatsapp.com/send?phone={num}" + (f"&text={urllib.parse.quote(msg)}" if msg else ""))
                 self._wa_h = None
+            if who:  # "message her" means them from now on
+                self._last_who = time.monotonic(), who if num else name, "wmsg"
+            if kind == "wchat":
+                return f"{name}'s chat is open."
             if kind == "wmsg" and not msg:  # "send a message to John": the chat is open, your words come next
-                self.dict_until = time.monotonic() + 25
-                return f"What should I say to {name}?"
+                return self._what_to_say(c, who, name)
             if kind == "wmsg":
                 def send():
                     if not self._front(r"whatsapp"):
@@ -17850,7 +18251,7 @@ class Tracker:
                         self._wa_h = u32.GetForegroundWindow()
                     return self._put_words(c["msg"])
                 self._ready(send, f"sending the message to {name}", "Okay, not sent.")
-                return self._drafted(c, name, put, f"Your WhatsApp message to {name} is ready. Say send it, or cancel.")
+                return self._drafted(c, name, put, f"Your WhatsApp message to {name} is ready: {end_said(c['msg'])} Say send it, or cancel.")
             video = bool(c.get("video"))
 
             def call():
@@ -24069,7 +24470,7 @@ class HUD:
         save_config(self.cfg)
 
     def _toggle_hindi(self):
-        """Settings › Hindi: Hindi and Hinglish understood and answered. Its 480 MB come down only when you turn it on."""
+        """Settings › Hindi: Hindi and Hinglish understood and answered. Its 36 MB come down only when you turn it on."""
         self.t._say(self.t.set_hindi(not self.cfg.get("hindi")))
 
     def _toggle_followup(self):
@@ -25964,7 +26365,7 @@ class HUD:
                 ("set_screen", "Screen reading", "she reads the window for \"this\"", self.cfg.get("screen", True), True),
                 ("set_followup", "Follow-up listening", "keeps listening after her questions",
                  not self.cfg.get("no_follow_up", False), True),
-                ("set_hindi", "Hindi", "off: English only · on: 480 MB, once" if not hindi_ready() else
+                ("set_hindi", "Hindi", "off: English only · on: 36 MB, once" if not hindi_ready() else
                  "Hindi & Hinglish too" if self.cfg.get("hindi") else "off: English only", bool(self.cfg.get("hindi")), True),
                 ("set_talkkey", "Talk key", "Right Ctrl: tap to talk, hold to dictate", self.cfg.get("talk_key", True), True),
                 ("set_talkover", "Talk over her", "any speech interrupts; off: only \"Hey Zehen\"" if tov_ok else "needs the livekit package",
@@ -29241,6 +29642,8 @@ def selftest():
     assert parse_when("about the budget", now)[0] is None
     for said, kind in (("Email Rahul saying the invoice is ready", "mail"), ("Message Mom on WhatsApp I'll be late", "wmsg"),
                        ("Call Mom on WhatsApp", "wcall"), ("Open WhatsApp and call Mom", "wcall"),
+                       ("Hello, open mom chat", "wchat"), ("Show me Mom's chat on WhatsApp", "wchat"), ("Open WhatsApp and open my mom's chat", "wchat"),
+                       ("Open the chat with Rahul", "wchat"),
                        ("Remind me at 5 pm to call the bank", "remind"), ("Mom's number is 98765 43210", "save"),
                        ("Book a call with Priya tomorrow at 4 pm for 30 minutes", "meet"), ("What are my reminders", "reminders"),
                        ("Rahul's email is rahul dot sharma at gmail dot com", "save"), ("Cancel my reminders", "unremind")):
@@ -29251,6 +29654,7 @@ def selftest():
     assert parse_comm("Video call Rahul")["video"] and parse_comm("Email Rahul saying the invoice is ready")["msg"] == "the invoice is ready"
     assert spoken_email("rahul dot sharma at gmail dot com") == "rahul.sharma@gmail.com" and spoken_email("hello there") is None
     assert phone_digits("98765 43210") == "919876543210" and phone_digits("+1 415 555 0100") == "14155550100" and not phone_digits("42")
+    assert contact_key(parse_comm("open my mom's chat")["who"]) == "mom" and parse_comm("open chat") is None and parse_comm("open a new chat") is None
     assert parse_comm("Hello, Call Mom on the WhatsApp.") == {"kind": "wcall", "video": "", "who": "Mom"}
     assert yes_no("hello call here") == "yes" and yes_no("send it") == "yes" and yes_no("no don t send") == "no"
     assert yes_no("call mom on whatsapp now please") == "" and parse_comm("Hello. Call here.") is None

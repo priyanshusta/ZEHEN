@@ -146,6 +146,120 @@ def test_a_text_and_a_call_from_your_phone():
     assert "number yet" in t._agent("dial Rahul")
 
 
+def test_message_her_and_type_a_message():
+    """Once you have called, opened or written to someone, "her" is them, and only your words go in the box."""
+    for book in ([("mom", {"phone": "919800000000"})], []):  # her number saved, or found by name
+        for first in ("call mom on WhatsApp", "open WhatsApp and call mom", "open mom's chat on WhatsApp", "message mom hello"):
+            for said, want in (("Hello. Can you type a message? How are you?", "How are you?"), ("type a message how are you", "How are you"),
+                               ("message her I will be late", "I will be late"), ("msg her, I'm coming home.", "I'm coming home."),
+                               ("tell her that dinner is ready", "Dinner is ready"), ("Send her a message saying good night.", "Good night."),
+                               ("can you send a message to her that I reached", "I reached"), ("write a message: call me when you are free", "Call me when you are free"),
+                               ("type how are you", "How are you"), ("send a message how are you?", "How are you?"), ("message her what time will you come?", "What time will you come?")):
+                t, d = her(contacts=book)
+                t._agent(first)
+                t.pending_action = None
+                d.w[2].text = "left over from before"
+                got = t._agent(said)
+                assert d.w[2].text == want and not d.w[2].sent, (book, first, said, d.w[2].text, got)
+                assert "to Mom is ready" in got and want.rstrip("?.") in got, got  # she reads out who and what
+                assert t._agent("send it") == "Sent to Mom." and d.w[2].sent == [want], (said, d.w[2].sent)
+                assert not ASKED, said  # your own words: no AI touched them
+
+
+def test_she_asks_what_to_say():
+    for said in ("type a message", "message her", "can you send her a message?", "message mom", "send a message to mom"):
+        t, d = her(contacts=[("mom", {"phone": "919800000000"})])
+        t._agent("open mom's chat")
+        t.voice.expects = False
+        assert t._agent(said) == "What should I say to Mom?" and t.voice.expects and not d.w[2].text, said
+        got = t._agent("How are you?")
+        assert d.w[2].text == "How are you?" and "ready" in got and not d.w[2].sent, (said, got)
+        assert t._agent("send it") == "Sent to Mom." and d.w[2].sent == ["How are you?"]
+    t, d = her(contacts=[("mom", {"phone": "919800000000"})])
+    t._agent("message mom")
+    assert t._agent("never mind") == "Okay, no message." and not d.w[2].text
+    t._agent("message mom")
+    t._agent("Okay.")  # a short answer is a message too, not small talk
+    assert d.w[2].text == "Okay."
+
+
+def test_her_call_style_and_the_open_chat():
+    t, d = her(contacts=[("mom", {"phone": "919800000000"})])
+    t._agent("open mom chat")
+    assert "Say call" in t._agent("call her") and t.pending_action["desc"] == "calling Mom"
+    t._agent("cancel")
+    t._agent("send her a sweet message about dinner tonight")
+    assert len(ASKED) == 1 and "sweet" in ASKED[0][0]["content"] and d.w[2].text.startswith("Hi Mom")  # asked for written words
+    t, d = her()
+    d.fg = 2  # a chat you opened yourself
+    got = t._agent("type a message: see you soon")
+    assert d.w[2].text == "See you soon" and "this chat" in got and not d.w[2].sent
+
+
+def test_not_a_message():
+    t, d = her()
+    assert t._agent("message her I am late") == "Who is it for?" and not d.w[2].text  # nobody yet: she asks
+    assert "to Mom is ready" in t._agent("Yes, to my mom.") and d.w[2].text == "I am late" and not d.w[2].sent
+    t, d = her(contacts=[("mom", {"phone": "919800000000"})])
+    t._agent("message mom hello")
+    t._agent("cancel")
+    d.fg, d.w[2].text = 1, ""
+    for said in ("write a poem about rain", "write a text file with my notes", "create a message box in python", "send an email to Rahul saying hi",
+                 "open the gemini chat", "open a new chat", "what did she say", "type a letter to my boss"):
+        assert z.to_last(said) is None and (z.parse_comm(said) or {}).get("kind") in (None, "mail"), (said, z.to_last(said), z.parse_comm(said))
+    t._agent("message Rahul how are you")  # a new person, by name
+    assert d.w[2].text == "How are you" and t._last_who[1] == "Rahul"
+    t._last_who = (t._last_who[0] - 1000, *t._last_who[1:])
+    d.fg = 1
+    t.pending_action = None
+    assert t._agent("message her hi") == "Who is it for?"  # a quarter of an hour later, not by guess
+
+
+def test_sent_to_someone_by_name():
+    for said in ("Hello, can you send to my mom? How are you?", "send to mom how are you?", "say how are you to my mom", "can you send how are you to mom"):
+        t, d = her(contacts=[("mom", {"phone": "919800000000"})])
+        got = t._agent(said)
+        assert d.w[2].text.rstrip("?") == "How are you" and "to Mom is ready" in got and not d.w[2].sent, (said, d.w[2].text, got)
+    t, d = her(contacts=[("mom", {"phone": "919800000000"})])
+    assert t._agent("Hello, send a message, how are you?") == "Who is it for?"
+    t._agent("Yes, to my mom.")
+    assert d.w[2].text == "How are you?" and not d.w[2].sent
+    for said in ("send the report to mom", "send to printer two copies", "say hi to everyone", "send a photo to mom"):
+        assert (t._comm(said) if z.parse_comm(said) else "") == "" , said  # a file, a printer, nobody you know: not a message
+
+
+def test_a_plan_never_sends_by_itself():
+    """An AI that works the chat itself may write in it; sending waits for your yes, whatever step it picks."""
+    import json
+    for last in ({"press": "enter"}, {"press": "ctrl+enter"}, {"send": ""}, {"click_text": "Send"}, {"press": "tab, enter"}):
+        t, d = her({"llm": {"api_key": "gsk_" + "x" * 30}}, brain=lambda s, r: json.dumps({"say": "Sending it.", "do": [{"press": "ctrl+a"}, {"type": "How are you?"}, last], "done": True}))
+        d.fg, t._type, did = 2, lambda x: setattr(d.w[2], "text", x), []
+        z.ui_controls = lambda *a, **k: []
+        z.in_search_box = lambda: False
+        real = t._do
+        t._do = lambda kind, v, **k: did.append(kind) or (real(kind, v, **k) if kind in ("press", "type") else "")
+        got = t._agent("please finish the little thing we talked about in this window")
+        assert not d.w[2].sent and did == ["press", "type"] and "How are you? Say send it" in got, (last, did, got)
+        assert t._agent("send it") == "Sent." and d.w[2].sent == ["How are you?"], (last, d.w[2].sent)
+    d.fg, z.in_search_box = 2, lambda: True
+    assert not z.sends_message("press", "enter") and z.sends_message("send", "")  # Enter in the search box opens a chat
+    d.fg = 1
+    assert not z.sends_message("press", "enter")  # a browser on a page that is no chat
+
+
+def test_small_talk_is_hers():
+    """A hello or "how are you" is answered by her at once: no AI, no browser. Anything more still goes to a brain."""
+    for said in ("How are you?", "Hello! How are you?", "how's it going", "Good morning!", "What's up?", "who are you", "what's your name?", "कैसे हो?", "kaise ho"):
+        t, d = her({"ai_route": "gemini", "browser": True})
+        t.ai_have, spoken = lambda: {"gemini"}, []
+        t.voice.say = spoken.append
+        z.web_send = lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked the browser"))
+        t._agent(said)
+        assert spoken and not ASKED, (said, spoken)
+    for said in ("how are you going to fix my printer", "who are you texting", "good morning message for mom", "how do I cook rice"):
+        assert not z.small_reply(said), said
+
+
 def test_something_else_said_is_something_else():
     for said in ("what time is it", "open youtube", "remind me at 6 pm to call dad", "message Rahul hello"):
         t, d = her()

@@ -2,9 +2,27 @@
 
 All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.com), versions: [SemVer](https://semver.org).
 
-## [Unreleased]
+## [0.6.1] - 2027-01-02
+
+### Added
+- "Message her I'll be late", "type a message, how are you?", "call her": once you have written to or called someone, she
+  knows who you mean. Only your words go in the box, she reads them back, and "send it" sends them.
+- "Message Mom" or "send a message" on its own: she asks what to say, or who it is for. "Open Mom's chat" opens it.
+- The people you saved are spelled right when you say their names.
+- "How are you?", "good morning" and "who are you?" are answered by her at once, without opening a browser.
+
+### Fixed
+- An AI working in a chat or mail app can write your message but never send it: that waits for your own yes.
+- Noise or a TV in the room is no longer taken for a request when her ear heard no words, and a yes she only guessed at
+  ("send it" said very quietly) is asked again instead of acted on.
 
 ### Changed
+- New ears: Telegram's TinyASR hears you on your PC. On 100 recordings of real English speakers it got 7% of words wrong
+  where Moonshine got 14%; on real Hindi speakers 10% where Whisper got 58%. It uses about a quarter of the processor
+  time and memory, and writes nothing for silence, a fan or music. Moonshine and Whisper stay as spares.
+- Hinglish works: "Downloads folder open karo" keeps its English words in English letters, so apps and folders are found.
+  Hindi is a 36 MB download now instead of 480 MB, and is heard in well under a second instead of several.
+- She spells her own name, and the names of your open apps and windows, much more often right.
 - Site: the tab icon is still again, and the page is lighter for it. The hero's turning circle and the buddy cursor run as
   layers of their own, so they stay smooth and cost almost nothing while the page rests.
 

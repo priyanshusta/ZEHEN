@@ -6,7 +6,9 @@
 
 **The free, open-source J.A.R.V.I.S. for Windows 10 and 11. ZEHEN is not just a voice assistant: it is a J.A.R.V.I.S.-style AI agent that runs your whole PC. It opens apps and files, clicks, types, fills forms, reads your screen, knows the shortcuts of 46 apps, writes code and draws, step by step until the job is done. Ask by voice ("Hey Zehen", in English, Hindi or Hinglish), let Claude, Codex, Cursor or Antigravity drive it over MCP, or point with your hands. It runs on the Claude, Antigravity, ChatGPT or Gemini you already use, a free key, or fully offline: no API key needed.**
 
-**New in 0.6.0: say it, and it's done.** Real pictures in Paint, whole 3D scenes with people and animations in Blender, complete coding projects (folder, code, run, result) and messages she writes, reads back and sends only when you say so. Two brains to pick: Gemini or ChatGPT in the browser for quick things, Antigravity or Claude for big jobs, no API key needed. Her wake name is learned in three tries. Full list in the [changelog](CHANGELOG.md).
+**New in 0.6.1: she hears you far better.** New ears (TinyASR) make half the mistakes with real English speakers, cope with people talking nearby, and make Hindi and Hinglish really work. "Message her I'll be late" now just works, and nothing is ever sent without your yes.
+
+**From 0.6.0: say it, and it's done.** Real pictures in Paint, whole 3D scenes with people and animations in Blender, complete coding projects (folder, code, run, result) and messages she writes, reads back and sends only when you say so. Two brains to pick: Gemini or ChatGPT in the browser for quick things, Antigravity or Claude for big jobs, no API key needed. Her wake name is learned in three tries. Full list in the [changelog](CHANGELOG.md).
 
 <a href="https://github.com/priyanshusta/ZEHEN/releases/latest/download/ZEHEN-Setup.exe"><img src="https://img.shields.io/badge/%E2%AC%87%20Download%20for%20Windows-free%20%C2%B7%20one%20click-00e5ff?style=for-the-badge&labelColor=08121a" alt="Download ZEHEN for Windows 10 and 11: free, installs in one click" height="40"></a>
 
@@ -59,7 +61,7 @@
 
 **ZEHEN** is a free, open-source **J.A.R.V.I.S. / Iron Man–inspired AI agent that runs your whole Windows 10 or Windows 11 PC**. It turns an ordinary microphone into an **AI desktop agent** that sees your screen and works your apps for you, and, as a bonus, an ordinary laptop webcam into a precision **hand-gesture virtual mouse**. No extra hardware.
 
-Say **"Hey Zehen"** (or a wake name you choose, like "Hey Jarvis") and the voice agent takes over: **seeing the window in front of you**, hearing you on your PC with Moonshine (the text is ready about 0.1 s after you stop), planning multi-step actions via **Windows UI Automation** and **PowerShell**, and speaking back through an offline **Kokoro 82M** neural voice. Big jobs can go to the **Claude** or **Google Antigravity** app you already pay for, and it works the other way round too: as an **MCP server**, ZEHEN lets Claude, Antigravity, Codex, Cursor or any MCP app do jobs on your PC while you watch ([how it works](#let-claude-antigravity-codex-or-cursor-use-zehen-mcp)). Prefer your hands? MediaPipe tracks **21 landmarks per hand** for cursor movement, pinch clicks, scrolling, two-hand zoom, app switching, a launcher, and mid-air handwriting.
+Say **"Hey Zehen"** (or a wake name you choose, like "Hey Jarvis") and the voice agent takes over: **seeing the window in front of you**, hearing you on your PC with TinyASR (the text is ready about 0.1 s after you stop), planning multi-step actions via **Windows UI Automation** and **PowerShell**, and speaking back through an offline **Kokoro 82M** neural voice. Big jobs can go to the **Claude** or **Google Antigravity** app you already pay for, and it works the other way round too: as an **MCP server**, ZEHEN lets Claude, Antigravity, Codex, Cursor or any MCP app do jobs on your PC while you watch ([how it works](#let-claude-antigravity-codex-or-cursor-use-zehen-mcp)). Prefer your hands? MediaPipe tracks **21 landmarks per hand** for cursor movement, pinch clicks, scrolling, two-hand zoom, app switching, a launcher, and mid-air handwriting.
 
 > Featured at **#9 on Medium** in [*"10 Crazy GitHub Projects That Turn Your Devices Into Computer Controllers"*](https://medium.com/ai-decode/10-crazy-github-projects-that-turn-your-devices-into-computer-controllers-778b1c478d78).
 
@@ -120,7 +122,7 @@ Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robot
 | **Hand tracking &amp; cursor feel** | 21-point MediaPipe × 2 hands, One Euro filter, pinch click-lock, gesture debounce, yields to real mouse | None | Raw landmarks, cursor jitter, frequent false clicks |
 | **Screen awareness** | Reads the front window, your selection and all visible text on-device (Windows OCR, ~0.25 s); sends a screenshot to vision-capable keys; clicks any words it can see | None | None |
 | **Desktop automation (Computer Use)** | Multi-step AI agent via Windows UI Automation (`ui_list`, `click` by control name) + PowerShell | Hardcoded `if/elif` commands or basic `webbrowser` calls | Cursor movement only |
-| **Wake word &amp; hearing** | Your own wake name, heard on your PC with no key, no AI and no internet: a keyword spotter that has learned how many voices say it, surer still after 3 samples of yours + local Moonshine English ear (~0.1 s) + Whisper for Hindi and Hinglish | Cloud-only STT or noisy keyword triggers | None |
+| **Wake word &amp; hearing** | Your own wake name, heard on your PC with no key, no AI and no internet: a keyword spotter that has learned how many voices say it, surer still after 3 samples of yours + local TinyASR ears (~0.1 s) for English, Hindi and Hinglish | Cloud-only STT or noisy keyword triggers | None |
 | **Spoken replies** | Offline Kokoro 82M (`int8`) neural TTS | Robotic `pyttsx3` system voice | None |
 | **Your existing AI plan** | Hands big jobs to the **Claude** or **Google Antigravity** desktop app you already pay for, no API key | None | None |
 | **Hands for your AI app (MCP)** | Claude, Antigravity, Codex, Cursor, Kiro and VS Code use 47 ZEHEN tools on your PC (open, click, type, fill forms, read the screen, draw, run PowerShell) through a 0.4 MB native bridge, connected in one click, with a live view of the plan | None | None |
@@ -137,7 +139,7 @@ Most open-source "Jarvis" repositories are keyword `if/elif` scripts using robot
 - It downloads the latest ZEHEN release and its libraries (a few minutes the first time), adds a Start menu shortcut (and a desktop one, if Windows allows it) with ZEHEN's icon, and opens ZEHEN.
 - **It updates itself:** about a minute after it starts, an installed ZEHEN checks GitHub for a newer release. It downloads it, checks that the new code compiles and that any new libraries install, then swaps every file at once, so it is never half updated. The new version runs from the next start. Turn this off with `"auto_update": false`.
 - Uninstall from **Settings › Apps › ZEHEN**. Your downloaded voices and models stay unless you tick the box to remove them.
-- The installer isn't code-signed yet, so Windows SmartScreen may say *"Windows protected your PC"*: click **More info › Run anyway**. Every line of it is in [`installer/zehen_setup.py`](installer/zehen_setup.py), and GitHub builds it in the open from this repository ([`.github/workflows/release.yml`](.github/workflows/release.yml)).
+- The installer isn't code-signed yet, so Windows SmartScreen may say *"Windows protected your PC"*: click **More info › Run anyway**. Every line of it is in [`installer/zehen_setup.py`](installer/zehen_setup.py), and it is built with the steps in [`.github/workflows/release.yml`](.github/workflows/release.yml) (for now on the developer's own PC, not by GitHub), so you can build the same one yourself.
 
 ### From source
 
@@ -162,10 +164,12 @@ Models are stored locally in `%USERPROFILE%\.zehen`:
 |---|---|---|---|
 | MediaPipe Hand Landmarker | 8 MB | 21-point two-hand tracking on CPU | Apache-2.0 |
 | Vosk small English (`en-us`) | 40 MB | Offline wake word &amp; backup speech recognition | Apache-2.0 |
-| Moonshine v2 base (quantized, via `sherpa-onnx`) | 141 MB | Her English ear: the text is ready about 0.1 s after you stop | MIT |
+| TinyASR English (Telegram) | 41 MB | Her English ear: the text is ready about 0.1 s after you stop | Apache-2.0 |
+| TinyASR Hindi + language detector (downloaded only when you turn on Settings › Hindi) | 47 MB | Hindi &amp; Hinglish, with English words kept in English letters | Apache-2.0 |
+| Moonshine v2 base (`sherpa-onnx`, spare) | 141 MB | English where TinyASR can't run (a PC without AVX, or Windows blocks it) | MIT |
 | Wake-name keyword spotter (`sherpa-onnx` zipformer, 3.3M parameters) | 5.5 MB | Hears the wake name you type, like "Hey Jarvis", in anyone's voice, with no training | Apache-2.0 |
-| Whisper `base.en` (`faster-whisper`) | 145 MB | English when Hindi hearing is on and Moonshine isn't sure, or if Moonshine can't load (`"ear": "whisper"` makes it her only ear) | MIT |
-| Whisper `small` (`faster-whisper`, downloaded only when you turn on Settings › Hindi) | 480 MB | Hindi &amp; Hinglish: used only when the English ear can't make sense of what you said (~2 s on CPU) | MIT |
+| Whisper `base.en` (`faster-whisper`) | 145 MB | Spare English ear, if the others can't load (`"ear": "whisper"` makes it her only ear) | MIT |
+| Whisper `small` (`faster-whisper`, spare) | 480 MB | Hindi &amp; Hinglish where TinyASR can't run | MIT |
 | Silero VAD v6.3 (`16k` ONNX) | 1.3 MB | Knows when you start and stop talking (near-zero end-of-speech delay) | MIT |
 | Smart Turn v3.2 (CPU ONNX) | 8.7 MB | Hears from how you speak, not only the silence, that you have finished | BSD-2-Clause |
 | openWakeWord feature models + your `hey_zehen.onnx` (optional) | 2.4 MB + 0.2 MB | Trained "Hey Zehen" detector: [train it in Colab](tools/train_hey_zehen.md) | Apache-2.0 |
@@ -189,7 +193,7 @@ After ZEHEN greets you, say **"Zehen"** at the start of a phrase followed by a p
 ### How a Request Executes
 
 1. **Wake.** Say `"Hey Zehen"`, or a wake name you choose in **Settings › Wake word** (`"Hey Jarvis"`, or a single word like `"Hello"`): it is heard by an on-device keyword spotter that knows how the name can sound, English and Indian accents included (for a name of your own she works that out by herself, in the background), and you can go straight on to the request (`"Hello, open WhatsApp"`). It works untrained, and much better once she has three samples of *your* voice: she compares how they sound, so it doesn't matter how a recogniser would spell the name. In our tests with computer voices she heard more than 8 of 10 untrained calls in a normal room; from far away, teach her your voice, and with a TV on tap **Right Ctrl** instead. The pill shows the name to say, big (`SAY "HEY JARVIS"`). A name only counts at the start of what you say, so ordinary conversation (`"say hello to everyone"`, `"that is insane"`) does not wake it: in testing, 1 false wake in 180 sentences with `"Hello"` as the name.
-2. **Hear.** Your request is transcribed on your PC by Moonshine, about 0.1 s after you stop; Whisper (seeded with open window and app names so terms like `"Jupyter"` stay accurate) hears Hindi and Hinglish. A mumble gets "Sorry, say that again?" instead of a guessed action. If you use a Groq key, Groq's Whisper endpoint is used automatically, and the PC's own Whisper stays on disk as a spare (about 1.1 GB less memory) until the cloud one fails. Vosk serves as a backup transcript to recover common mishearings (`"like"` → `"click"`).
+2. **Hear.** Your request is transcribed on your PC by TinyASR, about 0.1 s after you stop, in English, Hindi or Hinglish. It is told your open window and app names, so terms like `"Jupyter"` stay accurate. A mumble gets "Sorry, say that again?" instead of a guessed action. If you use a Groq key, Groq's Whisper endpoint is used automatically, and the PC's own Whisper stays on disk as a spare (about 1.1 GB less memory) until the cloud one fails. Vosk serves as a backup transcript to recover common mishearings (`"like"` → `"click"`).
 3. **Plan.** The language model first writes down what you actually mean (what "this" or "the first one" refers to, what a mishearing probably was), shown on the HUD while it works, then responds with strict JSON actions; anything outside the supported action schema is discarded.
 4. **Act.** Opens apps, focuses windows or browser tabs by name, opens URLs, runs web searches, types text, triggers keyboard shortcuts, adjusts volume/media, clicks UI elements by accessible name, and executes PowerShell.
 5. **Look.** PowerShell stdout and accessible UI control lists are fed back to the model so it can verify progress and continue, round after round, until every part of the request is done (up to 8 rounds).
@@ -386,7 +390,7 @@ flowchart LR
     end
     subgraph Voice ["Voice &amp; Agent Pipeline"]
       M["Microphone"] --> W["Wake-Name Spotter + Vosk + MFCC/DTW"]
-      W --> S["Moonshine / Whisper / Groq Whisper"]
+      W --> S["TinyASR / Groq Whisper"]
       S --> L["LLM Planner (Strict JSON)"]
       L --> X["Apps, Keys, UIA &amp; PowerShell"]
       X -->|stdout &amp; UI tree| L
@@ -421,12 +425,12 @@ Settings live in `%USERPROFILE%\.zehen.json`:
 | `no_follow_up` | `false` | Set to `true` to require `"Zehen"` before every follow-up reply |
 | `greeting` | `true` | Set to `false` to disable the startup voice greeting |
 | `speak_back` | `"smart"` | When she talks back: `"smart"` answers questions and speaks up when something needs you, but does tasks quietly; `"always"`; or `"off"` (still asks before risky actions). Also in Settings, or say "talk less" / "always talk back" / "work silently" |
-| `hindi` | `false` | English only by default. `true` (Settings › Hindi, or say "turn on Hindi"): Hindi and Hinglish are heard and answered too; a 480 MB model comes down once |
+| `hindi` | `false` | English only by default. `true` (Settings › Hindi, or say "turn on Hindi"): Hindi and Hinglish are heard and answered too; a 36 MB download, once |
 | `language` | `"auto"` | `"auto"` follows the Hindi switch; `"en"` always English; `"hi"` always Hindi |
 | `wake_threshold` | `0.5` | How sure the trained "Hey Zehen" detector must be (raise to `0.6`–`0.7` for fewer false wakes) |
 | `wake_phrase` | `"Hey Zehen"` | Your own wake phrase: set it in **Settings › Wake word › CHANGE**, then say it three times |
 | `wake` | `["zane"]` | Extra wake spellings for the older Vosk check |
-| `ear` | Moonshine | Her English ear; `"whisper"` hears everything with Whisper instead |
+| `ear` | TinyASR | Her English ear; `"whisper"` hears everything with Whisper instead |
 | `stt_model` | `"base.en"` | The Whisper English model (`tiny.en` for speed, `small.en` at 480 MB for higher accuracy) |
 | `voice_name` | `"af_heart"` | Kokoro voice (`af_bella`, `af_nicole`, `af_sarah`, `af_sky`, `bf_emma`) |
 | `screen` | `true` | Set to `false` so ZEHEN never reads your screen |
@@ -485,7 +489,7 @@ Yes. ZEHEN uses MediaPipe to track 21 landmarks per hand from any standard lapto
 <details>
 <summary><b>Does ZEHEN work offline with a local LLM or Ollama?</b></summary>
 <br>
-Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-to-text (Moonshine and <code>faster-whisper</code>), neural TTS (Kokoro 82M), and planning (via the built-in 1.1 GB Qwen3 1.7B model) all run 100% offline. You can also point the <code>llm</code> config at any local OpenAI-compatible server such as Ollama or LM Studio.
+Yes. Hand tracking, handwriting recognition, wake-word detection, local speech-to-text (TinyASR), neural TTS (Kokoro 82M), and planning (via the built-in 1.1 GB Qwen3 1.7B model) all run 100% offline. You can also point the <code>llm</code> config at any local OpenAI-compatible server such as Ollama or LM Studio.
 </details>
 
 <details>
@@ -525,7 +529,7 @@ If ZEHEN inspired an experiment or saved you clicks, star the repository to help
 
 ## Acknowledgements
 
-[MediaPipe](https://github.com/google-ai-edge/mediapipe) (hand landmarks), [Vosk](https://alphacephei.com/vosk/) (offline wake word), [Moonshine](https://github.com/moonshine-ai/moonshine) &amp; [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (local speech-to-text), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (wake-name spotting and Moonshine), [Smart Turn](https://github.com/pipecat-ai/smart-turn) (end-of-turn detection), [Kokoro](https://github.com/hexgrad/kokoro) &amp; [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) (offline neural voice), [Qwen3](https://github.com/QwenLM/Qwen3) &amp; [llama.cpp](https://github.com/ggml-org/llama.cpp) (local CPU inference), [Python-UIAutomation-for-Windows](https://github.com/yinkaisheng/Python-UIAutomation-for-Windows) (accessible UI control), and the One Euro filter by Casiez, Roussel, and Vogel. The launch film uses "Inspiring Advertising – Upbeat Summer Corporate" by Rafael Krux ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), via [Wikimedia Commons](https://commons.wikimedia.org/w/index.php?curid=84678522)), a voice-over made with ElevenLabs, the spoken request voiced by Kokoro, and sound effects made with [earshot](https://github.com/Leonxlnx/earshot).
+[MediaPipe](https://github.com/google-ai-edge/mediapipe) (hand landmarks), [Vosk](https://alphacephei.com/vosk/) (offline wake word), [TinyASR](https://github.com/dkaraush/tinyasr) by Telegram (local speech-to-text, [Apache-2.0](licenses/TinyASR-Apache-2.0.txt), trained primarily on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3), CC BY 3.0), [Moonshine](https://github.com/moonshine-ai/moonshine) &amp; [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (spare ears), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (wake-name spotting and Moonshine), [Smart Turn](https://github.com/pipecat-ai/smart-turn) (end-of-turn detection), [Kokoro](https://github.com/hexgrad/kokoro) &amp; [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) (offline neural voice), [Qwen3](https://github.com/QwenLM/Qwen3) &amp; [llama.cpp](https://github.com/ggml-org/llama.cpp) (local CPU inference), [Python-UIAutomation-for-Windows](https://github.com/yinkaisheng/Python-UIAutomation-for-Windows) (accessible UI control), and the One Euro filter by Casiez, Roussel, and Vogel. The launch film uses "Inspiring Advertising – Upbeat Summer Corporate" by Rafael Krux ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), via [Wikimedia Commons](https://commons.wikimedia.org/w/index.php?curid=84678522)), a voice-over made with ElevenLabs, the spoken request voiced by Kokoro, and sound effects made with [earshot](https://github.com/Leonxlnx/earshot).
 
 <div align="center">
 <sub>Created by <a href="https://github.com/priyanshusta">@priyanshusta</a> · <a href="LICENSE">AGPL-3.0 License</a></sub>

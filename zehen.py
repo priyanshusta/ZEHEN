@@ -28750,6 +28750,7 @@ def selftest():
     class Fake429(urllib.error.HTTPError):
         def __init__(self): super().__init__("u", 429, "limit", {}, None)
     real_post, real_local = http_post, globals()["local_llm"]
+    real_ready, real_local_file = globals()["_llama_ready"], globals()["LOCAL_FILE"]
 
     def via(fake):  # the calls go to fake(Request) as they would to urlopen: nothing leaves the PC
         globals()["http_post"] = lambda url, body, headers, timeout: fake(urllib.request.Request(url, body, headers),
@@ -28758,12 +28759,15 @@ def selftest():
     def dead(*a, **k): raise Fake429()
     via(dead)
     globals()["local_llm"] = lambda note=None, load=True: reply_obj
+    globals()["_llama_ready"] = lambda: True
+    globals()["LOCAL_FILE"] = Path(__file__)  # pretend the offline model is present so --test passes without downloading it
     try:
         keyed = {"llm": {"api_key": "gsk_" + "x" * 30}}
         assert chat(keyed, [{"role": "user", "content": "hi"}]) == "offline answer"  # rate-limited key: offline takes over
         assert chat({}, [{"role": "user", "content": "hi"}]) == "offline answer"      # no key at all: offline
     finally:
         globals()["http_post"], globals()["local_llm"] = real_post, real_local
+        globals()["_llama_ready"], globals()["LOCAL_FILE"] = real_ready, real_local_file
     import io as _io
     class Resp(_io.BytesIO):
         __enter__ = lambda self: self

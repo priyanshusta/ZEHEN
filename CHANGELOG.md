@@ -26,6 +26,10 @@ All notable changes to ZEHEN. Format: [Keep a Changelog](https://keepachangelog.
 - Site: the tab icon is still again, and the page is lighter for it. The hero's turning circle and the buddy cursor run as
   layers of their own, so they stay smooth and cost almost nothing while the page rests.
 
+### Fixed
+- `python zehen.py --test`: stub `_llama_ready` and `LOCAL_FILE` alongside `local_llm` in `selftest()` so the offline
+  fallback check passes on machines without the offline model downloaded.
+
 ## [0.6.0] - 2026-12-27
 
 ### Added
